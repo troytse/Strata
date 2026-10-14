@@ -895,7 +895,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 const nw_i8 d = nw_wmma(A1, B1, nw_wmma(A0, B0, m));
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) {
-#ifdef STRATA_EPILOGUE_ABLATION
+#if STRATA_EPILOGUE_ABLATION
                                     // Timing-only ablation (findings 8p): keep both WMMAs, strip the per-output
                                     // scale/min epilogue (2 fma + dotf + 2 mul an output).  Results are WRONG.
                                     acc[mt][nt][i] += (float) d[i] * dx;
