@@ -798,5 +798,38 @@ dequantise.**
 **21.7 -> 25.6 TMAC/s, +18%**.  The engine already carries the machinery (`ldx`); `native_proj` just never
 passes a padded activation.  On its own that is ~80 ms, ~0.9% of the chunk - worth taking, not worth a round.
 
+### 8i. There is ~700 ms of per-chunk fixed cost, and every phase is sub-proportional in T
+
+One session, three cold real-text prefills of different lengths - 2,934 / 6,373 / 11,857 tokens - and the same
+phase table.  Every phase costs **less per token the longer the prompt is**, which is the signature of a fixed
+per-chunk (equivalently per-layer, since the layer count does not change with T) term.  Fitting `ms = a + b*T`
+on the two extreme points:
+
+| phase | 2,934 tok | 6,373 tok | 11,857 tok | b (ms/token) | **a (fixed, ms)** |
+| --- | --- | --- | --- | --- | --- |
+| `gemm gate/up` | 1,079 | 1,960 | 3,409 | 0.261 | **313** |
+| `gdn` | 381 | 661 | 1,144 | 0.0855 | **130** |
+| `hc read` | 274 | 480 | 848 | 0.0643 | **85** |
+| `gdn out proj` | 188 | 349 | 609 | 0.0472 | **50** |
+| `qsa proj` | 221 | 420 | 750 | 0.0593 | **47** |
+| `combine` | 295 | 631 | 1,102 | 0.0904 | **30** |
+| `qsa attn` | 183 | 524 | 1,069 | 0.0993 | **-108** (super-linear, as attention should be) |
+
+The fixed terms sum to roughly **700 ms per chunk**, and the middle point confirms the fit (e.g. `gdn` predicts
+675 ms at 6,373 and measures 661; `gdn out proj` predicts 350 against 349).  At 11,857 tokens that is **6.7% of
+the 10,440 ms timeline**; at 2,934 it is **23%**, which is why the reported prefill rate rises with prompt size
+(979 -> 1,102 -> 1,136 tok/s over those three points).
+
+This is the same idle the dense gap of 8g-8h shows, seen from another axis, and it has one caveat before it is
+called launch overhead: `gemm gate/up`'s 313 ms fixed term is the largest single one, and a grouped expert GEMM
+genuinely gets worse tile utilisation when fewer tokens share an expert - so part of that intercept is a
+*kernel* effect at small T, not idle.  The dense terms (`gdn`, `qsa proj`, `hc read`, `gdn out proj`, ~310 ms
+together) are plain GEMMs whose shapes do not change with T at all, and for those a fixed cost can only be
+launch latency or a wait.
+
+**Consequence for how this document's numbers must be read: a prefill rate is only comparable at the same
+prompt length.**  The section 8 baseline (1,037-1,124 tok/s) is at 9-10K tokens; a 2K-token prompt reads 979 on
+the same build and a 12K one 1,136.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
