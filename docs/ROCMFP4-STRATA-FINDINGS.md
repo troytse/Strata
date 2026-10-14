@@ -1714,5 +1714,23 @@ proposing (the earlier word-list run that gave `drafts=55/101` sent the prompt u
 responses were themselves pathological.  The next attempt should keep the prompt pristine and make the request
 cold some other way - a fresh server process per depth, with the fixed `bench-stop.sh` and the port wait.
 
+**8ad's cause is not the unique first line - and the real cause is not yet known.**  The pristine prompt on a
+**fresh server process** (20,053 tokens, `cache_n=0`) gives the same thing: **prefill 1,121.7, decode 7.5,
+`drafts=0/0`**.  So the marker line was innocent, and speculation simply **does not engage on this prompt in
+this configuration**.
+
+That is now a question in its own right, because **8l measured 40.4 tok/s with `drafts=55/101` on this same
+word-list prompt and this same config file**, through the project's own `bench/realtext_probe.py`.  Something
+between that probe's request and this ad-hoc one decides it.  The cheap way to find it: **run the same request
+through `realtext_probe.py` and diff the request body against the ad-hoc one** - the difference is the answer,
+and until it is found no decode number from this harness can be compared with the published 53.14/50.72.
+
+(Criterion (3) is therefore **still unmeasured**.  This round also lost its second depth to a scripting bug -
+`run_depth` did `cd /root/Strata` for the request and the next call then looked for `bench-start.sh` there - so
+20,053 tokens is the only point taken.)
+
+**8ad's prefill half stands**: 20K on the official pack now reads **1,121.7** (8ad got 1,143.0 with the marker
+line), both well above the 1,108.4 that 8j measured at 4K before any of this work.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
