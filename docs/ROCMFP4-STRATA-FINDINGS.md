@@ -1000,5 +1000,36 @@ Both follow-ups from the section 8l sweep are therefore closed, and neither foun
 un-swept is the **build-time** side - `#if defined(...)`, `STRATA_*_BUILD`, and the per-arch CMake wiring - which
 is a different search and has not been run.
 
+**Re-baselined with it landed, and the win has a narrower scope than the CLI pair suggested.**
+
+Real text, cold prefill, 3-run medians, same depths and harness as section 8 - the ROCmFP4 pack (whose dense
+tensors are `Q6_K`, a type the wide kernel covers):
+
+| depth | prompt tok | before (section 8) | after (8k landed) | |
+| --- | --- | --- | --- | --- |
+| 8K | 9,171 | 1,060.7 | **1,082.8** | +2.1% |
+| 19K | 20,306 | 1,045.2 | **1,051.8** | +0.6% |
+| 34K | 34,865 | 1,027.3 | **1,043.8** | +1.6% |
+
+**~+1.4% on the served real-text ladder**, against +3.1% on the CLI 8,191-token prompt and +5.1% on the single
+CLI pair that first found it.  The three figures are all real and all measure different things - the CLI pair
+was one run each, and the server path carries MTP, the expert stream and the sampler.
+
+**And the official instrument does not move at all**, because its checkpoint is not the one that benefits:
+`UD-IQ4_XS`'s dense projections are 8-bit, and the wide path covers types 12/13/14/23 - Q4_K/Q5_K/Q6_K/Q5_1 -
+only.  8-bit already had its own wide kernel (`dequant_q8_0_kernel`, whose comment is what identified the
+problem in the first place).  The official harness re-run, same conditions as 8j:
+
+| | 8j (before) | now (8k landed) |
+| --- | --- | --- |
+| prompt, 4K | 1,108.4 | 1,097.4 |
+| prompt, 16K | 1,157.9 | 1,143.5 (one 628.5 outlier in the range) |
+| chat decode | 44.40 | 46.60 |
+| agent decode | 48.40 | 48.30 |
+
+Unchanged within noise - as it should be, and that is the useful part: **the switch is a `Q6_K`-dense win, so
+this branch's own ROCmFP4 pack gains and a `UD-IQ4_XS` build does not.**  Quoting the 3% against the official
+口径 would have been wrong.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
