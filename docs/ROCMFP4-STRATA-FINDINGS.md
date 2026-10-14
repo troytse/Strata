@@ -2834,5 +2834,35 @@ opt-in.  And the recipe above is cheap enough to run every time: `--synthetic` n
 change can be judged without loading anything, which is the opposite of what the deep-phase work in this
 document has cost.
 
+### 8bh. S1 (draft acceptance) closed too: the production `--spec 4` is right, and the agent measure cannot resolve 10%
+
+8be showed decode is acceptance-dominated (2.42 against ~3.4 tokens a window at a near-constant window), which
+made the draft length the obvious lever - and 4b.1 records it as already decided: *"production sampling: 2 is
+best (84.1 / n3 81.2 / n4 76.5)"*.  This session measured the opposite once already (8al: `--spec 2` 40.3 against
+`--spec 4` 39.2, ranges overlapping, "not established"), so it was re-run properly - **the official suite, its
+own agent scenario, three runs a setting, the same pack, only `--spec` changed**:
+
+| | `--spec 2` | `--spec 4` |
+| --- | --- | --- |
+| chat decode tok/s | 37.90 (36.80 - 43.50) | 38.70 (35.30 - 54.80) |
+| 4K prompt tok/s | 1,044.60 (1,035.60 - 1,052.60) | 1,043.60 (1,036.50 - 1,046.20) |
+| 16K prompt tok/s | 1,100.70 (1,095.40 - 1,102.00) | 1,094.30 (1,090.40 - 1,094.80) |
+| agent turn first token (s) | 3.28 (1.88 - 3.65) | 3.25 (1.86 - 3.65) |
+| **agent decode tok/s** | **38.90** (35.80 - 43.10) | **42.00** (34.90 - 46.50) |
+
+**`--spec 4` is not worse and reads better**, so 4b.1's `n_max 2` does not reproduce on this pack and **the
+production config is right** - S1 is closed, and prefill is unaffected by the setting as expected (1,043.6
+against 1,044.6 at 4K).
+
+**And the run settles how such a question can be asked at all.**  The agent decode range is **34.9 - 46.5** over
+15 samples - **about +/-25%** - so the criterion's three-run median cannot resolve anything under 10%, and 8al's
+"not established" was the correct reading of exactly that.  Writing it down for whoever measures criterion (2)
+next: **the 40-56 tok/s spread this document has seen across prompts (8be) and the +/-25% within one prompt are
+the same fact** - spec acceptance, which is not a property of the engine alone but of what is being generated.
+
+**So the decode side's default-eligible space is now empty as well**: acceptance (S1, here), the expert kernel's
+three switches (8be, 8bf), `qsa select` (8am), `qsa attn` (8aw), `combine` (8az).  Everything that is left is
+opt-in and waits on the one decision 8bg wrote down.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
