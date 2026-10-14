@@ -3592,6 +3592,13 @@ purpose-built AMD siblings in the same file are all excluded by their type gates
 | `s27_launch_ts` (8bz's v2k) | (12 or 13, **7 or 8**) | 12 yes, **down 101 no** |
 | the down fast path (`em0` 7/8) | **`d_type` {20, 42}** | no |
 
+> **CORRECTION (round 100): the type gate is not in this build at all.**  `iq_kernels.cu:3125-3132` is
+> `#if defined(STRATA_HIP_GFX906) || !defined(__HIPCC__)` -> 1, `#else` -> **0**, so **`STRATA_EXP_LAYOUTS` is 0
+> for gfx1151** and the whole region below - the `amd_gu` dispatch, `native_gu_amd_kernel`,
+> `native_gu_lds_kernel`, `native_gu_fused_kernel`, `s26_launch_l`, `s27_launch_ts` - is **compiled out**.  What
+> follows is still correct as a reading of the source, but the reason our gate/up runs the CUDA layout is not
+> that type 12 is excluded: **the alternative family is not compiled.**  See 8cb.
+
 **Which is a better lead than 8bz's, because it is not about a path worth 1% - it is about the layout the
 kernel is compiled from.**  The AMD layouts exist because they were faster on AMD; the file records mode 8
 taking a verify window's VRAM call *"227 -> 159 us"* on a V100, and every one of them is written for the types
@@ -3606,6 +3613,48 @@ one, on the exact item criterion (2) needs, with the harness (`native_expert_par
 for (12, 101) and what its VGPR/occupancy are, and check whether `launch_gu<T>`'s CUDA layout is actually worse
 on gfx1151 rather than assuming it - **the comment says Q4_K "takes the CUDA layout", not that anyone measured it
 there.**
+
+### 8cb. On gfx1151 the AMD expert-layout family is not compiled - and `STRATA_EXP_MODE` is inert
+
+8ca read a type gate and called it a lead.  Following it to the build says something larger and simpler: **the
+whole AMD-layout family is behind a compile-time condition that excludes this card.**
+
+`iq_kernels.cu:3125-3132`:
+
+    // The AMD layouts below (STRATA_EXP_MODE) also build for CUDA: Volta takes mode 8 by default (exp_mode), every
+    // other CUDA card keeps mode 0, the CUDA layout above.
+    #if defined(STRATA_HIP_GFX906) || !defined(__HIPCC__)
+    #define STRATA_EXP_LAYOUTS 1
+    #else
+    #define STRATA_EXP_LAYOUTS 0
+    #endif
+
+**1 for gfx906 and for non-HIP builds; 0 for every other HIP build, which is gfx1151.**  And `STRATA_EXP_LAYOUTS`
+guards `amd_gu`, `native_gu_amd_kernel`, `native_gu_lds_kernel`, `native_gu_fused_kernel`, `s26_launch_l` and
+`s27_launch_ts` - **so none of them exist in this binary**, which is why the `STRATA_EXPERT_KERNEL_INFO`
+diagnostic added this round printed nothing and why `strings` finds neither it nor the kernels it names.
+
+**Three consequences, in order of importance:**
+
+| | |
+| --- | --- |
+| **It corrects 8ca.** | our gate/up runs the CUDA layout not because type 12 fails a gate, but because **the other family was never compiled**; the gate is a source-level artefact |
+| **It settles `STRATA_EXP_MODE`.** | the switch the header calls "the bench only" selects a mode **inside** that region, so on gfx1151 it cannot do anything - which also explains why every `em`-based A/B anyone has tried here has been silent |
+| **It leaves 8bz standing and bounds it.** | the `v2`/`v2k` blocks (`:3779-3820`) are **outside** the region and are compiled, so their type gates are real - and their measured ~1% stands |
+
+**Which makes the next experiment a build one rather than a kernel port**: the condition exists because the family
+was written for gfx906 and for CUDA cards, and its own comment says it "also builds for CUDA" - i.e. **it is a
+general layout, not a gfx906-specific one**.  Compiling it for gfx1151 is a one-line change to that `#if`, and it
+would put modes 1/2/4/6/7/8 on the table for measurement **on the exact item criterion (2) needs**.  Whether the
+modes are faster here is unknown - the file's measurements are from a V100 (mode 8, 227 -> 159 us) and gfx906 -
+and **that is precisely why it should be measured rather than assumed**, with the same discipline that closed the
+other levers: `native_expert_parity` for correctness, and 8bh's warning that the decode instrument needs many
+replicates to resolve anything under 10%.
+
+**And it is a reminder worth keeping**: this is the third time in this document that a lever turned out to be
+gated by something other than what the code near it suggested - 8bk's runtime `supported()` that looked like an
+`#ifdef`, 8bl's non-shipping type pair, and now a type gate inside a region that is not compiled at all.  **The
+question that finds all three is the same: not "what does this check for" but "is this line in the binary".**
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

@@ -3879,7 +3879,28 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             STRATA_GU_AMD(16) STRATA_GU_AMD(17) STRATA_GU_AMD(18) STRATA_GU_AMD(21) STRATA_GU_AMD(22) STRATA_GU_AMD(23)
             STRATA_GU_AMD(29) STRATA_GU_AMD(42) STRATA_GU_AMD(100) STRATA_GU_AMD(101)
         }
-    } else
+    } else {
+    // STRATA_EXPERT_KERNEL_INFO=1 (findings 8cb): the decode expert kernels' own VGPR / LDS / occupancy, the
+    // same question 8bu asked of the prefill kernel and the same way - by asking the kernel rather than
+    // reasoning about it.  Two of these are OURS and two are the comparison 8ca needs: this pack's gate/up is
+    // type 12, which `amd_gu` (:3872) excludes so it compiles from the CUDA layout, while type 100 - the
+    // ROCmFP4 sibling of our 101 - does get an AMD layout (`native_gu_amd_kernel`).  If the AMD layout is
+    // better shaped here, 8ca's "port one to Q4_K" has a reason; if it is not, the layout is not the answer.
+    static const bool eki = std::getenv("STRATA_EXPERT_KERNEL_INFO") != nullptr;
+    if (eki) {
+        hipFuncAttributes a{};
+        auto rep = [&](const char* what, const void* fn) {
+            if (hipFuncGetAttributes(&a, fn) != hipSuccess) { std::fprintf(stderr, "  %-34s unavailable\n", what); return; }
+            int occ = 0;
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&occ, fn, 256, 0);
+            std::fprintf(stderr, "  %-34s %4d VGPRs, LDS %6zu B, %d blocks a WGP\n", what, a.numRegs, a.sharedSizeBytes, occ);
+        };
+        std::fprintf(stderr, "decode expert kernels (types %d/%d):\n", (int) L.gu_type, (int) L.d_type);
+        // The two that matter for 8ca, and the two whose instantiations this translation unit can name
+        // unambiguously (native_gu_kernel is overloaded and native_down_amd_kernel is not visible here).
+        rep("gate/up Q4_K (CUDA layout)", (const void*) native_gu_multi_kernel<12>);
+        rep("gate/up ROCmFP4 (AMD layout)", (const void*) native_gu_amd_kernel<100, 2>);
+    }
 #undef STRATA_GU_AMD
 #endif
     switch (L.gu_type) {
