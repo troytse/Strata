@@ -3290,5 +3290,47 @@ first one that is not a typo**: 8at is *correct* - it says in its own text that 
 LDS-pressure side effects - and the *quote* of it dropped that sentence.  **The number was right, the section
 was right, and the scope was wrong.**
 
+### 8bt. The `ws` reads are broadcasts - the bank-conflict hypothesis is out, which leaves register pressure
+
+8bs ended with the epilogue's cost being "the operand reads", and the cheapest way for an operand read to be
+expensive is a **shared-memory bank conflict**.  Reading the indices kills that hypothesis, and the arithmetic is
+already dead (8br), so the mechanism is narrowed to one candidate.
+
+**The access, in full** (`moe_fused_iq.cu:784, 870, 882`):
+
+    const int wm = wave & 3, wn = wave >> 2, l16 = lane & 15, hi = lane >> 4;   // per-thread
+    const int rb = 32 * wm + 16 * mt;                                           // wm, mt warp-uniform
+    const float2 sw = *(const float2*)&ws[bf][rb + NW_DROW(i, hi)][2 * h];      // NW_DROW(i,hi) = 8*hi + i
+
+**Inside a warp, `wm`, `mt`, `i`, `h` and `bf` are all uniform** - the only lane-dependent value is
+`hi = lane >> 4`, 0 for lanes 0-15 and 1 for lanes 16-31.  So the warp touches exactly **two** 8-byte
+addresses, `(row rb + i, offset 2h)` and `(row rb + 8 + i, offset 2h)`, and each is read by sixteen lanes.
+
+**Sixteen lanes reading one address is a broadcast, and a broadcast never conflicts.**  The `ws` reads are
+already the cheapest form a shared-memory read can take, so:
+
+| candidate mechanism for 8at's 849 ms in phase | status |
+| --- | --- |
+| the epilogue's instruction count | **excluded** - 8br: 5 ops to 3 makes it 2% slower |
+| **an LDS bank conflict on the `ws` reads** | **excluded here** - two broadcast addresses a warp |
+| **register pressure / the dependent chain** | **the only one left** |
+
+**And the register reading is arithmetic, not a guess.**  The epilogue materialises `w0[8]` and `w1[8]` - **16
+live floats a thread** - plus `bsum`, `dx` and the eight accumulators the WMMAs write.  8at's ablation was the
+only thing that removed them, and it removed *sixteen registers at once*; the arithmetic-only variant (8br)
+kept them and gained nothing.  **So the most likely mechanism is that freeing sixteen registers moved the
+kernel's occupancy, and the in-phase 849 ms is an occupancy effect, not a bandwidth one.**
+
+**Which is the third re-reading of the same ablation and the reason it keeps being worth re-reading**: it was
+built to price the epilogue's *arithmetic*, it priced an *occupancy* change, and **a fragment decode that still
+holds per-output scales in registers would not reproduce it.**  The honest statement of what is left on this
+line is now: **~6.4% of a deep chunk, mechanism probably register pressure, and any design has to argue how it
+uses fewer registers - not fewer instructions, and not fewer LDS reads.**
+
+**And one thing this round did produce is a saved kernel change.**  The bank-conflict fix (padding `ws`'s row
+stride from 4 to 5 floats) was the next experiment queued, it looked plausible from the declaration alone
+(`float ws[2][128][4]`, float2 reads at a 4-float stride), and **reading the indices before writing the padding
+is what stopped it.**  That is the cheapest kind of negative this document has.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
