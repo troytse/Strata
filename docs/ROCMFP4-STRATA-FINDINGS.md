@@ -4023,5 +4023,34 @@ the next step source work with an unknown in it rather than an estimate.
 charges the fp16 path for an operand 8bx's ablation left alone).  **All three came from reading the code the
 number was going to change, not from re-reading the number.**
 
+### 8cl. Correction: both of 8ck's subtraction terms are small - the byte arithmetic says so
+
+8ck charged the fp16 path for two things 8bx's ablation did not cover and said nothing measured their size.
+**Both can be bounded by counting bytes, and both come out small - so the correction runs against 8ck, not
+with it.**
+
+**The A-operand read is 32 bytes either way.**  The int8 path reads two fragments, `A0 = nw_v(ap[0])` and
+`A1 = nw_v(ap[1])`, from a `const uint4*` - **2 x 16 = 32 bytes**, holding 32 int8 values.  The fp16 path reads
+one fragment of **16 halves = 32 bytes** (8ch).  **Same traffic**, so doubling the element width costs nothing on
+this read - the shape is what changed, not the volume.
+
+**The activation conversion is one pass a token.**  The B operand is per-token and shared by every expert of the
+layer: `n_embd = 2560` values converted once, against **27.5 MB of weights read a layer** (10 experts x 2.75 MB,
+8bd).  **It is not a term, it is a rounding.**
+
+**And the decode's increment is one multiply a staged value.**  `put` already computes `q[]` and `s0`; the fp16
+version stores `s0 * q[j]` instead of `q[j]` and `s0` separately - **one multiply per value staged**, against the
+**40 operations a lane per WMMA** the epilogue spends (8bx).  Also not a term.
+
+**So the ceiling stands near where 8bx left it**: the epilogue's **8.1% operand loads + 13.3% arithmetic** of
+`gemm gate/up`, i.e. **~6.2% of a deep chunk**, with the fp16 path's additions bounded at roughly nothing.  What
+8ck was right about is that the number is not *measured* - **but it is now bounded from both sides, and the
+bound is cheap rather than fatal.**
+
+**And the sequence is worth noting for its own sake**: 8bs shrank this prize (12% -> 6.45%), 8br killed one route
+to it, 8ck charged it for two terms, and this round pays both and finds them small.  **Three of those four moves
+changed the number, and every one of them came from reading the code rather than the estimate** - which is the
+only reason the fourth could be made at all.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
