@@ -2759,5 +2759,40 @@ throughput *down* 9-10%: that experiment changed the draft length, not what fits
 raises acceptance at a fixed window is therefore worth more than anything in 8bc's tail**, and the 39.6-56.1
 spread is the size of the prize.
 
+### 8bf. `grid_groups` swept: no win, but the header's equivalence claim is now verified end to end
+
+8be left one byte-identical candidate: `native_expert_grouped`'s `grid_groups`, which
+`iq_kernels.hpp:71-73` documents as *"a block row each striding over the rest: a call that usually has few groups
+or none ... launches less for the ones it does not have.  **The results do not depend on it**"*, and which
+`verify.cpp` passed as `0` on both VRAM calls - `0` meaning **`cap_groups`**, one block row per *possible* group
+(`n * K`, in the hundreds) for a decode layer with a couple of dozen real ones.  The PCIe call three lines down
+already passes the small constant `kPcieGroupRows`, so the asymmetry looked like an oversight.
+
+`STRATA_GROUPED_GRID` (default 0 = the previous behaviour) added at both sites, one short decode prompt, three
+requests an arm:
+
+| `STRATA_GROUPED_GRID` | decode tok/s (median) | `VRAM hits` | window |
+| --- | --- | --- | --- |
+| **unset (0 = cap)** | **57.20** (57.1 / 57.2 / 57.3) | 17.90 + 5.84 | 62.34 ms |
+| 8 | 52.00 (50.0 / 52.0 / 52.4) | 16.60 + 5.41 | 57.20 ms |
+| 32 | 59.40 (59.4 / 59.7 / 53.6) | 17.74 + 5.88 | 66.66 ms |
+| 128 | 57.60 (59.3 / 57.6 / 56.5) | 17.97 + 6.64 | 64.39 ms |
+
+**The only clear signal is that 8 is too small** - 9% down, with the window falling to 57.20 ms, which is what a
+starved grid looks like - and it settles the asymmetry: **the VRAM calls need the blocks the PCIe call does not**,
+so the default was right and this is not a lever.  32's apparent +3.8% has an 11% spread across its own three
+requests (29.4/29.7/26.8 ms per... no - 59.4/59.7/53.6 tok/s) against the default's 0.3%, and the same
+configuration has read 56.10 and 57.20 in different rounds: **inside the noise**.
+
+**And it did buy a verified claim, which is worth more than the negative.**  The header says the results do not
+depend on `grid_groups`; the 8,191-token greedy check now says so explicitly - **the token stream is identical
+for 0, 8 and 32**, and the default reproduces the recorded baseline token for token:
+
+    8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 16 28 16 63 6486 35494 18 1063 279 7072 ...
+
+So the switch stays (env-gated, default unchanged, in the style of `STRATA_GROUPED_V1`) and the path is closed:
+**the decode expert path has no byte-identical lever left either** - `GROUPED_V1`, `OLD_IQ_MMVQ` and
+`grid_groups` are all measured, all equal or worse, and all three now carry a number instead of a hope.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

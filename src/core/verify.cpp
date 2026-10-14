@@ -1607,6 +1607,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         float* hit_out = hit_out_ + (size_t) tb * K * N;
         float* parts_out = parts_ + (size_t) tb * K * N;
         const auto& lay = strata::kernels::cpu::expert_layout();
+        // STRATA_GROUPED_GRID (findings 8bf): `native_expert_grouped`'s grid_groups - how many groups run side by
+        // side, a block row each striding over the rest (iq_kernels.hpp: "The results do not depend on it").  The
+        // two VRAM calls below passed 0, which that header defines as cap_groups - one block row per POSSIBLE
+        // group (n * K, in the hundreds) while a decode layer has a couple of dozen real ones; the PCIe call three
+        // lines down already passes the small constant kPcieGroupRows.  Unset/0 keeps the previous behaviour.
+        static const int64_t gy_vram = [] {
+            const char* e = std::getenv("STRATA_GROUPED_GRID");
+            return e ? (int64_t) std::atoll(e) : (int64_t) 0;
+        }();
         // plan v0.3 P6: the VRAM groups now; the PCIe groups once the copy engine has landed them in staging.
         // `gy`: the native launch's groups side by side (0: cap, one block row per possible group).
         auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf) {
@@ -1624,7 +1633,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         bool hits_in_combine = false;
         if (ar_on()) {
             stamp(l, 19, grp);
-            grouped(p_ptr, p_start, p_counts, 0, parts_out);
+            grouped(p_ptr, p_start, p_counts, gy_vram, parts_out);
             stamp(l, 20, grp);
         } else {
             if (device_plan_) {   // E-6: skipped when the device planned this group (all its experts resident)
@@ -1639,7 +1648,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
             }
             stamp(l, 19, grp);
-            grouped(p_ptr, p_start, p_counts, 0, hit_out);
+            grouped(p_ptr, p_start, p_counts, gy_vram, hit_out);
             stamp(l, 20, grp);
             if (device_plan_) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
             else wait_flag_ge(m_flagB_, ring, cs);                 // the PCIe share is in staging (DMA) or mapped
