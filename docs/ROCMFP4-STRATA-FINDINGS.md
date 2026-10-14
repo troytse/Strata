@@ -1762,5 +1762,28 @@ the thing to explain.
 **Until this is settled, no decode number in this document should be compared with the published
 53.14/50.72** - those are speculative figures and ours may not be.
 
+**8af's hypothesis is refuted, and its alarm is withdrawn.**  The project's own probe, against a cleanly
+started server on the official pack, drafts at **both** depths:
+
+| prompt | decode | `draft_n` / accepted | `cache_n` |
+| --- | --- | --- | --- |
+| 3,197 tok | 40.6 | **101 / 55** | 0 |
+| 21,102 tok | **45.5** | **157 / 95** | 0 |
+
+**Speculation engages at 21K, and the deep request is the faster of the two** (45.5 against 40.6, 63% more
+drafts at 61% acceptance).  So the `drafts=0/0` of 8ad and 8ae was an **artefact** - most likely the
+stale-server class of 8v, which this document has now hit four separate times, rather than a property of the
+request or of the length.  Both of 8af's claims therefore come back out: **the deep decode numbers already in
+this document are not suspect**, and 8ac's ladder is what it says it is.
+
+**What is actually established here is a decode pair on the official pack**: 40.6 tok/s at 3,197 tokens and
+**45.5 at 21,102**.  Decode *rose* with depth on this pair, which is the content-dependence 8f already
+measured - the two prompts are different lengths of the same word list and acceptance went 54% -> 61%, so this
+is not a depth effect at all and must not be read as one.
+
+**And the lesson is the one this session keeps paying for**: a measurement that disagrees with every other
+measurement in the document should be suspected of being *wrong* before it is believed to be *interesting*.
+8ad and 8ae treated 7.5 tok/s as a finding about the engine; it was the environment.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
