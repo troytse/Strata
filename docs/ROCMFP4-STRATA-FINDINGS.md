@@ -2503,10 +2503,34 @@ below that threshold takes the FP16 route** - dequantise every expert to FP16, t
 (4)'s 4K row sits exactly in that regime, and its cost is `dequant` + `gemm gate/up` + `gemm down` = **589 ms of
 the 1,834**.
 
-**Two consequences worth more than the fixed-cost number.**  8p's structural change - decode the weights into
-the GEMM's fragments instead of materialising them - attacks **the shallow regime too**, which is where the
-criterion's 4K and 8K rows live; and the document's deep-chunk work (8a-8av, all of it) has been about a path
-that **does not run at all** below `stream_all_min()`.
+**CORRECTION (same session): both of those consequences are wrong, and the threshold is exact.**
+`stream_all_min()` is **1024** (`prefill.cpp:164-168`), and the phase tables across a size sweep confirm it to the
+chunk: `dequant` is present at **240 / 556 / 568** tokens (194 / 205 / 225 ms) and **absent at 1,097 and
+above** - 1,097, 2,146, 4,249, 4,252 and 10,000 tokens all read `dequant 0`.  So the FP16 route exists only for
+chunks **below 1,024 tokens**.
+
+| tokens | total | `dequant` | `gemm gate/up` | `combine` |
+| --- | --- | --- | --- | --- |
+| 240 | 820 | **194** | 263 | 12 |
+| 556 / 568 | 1,193 / 1,232 | **205 / 225** | 401 / 411 | - |
+| 1,097 | 1,099 | **0** | 425 | 112 (10.1%) |
+| 2,146 | 1,860 | **0** | 668 | 202 (10.9%) |
+| 4,249 / 4,252 | 3,587 / 3,517 | **0** | 1,149 / 1,158 | 408 / 387 (11.0%) |
+| 10,000 | 8,086 | **0** | 2,491 | 808 (10.0%) |
+
+**Which means the criterion's 4K and 8K rows run the FUSED path after all** - a 4,252-token prompt is one chunk
+above the threshold - so 8ay's "8p pays most directly here" does not hold, and the deep work of 8a-8av is not
+about a path that fails to run.  The FP16 route is for sub-1,024 remnants only.
+
+**And it makes the `STRATA_MMQ_KQ` experiment void rather than negative.**  A shallow ladder at 1,085-4,252
+tokens with `STRATA_MMQ_KQ=1` read -2.7% / -0.7% / -1.0% against the baseline (three seeds each, tight to 1%),
+but every size there is **above** the threshold, so the fused path wins and MMQ is never reached: that result
+is a session effect, not an MMQ effect.  **The MMQ expert path is reachable only for chunks below 1,024 tokens
+- that is, for no prompt the criteria measure** - which closes 8ap-8aq properly: the plan was never the reason
+anything was slow, because it cannot be selected where it matters.
+
+**One new observation worth keeping**: `combine` is **10.0-11.0%** of every chunk from 1,097 to 10,000 tokens -
+stable, and larger than the 8.4% recorded at depth.
 
 **CORRECTION (same session): there is no unaccounted time, and the "55%" was mine.**  `total` in the timer is
 **the sum of `pt.ms[]`** - `:4290-4300` computes exactly that and prints it as "GPU timeline" - so **the phase
