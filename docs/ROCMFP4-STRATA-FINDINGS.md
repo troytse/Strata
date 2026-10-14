@@ -759,5 +759,24 @@ on the phase that was waiting", so a host that cannot feed the stream shows up a
 the question to answer, and it decides whether the remaining work is a kernel (hoist the dequant to load) or a
 host (feed the stream better).**  The isolated harness cannot see it: it has no dequant and no host.
 
+**Ablation: how much of it is the dequantise.**  `dequant_f16_ld` is a pure write to the scratch, so running
+it **twice** leaves the results identical and makes the delta exactly one dequantise's cost.  Binary
+`8f0cb293...` -> `766c41a2...` -> `8f0cb293...` on revert; one cold real-text prefill each, per token:
+`gdn` **+14.7%**, `qsa proj` +7.9%, `gdn out proj` +7.0%, `hc read` +0.9%, **whole chunk +2.66%**.
+
+**So one full set of dequantises is about 2.2% of the chunk (~200 ms), and it is not the gap.**  Against the
+same token count the kernels owe ~839 ms for `gdn` + `gdn out proj` and the phases report ~1,492, i.e. a ~650 ms
+gap of which the dequantise is ~200 ms.  **~450 ms is neither the kernel (95-99.6% of ceiling) nor the
+dequantise (measured), and the only thing `PfTimer` says it can be is waiting** - its own comment: "a gap where
+the GPU waits ... lands on the phase that was waiting".  Two orders of magnitude also rule out the
+dequantise's *traffic* (5.4 GB a chunk, ~27 ms at this box's bandwidth), so the ~200 ms it does cost is the
+kernel being 3-6x slower than its own traffic implies - a second, smaller, separate defect in the same place.
+
+**Two conclusions, and the second is the bigger one.**  The load-time hoist of 8h is real but worth ~2.2%, not
+the 7.7% the phase gap suggested.  And **the dense phases are not bound by their kernels**, which are at the
+hardware ceiling, nor by the dequantise, which is measured - so what remains is the pipeline: the GPU sits idle
+inside a bracket that the engine attributes to `gdn`.  Optimising kernels further in this engine cannot move
+that; **the next question is why the stream runs dry**, and it is a host/pipeline question, not a kernel one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
