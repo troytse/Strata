@@ -1661,5 +1661,35 @@ never scanned - and that is an algorithm, not a knob, with an exact reference (`
 validate against.  Recording it as the state of this target rather than as a pending easy win is the honest
 reading; the easy win was 8r's, and it is taken.
 
+### 8ac. Real-text ladder with both wins in place, and the depth decay is now 1.4%
+
+The ROCmFP4 pack, cold real text, the depths round 23 used, each request made cold by a unique first line
+(`cache_n=0` on all three):
+
+| prompt tokens | **now (both wins)** | round 23 (dequantise only) | round 3 (before anything) |
+| --- | --- | --- | --- |
+| 9,693 | **1,084.8** | 1,082.8 | 1,060.7 |
+| 21,440 | **1,083.8** | 1,051.8 | 1,045.2 |
+| 36,772 | **1,069.5** | 1,043.8 | 1,027.3 |
+
+| | 9.7K vs 21.4K | vs 36.8K |
+| --- | --- | --- |
+| port alone (this round against round 23) | +3.0% | +2.5% |
+| both wins against round 3 | +2.3% | **+3.7% / +4.1%** |
+
+**The port's real-text gain here is +2.5 to +3.0%, against +9.4% at 128K** - which is what its shape predicts:
+it only helps past the register kernel's reach, so the shallower the prompt the smaller the share of it that
+is deep.  The 128K number is not the general case and neither is this one; both are true of their depths.
+
+**And the depth decay has collapsed: 1,084.8 at 9.7K to 1,069.5 at 36.8K is -1.4%**, against the -6.9% the
+same pack showed from 8K to 68K before, and -19.7% to 128K.  On this pack, at these depths, the "prefill falls
+off a cliff with context" problem that sections 8j-8ab chased is essentially gone - what remains is the 128K
+end (76.5% of the published row), where `qsa select` still scans 65,538 candidates per query (8ab).
+
+**State of criterion (1)**: real-text cold prefill on this branch's own pack is **~1,070-1,085 tok/s from 9.7K
+to 36.8K**.  The criterion's 1,628 is halogen's own 4.16-bpw checkpoint on its own host configuration; the
+same-file published figure is 1,485.  This remains a question for the objective's owner, not something the
+engine can close by itself.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
