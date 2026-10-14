@@ -580,5 +580,38 @@ coarser scale granularity, i.e. a new block format (per-128 scales) with a repac
 not a rewrite of this kernel.  Recorded here as the only remaining structural idea for the prompt experts; it
 should not be started without first taking the 1.8x above, which needs no new format.
 
+### 8e. Why the experts are the only phase with an epilogue problem, and what that is worth
+
+The dense prompt GEMM is a different animal, and the difference is the whole story of 8a-8d.
+`src/prefill/wmma_gemm.cu`'s device module (`STRATA_PF_GEMM` / `STRATA_WMMA_GEMM`) disassembles to **117
+`v_wmma_f32_16x16x16_f16`, 80 `v_fmac_f32`, and zero `v_fma_f32` or `v_mul_f32`**: it is FP16 WMMA whose
+accumulator is already the f32 result, so there is no per-scale-group epilogue to pay for.  The expert kernel
+is int8 WMMA with a 36-vector-op epilogue per WMMA (8a), against a WMMA that also costs ~36 SIMD cycles (8c),
+and the two do not overlap (8d).  That asymmetry - not the weight format (8c) and not the tile - is why the
+expert call runs at 8 TMAC/s and the dense path does not have to.
+
+**And the obvious escape does not exist.**  `bench/micro/wmma_i8_rate.cu` now measures the FP16 form beside
+the int8 one, because switching the experts to FP16 WMMA would delete the epilogue entirely:
+
+| | rate |
+| --- | --- |
+| `v_wmma_i32_16x16x16_iu8` | **26.4 TMAC/s** |
+| `v_wmma_f32_16x16x16_f16` | **25.5 TMAC/s** |
+| `v_fma_f32` | 6.8 GFMA/s |
+
+**FP16 WMMA is the same speed as int8 on this part, not faster** (the earlier note in the fork's research that
+RDNA3's INT8 and FP16 WMMA run at the same rate is correct; this is now measured on gfx1151 rather than
+quoted).  So there is no free ceiling to move to.
+
+What is left is an arithmetic trade, and it is the only quantified route past 8d's ~14.6 TMAC/s: an FP16 expert
+kernel would pay a **one-off dequantise of the weights into its fragments** instead of a per-output epilogue.
+A 16x16x16 WMMA consumes 512 weight values - 16 vector ops at 32 lanes each - against the epilogue's ~36, so
+the body goes from ~72 SIMD cycles per WMMA to ~52: **up to 1.38x on the expert call, about 9% of the chunk**,
+with the WMMA ceiling unchanged.  It is a new kernel, it needs the 4-bit weights dequantised in the inner loop
+(a per-32-group scale, so the arithmetic is the same shape as `convert<>` already does), and it changes the
+numerics - the int8 path also quantises the activations to Q8_1, so an FP16 path would not reproduce its tokens
+bit for bit and would have to be opt-in.  **Recorded, not started:** the 1.8x of 8d needs no new format and
+should be taken first.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
