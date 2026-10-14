@@ -2508,9 +2508,25 @@ the GEMM's fragments instead of materialising them - attacks **the shallow regim
 criterion's 4K and 8K rows live; and the document's deep-chunk work (8a-8av, all of it) has been about a path
 that **does not run at all** below `stream_all_min()`.
 
-**One anomaly left for its own look**: summing every phase of that chunk gives 816 ms against a **1,834 ms GPU
-timeline** - **~1,000 ms, 55%, is not in any phase**.  The timer charges the gap between two marks to the first,
-so an unaccounted gap is either work with no mark or a wait charged to a phase that reads zero.
+**CORRECTION (same session): there is no unaccounted time, and the "55%" was mine.**  `total` in the timer is
+**the sum of `pt.ms[]`** - `:4290-4300` computes exactly that and prints it as "GPU timeline" - so **the phase
+table partitions the timeline by construction**, and the printed percentages sum to 100.0 (verified: 99.9 on the
+line below).  What 8ay did was pair **one chunk's phase list with a different chunk's timeline**: the list was
+the **240-token** chunk's and the 1,834 ms was the **2,139-token** chunk's.  The instrument is exhaustive and the
+anomaly was a mis-read.
+
+**Which also yields the number 8ay needed.**  The 240-token chunk, in full:
+
+    GPU timeline 820 ms: embed+steps 7, hc read 53, gdn 67, qsa proj 24, qsa attn 2,
+    router+shared 17, host grouping 7, gather 3, dequant 194 (23.7%), gemm gate/up 263 (32.1%),
+    gemm down 132 (16.1%), combine 12, ple 1, gdn conv+gates 5, gdn recurrence 11, gdn out proj 18
+
+**`dequant` + `gemm gate/up` + `gemm down` = 589 of 820 ms, 72%** - at the smallest prompt the FP16 expert route
+is not a fixed cost, it *is* the cost.  That is the shallow regime criterion (4)'s 4K and 8K rows live in, and it
+is where 8p's fused decode would pay most directly.
+
+**So the phase timer is a partition, not a sample**, and that is worth stating once for the whole document: any
+future "unaccounted time" claim needs the same line's own `total` first, not another line's.
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
