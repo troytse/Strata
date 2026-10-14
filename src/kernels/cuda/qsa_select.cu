@@ -690,7 +690,6 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
     }
 }
 
-#if !defined(__HIPCC__)
 // ---- a query with more blocks than the register kernel holds (contexts past 4 * 1024 * TK_PER cells): the register
 // kernel's threads, per-warp histograms and warp scans, with each key read from memory again on every pass.  A
 // histogram has no order, so on the four radix passes thread t reads blocks t, t + 1024, ...: a warp reads 32
@@ -807,7 +806,6 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
         run_sel += __shfl_sync(0xffffffffu, ps, 31);
     }
 }
-#endif
 
 
 // Block scores with every key block read ONCE for all of a call's queries (block_scores_kernel's grid is
@@ -1332,7 +1330,10 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 #if defined(__HIPCC__)
     constexpr int64_t kRegMinBlocks = 7168;   // gfx1201: below ~28K cells the 1,024-thread kernel's fixed cost loses to the ref
     const bool too_small = counted && reach < kRegMinBlocks;
-    if (old || too_small || reach > fit) {
+    // `reach > fit` is deliberately NOT an early-out here.  Past the register kernel's reach HIP now takes the
+    // wide kernel below - the same trigger CUDA has used since PR #743 - where before this it fell to
+    // qsa_block_topk_ref, the reference implementation (docs/ROCMFP4-STRATA-FINDINGS.md 8u).
+    if (old || too_small) {
 #else
     constexpr int64_t kWideMinBlocks = 4608;   // RTX 3060: a prompt batch below ~18K cells is faster on the ref
     const bool too_small = reach > fit && active_blocks > 0 && active_blocks < kWideMinBlocks;
@@ -1345,18 +1346,23 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         std::fprintf(stderr, "qsa_block_topk: unsupported geometry or cap\n");
         std::exit(1);
     }
+    // The wide kernel reads the keys coalesced - thread t reads blocks t, t + 1024, ... - where the register
+    // kernel below reads them `per = ceil(nb / TK_T)` apart, an over-fetch that grows with depth.  Past the
+    // register kernel's reach that is the difference between a 1,024-thread kernel and the reference
+    // implementation, which is what HIP ran there before docs/ROCMFP4-STRATA-FINDINGS.md 8u.
 #if !defined(__HIPCC__)
-    // Turing prefill (the `counted` bound) above ~90K cells (22,528 blocks): the wide kernel, which reads the keys
-    // coalesced, instead of the register kernel's uncoalesced per-thread runs (PR #743: 131K, 1.03 -> 0.75 ms); the
-    // same ids.  STRATA_TOPK_STREAM=0 restores the register kernel there.
+    // Turing: also from ~90K cells (22,528 blocks), a measurement of its own.  STRATA_TOPK_STREAM=0 restores
+    // the register kernel there.
     static const bool turing_wide = [] {
         const char* v = std::getenv("STRATA_TOPK_STREAM");
         return v == nullptr || v[0] != '0';
     }();
-    if (reach > fit || (turing_wide && counted && reach > 22528))   // past the register kernel's reach, or Turing's band
+    if (reach > fit || (turing_wide && counted && reach > 22528))
+#else
+    if (reach > fit)
+#endif
         block_topk_wide_kernel<<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     else
-#endif
     if (reach <= (int64_t) TK_T * TK_PER)
         block_topk_reg_kernel<TK_PER><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     else
