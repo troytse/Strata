@@ -2691,8 +2691,10 @@ window's 2.42 tokens - against ~20 ms measured, so that item sits at **~3.6x its
 tail of small kernels that no knob merges (`head` 5.3, `z` 2.7, `out-proj` 3.2, `q8+qkv` 4.3, `q+q-idx` 2.1,
 `shared+quant` 2.0, `router` 1.6, `rec` 1.0), and a fully hidden host.  **83 tok/s from halogen's own 4.16 bpw
 checkpoint against this engine's larger one remains the simplest explanation of the factor**, exactly as for
-criterion (1) - and on the same-file measure criterion (4) puts decode at ~87% (46.20 / 45.30 against
-53.14 / 50.72).
+criterion (1) - and on the same-file measure criterion (4) puts **chat** decode at 87% (46.20 against the
+published 8K row's 53.14; the before/after table at :1881-1882 gives the agent row's counterpart as "**-**", so
+45.30 has **no published figure to be a percentage of** and must not be paired with 50.72, which is the 128K
+row's decode, not a second agent number).
 
 **Two numbers worth keeping for whoever attacks it**: the 3.6x on `VRAM hits` is the only large, single,
 well-identified target the decode side has; and `head` + `shared+quant` + `router` (8.9 ms, 17%) are per-layer
@@ -3093,6 +3095,40 @@ the first cost this session a wrong alarm that would have overwritten a correct 
 "passed" without covering what ships - **false green from the instrument**.  This is a **false red from the
 record**: a superseded figure sitting above its replacement.  A warning was inserted above 8ah's table, because
 the reader who stops there is the one this costs.
+
+### 8bo. Audit of this session's own cited figures: one pairing error, and the rest trace
+
+Round 86 found a false red in the record and round 87 asked the reverse question - **does every number this
+session has been quoting actually trace to the document?**  Each one was grepped:
+
+| quoted | traces to | verdict |
+| --- | --- | --- |
+| criterion (1) `1,628` / same-file `1,485` | `:1690-1691` | ok |
+| criterion (1) "`~907`" | **nowhere** - it is the objective's own wording, not a document figure | ok, and worth knowing |
+| criterion (3) `5.1%` | `:1823` | ok (round 86) |
+| `76.5%` at 128K | `:1687`, 11 hits | ok |
+| the port's `908.8 -> 994.4`, `-37.6%` | 5 hits | ok |
+| prefill `1,159 / 1,299`, `1.4%` | 12 and 11 hits | ok |
+| **"decode ~87% (46.20 / 45.30 against 53.14 / 50.72)"** | `:1881-1882` | **WRONG PAIRING** |
+
+**The one error is a category mistake, not a wrong measurement.**  `:36` says *"8K = 1,159 prompt / 53.14
+output; at 128K = 1,299 / 50.72"* - **53.14 and 50.72 are the 8K and 128K rows' decode, not a chat number and
+an agent number.**  The before/after table at `:1881-1882` is where 46.20 (chat) and 45.30 (agent) come from,
+and its published column reads **53.14 for chat and "−" for agent** - i.e. **that table has no published agent
+figure at all.**  So:
+
+- **chat decode 46.20 is 87% of the published 8K row's 53.14** - a real, usable comparison;
+- **agent decode 45.30 has no published counterpart to be a percentage of** - pairing it with 50.72 (the 128K
+  row) compares a shallow agent run against a deep prefill row's decode, which is the cross-arm comparison
+  this document forbids elsewhere;
+- and 8j's earlier "decode is 84%" was itself withdrawn at `:885` as *"a cross-prompt comparison [that] should
+  not be read as a verdict"*, so the honest statement of the chat row is **87%**, with the range (35.9-60.1)
+  that `:1881` prints and 8bh's ±25% caveat on top of it.
+
+**Which is the third kind of error this session has had to name, and it is the quietest**: not a false green
+(8bk/8bl), not a false red (8bn), but **two correct numbers joined by a wrong equals sign.**  The string
+`46.20 / 45.30 against 53.14 / 50.72` reads as four figures and a comparison; it is two unrelated rows.  **It
+was written in this document by this session (, and it is corrected in place above.**
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
