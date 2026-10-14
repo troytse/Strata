@@ -1954,5 +1954,46 @@ cap*, and the analogous knob here is `--prefill`.  Tested at 20,000 tokens, thre
 `--prefill 16384` stays.  It is worth recording as a negative rather than skipping, because the external report
 is on the same hardware and reads as authoritative.
 
+### 8am. `qsa select` is at parity with the production reference - the line closes honestly
+
+8ab left two questions: which kernel runs at depth, and whether the 29.4% is a defect.  The counter (8ab) on a
+cold 128,273-token request answers the first, and 8al's reference answers the second.
+
+**Which kernel.**  `nq = 256` on 6,012 of 6,060 calls; `max_blocks = 65,538` on every call; and
+`active_blocks = -1` on **36** of them.  `active_blocks > 0` is the whole of HIP's `counted` test, so those
+calls take `fit = TK_T * TK_PER` and `reach = max_blocks = 65,538 > fit` - **the wide kernel, i.e. 8r's port**,
+which is exactly consistent with the -37.6% it measured.  The other 36 calls pass a real count (~9,900) and take
+the register kernel.
+
+**And a correction to 8ab's arithmetic**: `max_blocks` is only the *score-row stride*; the kernel bounds its scan
+by `n_bid` (`nb = n_bid + 1`, read from `steps`), which grows with context.  So the scan was never "65,538
+blocks at every depth" as 8ab's estimate assumed, and the depth growth of `qsa select` is the growth of `n_bid`.
+That is the algorithm behaving as designed.
+
+**Is it a defect?**  Compared against 8al's production AMD reference (lightseekorg/tokenspeed, Gluon QSA indexer
+for gfx950), every structural choice matches:
+
+| | tokenspeed | this engine |
+| --- | --- | --- |
+| scoring | `sum_h relu(q_h . k)` a block | same |
+| selection | four 8-bit radix passes, LDS-atomic histograms | same |
+| bound | `complete_blocks` a row | `n_bid` a query |
+| wide rows | stream in 4096-score chunks (re-read a pass) | stream in `per`-strided runs a pass |
+| small rows | `IN_REGS` resident | register kernel (`TK_PER_MAX`) |
+
+**So the remaining 29.4% is the cost of a top-k over the accumulated blocks for every query, and both this
+engine and a production AMD implementation pay it.**  There is no cheap win left here and the honest thing is to
+say so rather than keep looking: 8r's port took the easy one (70% -> 76.5% at 128K), and what remains would need
+a different selection algorithm - a coarse first pass keeping a per-block upper bound so most blocks are never
+scanned - which is a research change, not a tuning one.
+
+**And the `--spec` lead did not replicate, which is worth recording as its own lesson.**  A first single-run
+sweep said `--spec 2` beats production `--spec 4` by 4.7% (46.4 against 44.3 tok/s); three interleaved reps each
+say **40.3 / 39.2 / 39.6** with overlapping ranges, i.e. **+2.8% and not established**.  The same run exposed
+something more important: **the unique-first-line trick this document has been using to force cold requests
+raises acceptance from ~66% to ~85%** (8ah's pristine-prompt runs against these marked ones at the same 20k
+depth), so it changes the quantity being measured.  Coldness and non-perturbation are in conflict here, and
+every acceptance number in 8ah-8aj that used a marker is not comparable with one that did not.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
