@@ -3043,5 +3043,25 @@ expert parity on the shipping type pair **and checks the blob size** (2,713,600 
 means a non-shipping down type was named), and runs the MMQ screen with `STRATA_MMQ_KQ=1` **and says what a
 `skipped` line there means**.  Both of the traps it encodes were paid for in this session.
 
+**And the script needed verifying too, which is the point.**  Run as a user would - its own arguments, none
+of this session's shell state - gate 1 first failed, and in a way worth recording:
+
+    run1/run2: 26 279 11807 55 17 7346 513 2612 9884 519 553 1510 6457 4337 7708 48 18 ...
+    the record:  8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 ...
+
+**Two different prefixes that converge.**  The cause was the production `STRATA_PF_*` environment block
+(`STRATA_PF_FUSED`, `STRATA_PF_GEMM`, `STRATA_WMMA_GEMM`, five more) which this session had exported by hand
+all along and the script did not - so it ran **a different prefill path and compared it to the record of
+another one**.  With the block in the script, the delivered form reproduces the record token for token:
+
+    run1: 8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 ... 3817 383
+    run2: identical                native_expert_parity: 0 failures
+    MMQ parity screen passed       == done (fail=0) ==
+
+**Which is the third false-green this session and the same lesson a third time**: "two runs agree" and "this
+matches the record" are different claims, and the second one is only meaningful if the invocation is the same.
+The script now says so where it compares them, and exports the env it needs rather than assuming the caller's
+shell.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
