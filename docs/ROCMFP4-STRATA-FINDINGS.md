@@ -866,5 +866,37 @@ number cannot be compared across suites.  And the published 8K row is at 8K whil
 measurably behind the published figure is decode.**  That is a different target from everything sections 8a-8i
 chased, and it is the first time this document has pointed at decode.
 
+**Decode on the published prompt itself.**  8j compared a chat-decode median against a published row that came
+from a different prompt.  Re-measured on the instrument's own word list (`tools/ab_engine.long_prompt(3000)` =
+3,197 tokens), greedy, thinking off, 200 tokens: **40.4 / 40.8 / 40.6 tok/s**, draft acceptance **55/101 =
+54%** - far below the 79-90% this engine gets on a code prompt (section 8).
+
+That is **76% of the maintainers' 53.14** - but the maintainers and the community published *different* arms,
+and against the other one this is not a deficit at all:
+
+| UD-IQ4_XS, gfx1151 | prompt | decode |
+| --- | --- | --- |
+| maintainers, merged 0.1.40 (`STRIX_HALO` 6) | 8K | 53.14 |
+| community, 0.1.41 | 4,096 | **40.1** |
+| **this build, the same word list** | **3,197** | **40.6** |
+
+So this build's decode is **at parity with the community arm at the same depth** and 76% of the maintainers' 8K
+row - and the two published arms disagree with each other by ~10% at 8K/32K/128K (`STRIX_HALO` 6 already says
+so).  Section 8j's "decode is 84%" was a cross-prompt comparison and should not be read as a verdict; this is
+the number that can be compared, and it sits between the two published arms.
+
+**And the speculation depth is not the lever.**  A sweep on that same prompt, one fresh process each:
+
+| `--spec` | decode tok/s | drafts accepted |
+| --- | --- | --- |
+| 2 | 37.7 | 40/54 (74%) |
+| 3 | 39.7 | 51/83 (61%) |
+| **4** (production) | **40.6** | 55/101 (54%) |
+| 6 | 36.3 | 57/138 (41%) |
+
+`--spec 4` is the optimum, and the ordering follows acceptance, which falls monotonically with depth exactly
+as it should.  The production setting is right; the lever, if there is one, is **acceptance on this kind of
+text** (54% here against 79-90% on code), not the chain length.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
