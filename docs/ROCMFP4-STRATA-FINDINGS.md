@@ -2947,5 +2947,44 @@ sparse-attention design paying for the context it can see**, which is why 8bi's 
 change" is the only remaining description of it - and why nothing in this document's kernel work could have
 closed more of it.
 
+### 8bk. Criterion (5)'s MMQ parity screen was passing without covering Q4_K
+
+`hip_prefill_mmq_parity` is one of criterion (5)'s three gates, and it has printed
+**`MMQ parity screen passed`** on every run this session.  It was not testing what ships.
+
+Its K-quant cases are guarded by a **runtime** call - `if (!supported((int) type))` at
+`tests/hip/prefill_mmq_parity.cpp:302` - and that prints *"skipped: not built (STRATA_MMQ_KQUANTS off?)"*.
+The message names the wrong cause: the instances **are** built (`-DSTRATA_MMQ_KQUANTS=1` is in `strata_mmq`'s
+defines, 8ap), and the real reason is the one 8ap found - `supported(Q4_K)` is false because `kq_ok()` needs
+`STRATA_MMQ_KQ=1` and this build has no `STRATA_KQ_DSO`.  **So the screen skipped four types and still said
+"passed".**
+
+With the gate set, which is how it should be run:
+
+| | `STRATA_MMQ_KQ` unset | **`STRATA_MMQ_KQ=1`** |
+| --- | --- | --- |
+| cases skipped | **4** | 0 |
+| `Q4_K` | *skipped* | **`type=12 rel_l2=0.00198235`** |
+| `Q5_K` | *skipped* | `type=13 rel_l2=0.00202839` |
+| `Q6_K` | *skipped* | `type=14 rel_l2=0.000764492` |
+| `Q5_1` | *skipped* | `type=7 rel_l2=0.00191793` |
+| verdict | `passed` | **`passed`** |
+
+**Two things follow, one about the gate and one about the engine.**  The gate has to be run with
+`STRATA_MMQ_KQ=1` to cover the type the ROCmFP4 pack uses for gate/up - which is exactly the type 8ap identified
+as the one keeping every layer off MMQ, so **the screen's most relevant type has been the one case it never
+ran**.  And with it on, **the Q4_K MMQ path is numerically sound**: rel_l2 1.98e-3, in line with Q5_K 2.03e-3,
+Q5_1 1.92e-3 and Q6_K 7.6e-4, all far inside the tool's own `1e-5`-to-`1e-3` frame - so 8ap's "the kernels are
+built and the gate is what blocks them" now has a number attached to the kernels themselves.
+
+**A note on how this was found, because it is the second time in this document**: the first attempt "fixed" it
+by mirroring the CMake define onto the test target, on the assumption the guard was `#ifdef`.  It is not - the
+file's ROCmFP4 block at `:314` is a compile guard, the K-quant loop at `:302` is a runtime one - and the
+rebuild changed nothing, which is what sent me back to read the guard.  **The edit was reverted rather than
+kept**: a wrong-mechanism change that appears to do nothing is worse than no change.
+
+**And the verification recipe in 8bg gains a line**: the MMQ parity screen is run with **`STRATA_MMQ_KQ=1`**,
+or it does not cover the shipping type.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
