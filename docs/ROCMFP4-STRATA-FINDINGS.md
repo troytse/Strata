@@ -3566,5 +3566,46 @@ prefill kernel are the natural first hypothesis - **VGPRs and resident blocks** 
 step, and it is the same step that settled the prefill kernel: ask the kernel for its own occupancy rather than
 reasoning about it.**
 
+### 8ca. The decode expert kernel runs a CUDA-layout kernel on AMD, and every AMD sibling is gated away
+
+8bz closed "is it on the wrong path" for the two *specialised* paths and moved the question to the generic
+kernel's own occupancy.  Reading one more level down says something sharper: **the generic kernel our pack takes
+is the CUDA layout.**
+
+`iq_kernels.cu:3872-3890`:
+
+    // the AMD layouts cover the IQ packs' gate/up types; Unsloth's Q4_K / Q5_K take the CUDA layout below
+    const bool amd_gu = L.gu_type == 16 || 17 || 18 || 21 || 22 || 23 || 29 || 42 || 100 || 101;
+    if ((em == 1 || em == 2 || em == 4) && amd_gu) { ...native_gu_amd_kernel<...>... }
+    else { ...STRATA_GU_FMTS(STRATA_GU)... }        // -> launch_gu<T>, the CUDA layout
+
+**Our gate/up type is 12, it is not in `amd_gu`, and the comment states the consequence in as many words.**  So
+on gfx1151 the 38% of a decode window that 8bd named runs **the layout written for NVIDIA cards**, and the
+purpose-built AMD siblings in the same file are all excluded by their type gates:
+
+| path | its type gate | our (12, 101) |
+| --- | --- | --- |
+| `amd_gu`, the AMD layouts (`native_gu_amd_kernel`) | {16,17,18,21,22,23,29,42,100,101} | **12 is not in it** |
+| `fused_gu` (`native_gu_fused_kernel`) | {16,18,21,22,23} | no |
+| `lds_gu` (`native_gu_lds_kernel`) | {16,18,21,22,23} | no |
+| `s26_launch_l` (8bz's v2) | **(21, 20)** | no |
+| `s27_launch_ts` (8bz's v2k) | (12 or 13, **7 or 8**) | 12 yes, **down 101 no** |
+| the down fast path (`em0` 7/8) | **`d_type` {20, 42}** | no |
+
+**Which is a better lead than 8bz's, because it is not about a path worth 1% - it is about the layout the
+kernel is compiled from.**  The AMD layouts exist because they were faster on AMD; the file records mode 8
+taking a verify window's VRAM call *"227 -> 159 us"* on a V100, and every one of them is written for the types
+of other packs.
+
+**And it is not an env-var A/B**: `amd_gu` excludes type 12 whatever `STRATA_EXP_MODE` says, so the switch cannot
+reach it.  **Testing the hypothesis means extending one of those layouts to Q4_K** - a real port, but a bounded
+one, on the exact item criterion (2) needs, with the harness (`native_expert_parity`, `native_grouped_parity`,
+`verify_criterion5.sh`) already in place to check it.
+
+**Two things to do first, both cheap**: confirm with a kernel-info diagnostic which kernel is actually launched
+for (12, 101) and what its VGPR/occupancy are, and check whether `launch_gu<T>`'s CUDA layout is actually worse
+on gfx1151 rather than assuming it - **the comment says Q4_K "takes the CUDA layout", not that anyone measured it
+there.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
