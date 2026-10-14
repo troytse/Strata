@@ -3656,5 +3656,43 @@ gated by something other than what the code near it suggested - 8bk's runtime `s
 `#ifdef`, 8bl's non-shipping type pair, and now a type gate inside a region that is not compiled at all.  **The
 question that finds all three is the same: not "what does this check for" but "is this line in the binary".**
 
+### 8cc. The EXP_LAYOUTS experiment: it does not compile for gfx1151, and the reason sizes the port
+
+8cb ended with "compiling it for gfx1151 is a one-line change to that `#if`".  **It is not, and the compiler said
+exactly why.**
+
+Adding `|| defined(STRATA_WMMA_GFX11)` to the condition and building `strata` fails with:
+
+    iq_kernels.cu:1271: error: implicit instantiation of undefined template
+                          'strata::kernels::(anonymous namespace)::Split<12>'
+
+**`Split<Q4_K>` does not exist.**  So the family is not merely gated away from our type - **it genuinely has no
+implementation for it**, and the type gate in the dispatch is a mirror of that fact rather than a policy choice.
+8ca's reading was right after all, and 8cb's correction of it was too optimistic.
+
+**And the failure sizes the work precisely.**  Every type the AMD layouts support has a `Split<T>` of about
+twenty-five lines (`:756-1064`), ten of them:
+
+    template<> struct Split<23> {                       // IQ4_XS, representative
+        struct W { int2 v[4]; int ls; float dw; };
+        static W load(const void* vbq, int kbx, int iqs, ...);      // the block's decode
+        static float apply(const W& r, const block_q8_1* bq8_1, int iqs);   // dp4a + the type's scale/min
+    };
+
+**A `Split<Q4_K>` is therefore ~30 lines** - `block_q4_K`'s eight 32-value sub-blocks, its six-bit scales and mins
+packed into `scales[12]`, its two fp16 super-scales, and an `apply` that carries the **min** term as well as the
+scale - plus `kSplit<12> = true` plus the `#if`.  **Bounded, templated, and with ten worked examples in the same
+file.**
+
+**What that buys is still a hypothesis, and it should be labelled one.**  The AMD layouts were measured on gfx906
+and on a V100 (mode 8, 227 -> 159 us); **nothing in this repository says they are faster on gfx1151**, and the
+condition that excludes this card was written by someone who had both families in front of them.  **Porting
+`Split<Q4_K>` and measuring it is the only way to know**, and the measurement is cheap because decode is what
+criterion (2) needs and 8bd already localised the item to 38% of a window.
+
+**So the state of this lead is: a sized port (~30 lines, ten examples), on a hypothesis with no supporting
+measurement on this card, whose payoff would land on the criterion with the largest gap.**  That is a better
+position than a 1.5-1.9x hope, and a worse one than a measured 6.2% - and it is the honest description.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
