@@ -2588,5 +2588,36 @@ byte-identical lever left (8av), `qsa attn`'s alternative 3.3x slower (8aw), `co
 and `dequant` confined to sub-1,024-token remnants (8ay's correction).  There is no unexamined phase left, and
 no phase whose cost is the kernel it is named after, in the shallow or the deep regime.
 
+### 8ba. Outside the phases: two of the host fields are lifetime accumulators, and there is nothing hidden
+
+With every phase closed, the last unexplored place was the **host-side** work between them - and the numbers
+looked large enough to matter.  `host staging` (`stats_.ms_experts_host`, "host time staging non-resident
+experts") read **445 / 1,387 / 3,649 / 8,798 ms** at 1,097 / 2,146 / 4,252 / 10,000 tokens, and **74,081 ms** on
+a long-lived server against a **13,253 ms** wall on the same line.  Two of those cannot be per-request, and the
+engine's own second host line says which:
+
+    host: chunk setup (PLE rows, the expert stream plan) 3 ms, waiting for each chunk 1237 ms,
+          after each chunk (the draft layer, progress) 26 ms, PLE 1992 ms
+
+across six consecutive requests, **`PLE` climbs 1,992 -> 2,612 -> 3,227 -> 3,862 -> 4,482 -> 5,022 ms** - about
+600 ms a request, monotone.  **`PLE` and `host staging` are lifetime accumulators, never reset between
+requests** (`stats_ = PrefillStats{}` lives in `Prefill::reset()`, `:936`, and nothing calls it a request); a
+74-second "staging" figure against a 13-second wall is the tell, and it means **neither field is a measurement**.
+
+**What is left is small and not additive.**  Of the four host fields, three are per-request:
+`chunk setup` 3-14 ms, `waiting for each chunk` **1,279-1,485 ms**, `after each chunk` 26-150 ms.  The middle one
+is the host **blocking on the GPU's chunk** - the same interval the GPU timeline already counts - so it is not a
+cost, it is the same cost seen from the other side, and the wall tracking the GPU timeline (3,547 against
+3,517 ms at 4,252 tokens) confirms it.
+
+**And the one engine comment that looked like a lead is not about this configuration.**  `expert_source.cpp:2800`
+records a chunk spending *"1.5 s of its 3.9 s on host staging (arena: 0.37 s)"* - but it is a **dual-GPU layer
+split** on an RTX 2000 Ada + 5060 Ti rig, where borrowed experts were coming back through page faults from
+mapped shards; the arena is that scenario's fix.  Single-device has no such page-fault path.
+
+**So there is no hidden host-side cost to attack** - the host waits on the GPU and the wall follows it - and the
+instrument has one more caveat worth writing down: **`PLE` and `host staging` must never be read as per-request
+numbers**, only `chunk setup`, `waiting for each chunk` and `after each chunk` are.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
