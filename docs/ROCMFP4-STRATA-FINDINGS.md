@@ -2048,5 +2048,40 @@ and bisect how `ebd13dc5...` differs from `d0e36ec6...`, or confirm the delete p
 `moe_fused_iq.cu` (there are three per build directory, `.o`, `.o.0.hipv4-...` and `.o.0.host-...`).  Until
 that is settled the expert-kernel line has no usable instrument.
 
+### 8ao. The expert-kernel line has a build-level blocker, with an exact reproduction
+
+8an was inconclusive; this is the settled version, and it matters because it removes the instrument from the
+second-largest phase in the deep table (`gemm gate/up`, 21.4-29.3%).
+
+**The fused path is definitely the one running.**  The engine's own start-up line says so:
+
+    prefill fused iq: the ROCmFPX down rows on the fused path (STRATA_PF_FUSED_FPX=1), gate/up 12, down 101, 17 bits
+
+- `gate/up 12` is Q4_K and `down 101` is `Q4_0_ROCMFP4_FAST`, i.e. this pack's formats, so `moe_fused_iq.cu` is
+the file that matters.
+
+**And `ASTAGES` does not reach the generated code.**  Reproduced twice in a row, each time with the source
+verified by `grep` between the builds and the object deleted first:
+
+| source | object `moe_fused_iq.cu.o` | `libstrata_mmq.a` | `strata` |
+| --- | --- | --- | --- |
+| `constexpr int ASTAGES = 8;` | `96e18290d668` | `a6f1a4d0d90c` | `ebd13dc5695b` |
+| `constexpr int ASTAGES = 4;` | `96e18290d668` | `a6f1a4d0d90c` | `ebd13dc5695b` |
+
+The build **did** run (`[1/3] Building HIP object CMakeFiles/strata_mmq.dir/src/prefill/moe_fused_iq.cu.o`,
+`[2/3] Linking HIP static library libstrata_mmq.a`, `[3/3] Linking HIP executable strata`) with `CCACHE_DISABLE=1`,
+and the object was removed before each build.  So the compiler genuinely emits the same bytes for `ASTAGES = 4`
+and `ASTAGES = 8`.
+
+**That is only possible if the device code that reads `ASTAGES` is not instantiated in this configuration**, and
+it means the stage-loop structure 8d blamed **cannot be tuned through this constant** - it needs the loop bound
+itself, or a different kernel.  It also means any future work on this file must **first confirm a change reaches
+the object hash**, because the usual signal (a changed executable) is absent here.
+
+**The instrumentation that does work, verified this session**: edits to `qsa_select.cu` moved the binary
+twice (`e814f555...` -> `09514f1b...` for the port, `d0e36ec6...` -> `ebd13dc5...` for the counter), and the
+8,191-token greedy check still reproduces round 18's exact token ids when the full switch set is used - which is
+also the correction to 8y, where five switches had been dropped and the mismatch was misread.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
