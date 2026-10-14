@@ -4135,5 +4135,51 @@ it does not have is the decision 8bg has been waiting on, or the kernel.
 a verdict about something other than what a reader would assume, and a sixth (8by/8cm) whose timing half is a
 placeholder.**  Every one was found by running the gate, and none by reading it.
 
+### 8co. The min term cannot be baked - so 8p's ceiling is ~8-10% of the phase, not 21.4%
+
+8cl bounded the fp16 path's additions and left the prize near 8bx's 21.4%.  Reading the kernel's staging to
+write the change finds a structural limit in the other direction: **half of that 13.3% arithmetic is a term that
+cannot move into the fragment.**
+
+**The decode, from the kernel** (`moe_fused_iq.cu:800, :814-823`):
+
+    const int ur = tid >> 1, uj = tid & 1;        // one thread decodes one row's 32 values
+    convert<WT>(raw, sgrid, kv, q, s0, s1, ssign); // q[0..7] are eight uint32, four int8 each
+    d[0] = make_uint4(q[0], q[1], q[2], q[3]);     // 32 int8 values staged
+    *(float2*)&ws[buf][ur][2 * uj] = make_float2(s0, s1);
+
+**Baking `s0` in means unpacking 32 int8, converting each to float, multiplying, and converting to half - about
+four operations a value, ~128 a `put`** - where 8ck's estimate of "one multiply a staged value" assumed the
+values were already unpacked floats.  **That is the first correction.**
+
+**The second is structural, and bigger.**  Q4_K is a `has_min` format: its reconstruction is
+`w = s0 * q - m`, so the product against an activation is `w*a = s0*(q*a) - m*a`.  **The second term needs
+`sum(a)`, which is what `bsum` already carries - so the min cannot be folded into a per-element fp16 weight at
+all.**  It has to survive as a per-output correction, which is exactly the epilogue's second `fmaf`.
+
+**So the epilogue can shrink from five operations to one, not to zero:**
+
+| per lane per WMMA | the int8 path | 8p, with min | 8p as 8bx implied |
+| --- | --- | --- | --- |
+| `dotf` (the MAGIC trick) | 1 an output | **0** - the fp16 WMMA accumulates fp32 | 0 |
+| the two scales (`w0*dx`, `w1*dx`) | 2 muls | **0** - `s0` is baked | 0 |
+| the main fma | 1 | **0** - it is the WMMA | 0 |
+| **the min correction** | **1 fma** | **1 fma - it stays** | 0 |
+| the `ws` load | 8.1% | **0** | 0 |
+| **the decode** | baseline | **+~128 ops a `put`** | +16 fma |
+
+**Netting out over a stage (64 outputs a thread, 5 ops each against 1, plus the decode): roughly 128 operations
+saved of ~1,300, before the `ws` traffic.**  So **~8-10% of `gemm gate/up`, ~2.5-3% of a deep chunk** - against
+the 21.4% and 6.2% the last five sections carried.
+
+**Which is the fourth downward revision of this one prize** (8bs: 12% -> 6.45%; 8br: killed the arithmetic-only
+route; 8ck: charged two terms; 8cl: paid them; here: found the term that cannot be paid).  **And the reason it
+keeps happening is the same each time**: the estimate comes from an ablation that removes things a real change
+cannot remove, and reading the code is what separates them.
+
+**And the decision 8bg waits on is now a decision about ~2.5-3% of a deep chunk, opt-in, for a rewrite of this
+kernel's inner loop.**  That is the honest shape of what is left, and it is materially different from the
+1.5-1.9x this document opened with.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
