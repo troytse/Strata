@@ -1459,5 +1459,37 @@ the phase timer - not tok/s - the only usable instrument here.
 predecessor* (check `pgrep -x strata` is 0 before starting, and confirm `cache_n=0` on every timed request), and
 use prompts of genuinely different content.  Then compare the **`qsa select` phase**, not the prefill rate.
 
+### 8v. Why the server could not be restarted: the engine is a child of a Python parent
+
+Three rounds were lost to measurements that silently ran against a warm server.  The cause is in
+`strata-container/bench-start.sh`:
+
+    nohup setsid python3 serve/server.py --engine strata --config "$CONFIG" --host 0.0.0.0 --port "$PORT" &
+
+**The server is a Python parent (`serve/server.py`) with the `strata` engine as a child in its own `setsid`
+session.**  `bench-stop.sh` matched only `[s]erve/server[.]py` - the parent - so it killed the parent and left
+the child alive, still holding port 8081 and still holding the 128K prompt prefix cache.  That is the whole of
+it: the round-41 "the second arm hit the cache at 102 tok/s", and every `PREDECESSOR STILL SERVING on 8081`
+afterwards.  It was never a stale-*health-check* problem, and never the port check being wrong - the child
+genuinely was serving.
+
+**Two traps on top of that, both already in this project's own trap index:**
+
+- `pgrep -x strata` matches a **zombie**: a killed engine that is re-parented to init and never reaped shows up
+  forever, so a "0 processes" readiness test can never pass.  `Strata/AGENTS.md` records this for `llama-server`
+  ("会把僵尸算成在跑 ... 预检应过滤 `<defunct>`") and it applies here unchanged.  Confirmed with
+  `/proc/<pid>/stat`: `state: Z`.
+- A guard that waits for the *process* to disappear is therefore the wrong test at both ends.  **The right test
+  is the port**: a zombie cannot answer `/health`, and a live child can.
+
+**And the CLI is not an escape hatch for deep prompts.**  `strata generate ... --tokens-file <N tokens>
+--max-context 262144 --max-new 4` refuses with `positive --max-new and --max-context must fit the prompt and
+generation` at **96,000** tokens - 2.7x of headroom - so there is an internal prompt-length bound this document
+has not located, and the CLI cannot be used for a deep A/B until it is.
+
+**So the measurement the port needs is still owed**, and the instrument to fix first is `bench-stop.sh`: kill the
+engine child as well as the Python parent (by literal PID from `pgrep -x strata`, filtering `state: Z`), and
+assert the *port* is free before starting the next arm.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
