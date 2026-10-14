@@ -2692,5 +2692,38 @@ criterion (1) - and on the same-file measure criterion (4) puts decode at ~87% (
 well-identified target the decode side has; and `head` + `shared+quant` + `router` (8.9 ms, 17%) are per-layer
 fixed costs of the same species as 8bb's 170 ms, which is why they do not shrink with depth.
 
+### 8bd. What `VRAM hits` is: one `native_expert_grouped` launch a layer, at ~62 GB/s
+
+8bc found `VRAM hits` is 38% of a decode window; this names the code under the stamp.
+
+`STRATA_VERIFY_PROFILE`'s phases come from one helper, `stamp(l, i, grp)` (`verify.cpp:882`), and the expert
+section brackets the resident experts' grouped GEMM in three lines:
+
+    stamp(l, 19, grp);                                  // "waitA"
+    grouped(p_ptr, p_start, p_counts, 0, parts_out);    // the resident ("hit") experts' grouped MoE GEMM
+    stamp(l, 20, grp);                                  // "VRAM hits"
+
+**So `VRAM hits` is the `grouped()` call and nothing else** - one launch a layer over that layer's hit experts -
+and `grouped` picks by layout (`:1613`):
+
+    if (lay.native) native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap, ...);
+    else            moe_grouped_s2(gp, gs, gn, p_dst, p_tok, cap, cap, ...);
+
+**a native pack takes `native_expert_grouped` - the decode-side counterpa rt of the prefill's
+`native_w11_kernel`, from the same `moe_fused_iq.hpp` family.**  And it is where the 3.6x lives: 0.44 ms a GDN
+layer for a 27.5 MB weight read (10 experts x 2.75 MB) is **~62 GB/s effective against this box's 236**, so the
+gap 8bc measured is a property of that one kernel on this path.
+
+**Which makes the decode side and the prefill side the same target.**  8p's proposal - decode the weights into
+the GEMM's fragments instead of materialising them, so the per-output epilogue disappears - is written for the
+prefill kernel; `native_expert_grouped` is its decode sibling, and `VRAM hits` (38% of a decode window) is the
+largest single item this document has identified on either side.  **Anyone picking this up should treat 8av's
+constraints and 8bc's 3.6x as the same job, not two.**
+
+**What is NOT the answer, so nobody re-derives it**: the host is not involved (per-layer host 0.00, 8bc); the
+staging is not involved (0.48 ms of 53); the draft is 10%; and the long tail (`head` 5.3, `z` 2.7, `out-proj`
+3.2, `q8+qkv` 4.3, `q+q-idx` 2.1, `shared+quant` 2.0, `router` 1.6, `rec` 1.0) is 25 ms of small kernels no knob
+merges.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
