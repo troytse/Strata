@@ -4269,5 +4269,41 @@ that 8d derived and that both implementations are measured against - **and unlik
 **So 8cp's flag did its job: it forced a re-measurement, the re-measurement confirmed this document's number,
 and the reconciliation produced a better target than the one it was arguing about.**
 
+### 8cr. 8cq's target is already met - the epilogue's only gap is the min term, and that cannot move
+
+8cq ended by proposing a better target than 8p: *"not 'int8 or fp16' but 'who spends the VALU slot'"*, and
+pointed at hipfire's epilogue - `acc[j] += sc_row[j] * d_x_self * (float)cacc[j]` - as **two operations an
+output against this kernel's five**.  Itemising them against ours closes the direction.
+
+**The comparison, per output:**
+
+| | this kernel (Q4_K, has a min) | hipfire (int8 + group scale, no min) |
+| --- | --- | --- |
+| the scale term | `w0[i] * dx` **off the critical path**, then 1 fma | `sc_row[j] * d_x_self` **off the critical path**, then 1 fma |
+| the min term | **+1 fma** | **none - their format has no min** |
+| the WMMA result to float | `dotf`: one subtract (the MAGIC trick) | `(float)`: one convert |
+| the scales' source | the `ws` load, 8.1% (8bx) | in the group, not reloaded per output |
+
+**Which is to say: hipfire's two operations and our `w0*dx` + fma are the same thing.**  8cq read their
+expression as one operation where it is two, and read ours as five where, against a `has_min` format, four of
+them are unavoidable.  **The only term we have and they do not is the min** - and 8co established that it cannot
+be folded into the fragment, because `w*a = s0*(q*a) - m*a` needs `sum(a)`.
+
+**So the epilogue is not where the VALU slot is being wasted, for this format.**  What is left of 8cq's
+reframing is the other half of its sentence - **the decode** - and that is the one 8cl already bounded: this
+kernel's `convert<WT>`, against hipfire's byte-extract LUT at *"~3 ALU ops/weight"*.  `convert` is not a
+byte-extract, and a Q4_K 6-bit-two-level scale/min unpack is more than three operations - **but the decode
+runs once per staged value, 32 a `put`, against the epilogue's 64 outputs a stage**, and 8bx's ablation priced
+the epilogue's *operands*, not this.
+
+**So the honest close of this line**: the epilogue has no removable term left, the decode is the remaining
+VALU consumer and is not obviously reducible for a two-level 6-bit format, and **the two directions this session
+opened and closed in the last four rounds - fp16 fragments (8co) and a cheaper epilogue (here) - were both
+closed by reading the format rather than by measuring a kernel.**
+
+**And that is where the search's value ended**: it produced a mechanism (the VALU port is shared, 8cq), it
+produced the other side's numbers (8ci), and it produced a target that turned out to be already met.  **What it
+did not produce is a lever this engine has left.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
