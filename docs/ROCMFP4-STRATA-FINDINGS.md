@@ -2646,5 +2646,51 @@ closed the expert kernel's arithmetic, 8ap-8ar its dispatch, 8aw attention, 8az 
 start is not launch overhead spread across everything, it is concentrated in the expert product's per-layer
 setup and the hidden-state read, which is also where 8p's structural change would sit.
 
+### 8bc. The decode cost map: `VRAM hits` is 38% of a window, and the host is fully hidden
+
+Every section above is prefill.  Criterion (2) is decode - **39.6-43.4 against 83 tok/s**, a far bigger gap than
+prefill's - so the decode instrument was run for the first time this session.
+
+**The window line** (`STRATA_DECODE_TIMING=1`), from the official suite and from two decode-heavy requests:
+
+    ~53 ms/window = verify 51.9 (GPU-reach wait 0.00 + per-layer host 0.00 [plan 0 actq 0 jobs 0 CPU 0]
+                    + stage 0.48) + commit/emit 0.01 + draft 5.5
+    2.42 tokens/window, 42-43 tok/s
+
+**The per-layer host work is 0.00 and the staging is 0.48 ms of 53.**  So decode is GPU-bound with the host
+fully hidden - the opposite of the prefill picture, where the same fields needed 8ba's caveat - and spec draft
+is 10%, the rest is the verify pass.
+
+**And the GPU breakdown** (`STRATA_VERIFY_PROFILE=1`; note `:906` turns a branch off when it is on, so it is a
+perturbed diagnostic, not free):
+
+| GDN layers (36) | ms/window | QSA layers (12) | ms/window |
+| --- | --- | --- | --- |
+| **`VRAM hits`** | **15.1-15.9** | **`VRAM hits`** | **4.8-5.1** |
+| `q8+qkv/q-idx gemv` | 4.3 | `q+q-idx` | 2.1 |
+| `head` (hc0/hc1 norm-down-up) | 2.9 | `head` | 2.4 |
+| `z` | 2.7 | `out-proj` | 0.8 |
+| `out-proj` | 2.4 | `shared+quant` | 0.5 |
+| `shared+quant` | 1.5 | `attention` | 0.5 |
+| `router+plan+bell` | 1.2 | `router+plan+bell` | 0.4 |
+| `rec` | 1.0 | (the rest small) | |
+| total 54.2 | | total 12.6 | |
+
+**`VRAM hits` is ~20 ms of the 53 - 38%, the single largest item** - and it is the resident experts' weight read,
+which is the one part of decode that *should* be bandwidth-bound.  The arithmetic: 10 experts a token x ~2.75 MB
+a layer x 48 layers = **1.32 GB a token**, **5.6 ms at 236 GB/s**, and the weights are shared across the
+window's 2.42 tokens - against ~20 ms measured, so that item sits at **~3.6x its own bandwidth floor**.
+
+**So the decode gap is shaped like the prefill gap, not like a bug.**  One dominant memory-bound term, a long
+tail of small kernels that no knob merges (`head` 5.3, `z` 2.7, `out-proj` 3.2, `q8+qkv` 4.3, `q+q-idx` 2.1,
+`shared+quant` 2.0, `router` 1.6, `rec` 1.0), and a fully hidden host.  **83 tok/s from halogen's own 4.16 bpw
+checkpoint against this engine's larger one remains the simplest explanation of the factor**, exactly as for
+criterion (1) - and on the same-file measure criterion (4) puts decode at ~87% (46.20 / 45.30 against
+53.14 / 50.72).
+
+**Two numbers worth keeping for whoever attacks it**: the 3.6x on `VRAM hits` is the only large, single,
+well-identified target the decode side has; and `head` + `shared+quant` + `router` (8.9 ms, 17%) are per-layer
+fixed costs of the same species as 8bb's 170 ms, which is why they do not shrink with depth.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
