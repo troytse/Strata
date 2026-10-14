@@ -706,5 +706,27 @@ gets *worse* S23 was in use and the dequant is inside the phase; if it does not 
 S23 and the fallback (not the dequant) is the thing to fix.  Four minutes, two requests, the phase timer as the
 instrument (the big phases are stable to +-0.5%, unlike `combine`).
 
+**A/B, both arms on the real engine, one cold ~10K real-text prefill each** (`STRATA_PF_PAD=0` forces
+`Gemm::native`'s fallback - row-sliced `dequant_f16` + hipBLASLt - for every shape):
+
+| phase | pad (9,959 tok) ms | no-pad (10,065 tok) ms | per token |
+| --- | --- | --- | --- |
+| `gdn` | 976 | 1,100 | **+11.5% slower without it** |
+| `gdn out proj` | 516 | 626 | **+20.0% slower** |
+| `qsa proj` | 638 | 690 | +7.0% slower |
+| `hc read` | 714 | 725 | unchanged |
+| chunk total | 8,944 | 9,465 | **+4.7% slower** |
+
+So **S23 is in use**, the padded dequantise-into-scratch is the path the engine takes, and the padding is worth
+4.7% of the chunk - the fallback is not an option to fall back to.  `PF_PAD` is already in the gfx1151 default
+table, so nothing is misconfigured; this arm is a control, not a fix.
+
+**One correction to 8g that this exposed.**  `bench/micro/dense_gemm_rate.cu` calls `strata_pf_gemm_f16`, which
+sets `ldw = K`; the engine's S23 path calls `strata_pf_gemm_f16_ld` with the **padded** stride `ldw = K + 64`,
+and the source comment credits exactly that with "gemm_probe8: K 6144 **19 -> 29 TFLOPS** from W alone, 35 with
+X padded too".  So 8g's 21.9 TMAC/s is a *floor measured on the unpadded layout*, not the engine's kernel rate,
+and the gap between the phase's 15.1 and the kernel is correspondingly less well understood than 8g claimed.
+The harness needs `_ld` with `ldw = K + 64` (and the padded X) before that gap means anything.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
