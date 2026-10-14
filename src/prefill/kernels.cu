@@ -1593,6 +1593,13 @@ __global__ void moe_combine_kernel(const float* __restrict__ Dm, const int32_t* 
 
 // W (X5): four columns per thread, one float4 load per slot; the per-element expression and the k order are unchanged
 // (bitwise equal to moe_combine_kernel). Needs 16-byte aligned Dm / shared / bo (N * 4 bytes per row is a multiple of 16).
+// STRATA_COMBINE_ABLATION=1 (findings 8az): timing-only ablation of the ten-expert reduction in
+// moe_combine4_kernel.  Keeps the slot/weight/shared traffic out of the inner loops and leaves the write, so
+// the phase shows what the reduction costs.  Results are WRONG.  NOTE: `#if`, never `#ifdef` - the macro is
+// always defined, and 8aw was exactly that mistake.
+#ifndef STRATA_COMBINE_ABLATION
+#define STRATA_COMBINE_ABLATION 0
+#endif
 __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
                                     const float* __restrict__ w, const float4* __restrict__ shared,
                                     const float* __restrict__ sg, float4* __restrict__ bo, int64_t T,
@@ -1601,6 +1608,10 @@ __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t*
     if (i >= T * (N / 4)) return;
     const int64_t t = i / (N / 4), d = (i % (N / 4)) * 4;
     float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#if STRATA_COMBINE_ABLATION
+    const int64_t ra = slot[t * 10];
+    s = *reinterpret_cast<const float4*>(Dm + ra * N + d);        // one slot, no reduction: TIMING ONLY
+#else
     float4 v[10];
     float ww[10];
 #pragma unroll
@@ -1618,6 +1629,7 @@ __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t*
         s.x = fmaf(ww[k], v[k].x, s.x); s.y = fmaf(ww[k], v[k].y, s.y);
         s.z = fmaf(ww[k], v[k].z, s.z); s.w = fmaf(ww[k], v[k].w, s.w);
     }
+#endif
     const float g = sigm(sg[t]);
     const float4 sh = shared[i];
     bo[i] = make_float4(s.x + sh.x * g, s.y + sh.y * g, s.z + sh.z * g, s.w + sh.w * g);

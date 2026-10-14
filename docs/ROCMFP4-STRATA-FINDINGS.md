@@ -2552,5 +2552,41 @@ is where 8p's fused decode would pay most directly.
 **So the phase timer is a partition, not a sample**, and that is worth stating once for the whole document: any
 future "unaccounted time" claim needs the same line's own `total` first, not another line's.
 
+### 8az. `combine` priced by ablation: the reduction is 88 ms, the rest of the phase is elsewhere
+
+`combine` reads 10.0-11.0% of every chunk from 1,097 to 10,000 tokens (8ay's table), which made it the largest
+unexamined phase.  Reading the kernel first:
+
+    moe_combine4_kernel: one thread a (token, 4 columns); for k in 0..9: ww[k] = w[t*10+k];
+                         v[k] = *(const float4*)(Dm + slot[t*10+k] * N + d);  then 4 fma a k
+
+so a token reads 10 expert rows x N floats, N/4 threads a token.  At N = 2560 that is **~123 KB a token**, or
+**523 MB for a 4,252-token chunk** - **2.2 ms at this box's 236 GB/s**, against a measured 387 ms.  **175x off
+its own bandwidth bound**, so the phase is not moving bytes; and the loads are coalesced (a warp walks 32
+consecutive float4), so it is not a coalescing problem either.
+
+**Ablation** (`STRATA_COMBINE_ABLATION=1`, default off, and - after 8aw - tested at both values: `b0a61e0350d4`
+off, `2b8565e5cbc1` on).  It replaces the ten-slot reduction with a single slot read and keeps the write:
+
+| | baseline | **reduction ablated** |
+| --- | --- | --- |
+| `combine`, 4,245 tokens | 387-408 ms (11.0%) | **299 ms (8.6%)** |
+| `gemm gate/up`, same chunk | 1,149-1,158 | 1,214 |
+| prompt_ms, 4,252 tokens | 3,739-3,776 | **3,772** |
+
+**So the ten-expert reduction is ~88 ms** - 2.3% of the chunk - **and ~299 ms of the phase is other work**,
+because the timer charges from one mark to the next and the next mark is not right after the call.  The total is
+unchanged, so there is nothing to take here either.
+
+**That closes `combine` as a lever**, and it is worth saying what the phase *is* rather than leaving the 299 ms
+unexplained as if it were a target: it is the span from the combine's mark to the next layer's, which includes
+whatever host or staging work sits between them.  The instrument cannot see inside a phase, and this is the
+second time in three rounds that a phase's bulk turned out not to be the kernel named after it.
+
+**Phase status after this**: `qsa select` at parity with the production reference (8am), `gemm gate/up` with no
+byte-identical lever left (8av), `qsa attn`'s alternative 3.3x slower (8aw), `combine`'s reduction 2.3% (here),
+and `dequant` confined to sub-1,024-token remnants (8ay's correction).  There is no unexamined phase left, and
+no phase whose cost is the kernel it is named after, in the shallow or the deep regime.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
