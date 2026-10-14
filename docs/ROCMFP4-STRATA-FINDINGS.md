@@ -778,5 +778,25 @@ hardware ceiling, nor by the dequantise, which is measured - so what remains is 
 inside a bracket that the engine attributes to `gdn`.  Optimising kernels further in this engine cannot move
 that; **the next question is why the stream runs dry**, and it is a host/pipeline question, not a kernel one.
 
+**Which stride each operand really gets.**  `native_proj` passes `ldx = 0`, so `Gemm::native` calls
+`strata_pf_gemm_f16_ld(X, K, scratch_, K + 64, ...)`: **W is padded, X is not.**  The harness was measuring
+both padded, which overstates the kernel in the engine's configuration.  Both arms, same shapes:
+
+| shape | X at K (the engine's) | X padded (K + 64) |
+| --- | --- | --- |
+| 9554 x 10240 x 2560 `attn_qkv` | 10.33 ms / **24.2 TMAC/s** | 10.57 / 23.7 |
+| 9554 x 6144 x 2560 `attn_gate` | 6.47 / **23.2** | 6.29 / 23.9 |
+| 9554 x 2560 x 6144 `ssm_out` | 6.93 / **21.7** | 5.88 / **25.6** |
+| 16384 x 10240 x 2560 | 17.87 / 24.0 | 18.18 / 23.6 |
+
+So the confound is small and the conclusion holds: on the engine's real configuration the kernels owe
+**630 ms** for `gdn` and **260 ms** for `gdn out proj` at 9,959 tokens, against the phase timer's 976 and 516 -
+a **~600 ms** gap, of which round 11 measured the dequantise at ~200.  **~400 ms is neither the kernel nor the
+dequantise.**
+
+**One small, real win fell out of it.**  `ssm_out` is the one shape where padding X is worth anything:
+**21.7 -> 25.6 TMAC/s, +18%**.  The engine already carries the machinery (`ldx`); `native_proj` just never
+passes a padded activation.  On its own that is ~80 ms, ~0.9% of the chunk - worth taking, not worth a round.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

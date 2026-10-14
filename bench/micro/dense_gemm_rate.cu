@@ -72,9 +72,13 @@ static double run_shape(const char* tag, const char* which, int64_t T, int64_t N
 // strata_pf_gemm_f16_ld with the PADDED stride ldw = K + 64, and the source credits that with
 // "gemm_probe8: K 6144 19 -> 29 TFLOPS from W alone, 35 with X padded too".  So the unpadded numbers above are
 // a floor on the wrong layout; this is the arm that can be compared with the phase timer.
-static double run_padded(const char* tag, int64_t T, int64_t N, int64_t K, int reps) {
+// ldx: X's row stride.  The engine's native_proj passes ldx = 0, so Gemm::native calls this with
+// `ldx > 0 ? ldx : K` - i.e. the engine pads **W** (ldw = K + 64) but leaves **X** at K.  The source comment
+// says padding X too is worth more ("35 with X padded too"), so measuring both padded overstates the kernel's
+// rate in the engine's configuration.  ldx = K here is the engine's arm.
+static double run_padded(const char* tag, int64_t T, int64_t N, int64_t K, int reps, int64_t ldx) {
     const int64_t ldk = K + 64;
-    const size_t nx = (size_t) T * ldk, nw = (size_t) N * ldk, ny = (size_t) T * N;
+    const size_t nx = (size_t) T * ldx, nw = (size_t) N * ldk, ny = (size_t) T * N;
     std::vector<uint16_t> hx(nx, 0x3C00), hw(nw, 0x3800);
     uint16_t *dx = nullptr, *dw = nullptr;
     float* dy = nullptr;
@@ -84,8 +88,8 @@ static double run_padded(const char* tag, int64_t T, int64_t N, int64_t K, int r
     hipMemcpy(dx, hx.data(), nx * 2, hipMemcpyHostToDevice);
     hipMemcpy(dw, hw.data(), nw * 2, hipMemcpyHostToDevice);
     hipMemset(dy, 0, ny * 4);
-    if (!strata_pf_gemm_f16_ld(dx, ldk, dw, ldk, dy, T, N, K, N, 0.0f, nullptr)) {
-        printf("  %-6s ld+pad %5lld x %6lld x %5lld   NOT SUPPORTED\n", tag, (long long) T, (long long) N,
+    if (!strata_pf_gemm_f16_ld(dx, ldx, dw, ldk, dy, T, N, K, N, 0.0f, nullptr)) {
+        printf("  %-6s ld%lld   %5lld x %6lld x %5lld   NOT SUPPORTED\n", tag, (long long) (ldx == ldk ? 2 : 1), (long long) T, (long long) N,
                (long long) K);
         hipFree(dx); hipFree(dw); hipFree(dy);
         return -1.0;
@@ -94,17 +98,17 @@ static double run_padded(const char* tag, int64_t T, int64_t N, int64_t K, int r
     hipEvent_t t0, t1;
     hipEventCreate(&t0);
     hipEventCreate(&t1);
-    strata_pf_gemm_f16_ld(dx, ldk, dw, ldk, dy, T, N, K, N, 0.0f, nullptr);
+    strata_pf_gemm_f16_ld(dx, ldx, dw, ldk, dy, T, N, K, N, 0.0f, nullptr);
     hipDeviceSynchronize();
     hipEventRecord(t0);
-    for (int r = 0; r < reps; ++r) strata_pf_gemm_f16_ld(dx, ldk, dw, ldk, dy, T, N, K, N, 0.0f, nullptr);
+    for (int r = 0; r < reps; ++r) strata_pf_gemm_f16_ld(dx, ldx, dw, ldk, dy, T, N, K, N, 0.0f, nullptr);
     hipEventRecord(t1);
     hipEventSynchronize(t1);
     float ms = 0;
     hipEventElapsedTime(&ms, t0, t1);
     const double macs = (double) T * (double) N * (double) K * reps;
     const double tmac = macs / (ms / 1000.0) / 1e12;
-    printf("  %-6s ld+pad %5lld x %6lld x %5lld  %8.2f ms  %6.1f TMAC/s  (%5.1f%% of 25.5)\n", tag,
+    printf("  %-6s ld%lld   %5lld x %6lld x %5lld  %8.2f ms  %6.1f TMAC/s  (%5.1f%% of 25.5)\n", tag, (long long) (ldx == ldk ? 2 : 1),
            (long long) T, (long long) N, (long long) K, ms / reps, tmac, 100.0 * tmac / 25.5);
     hipFree(dx); hipFree(dw); hipFree(dy);
     return tmac;
@@ -123,11 +127,15 @@ int main(int argc, char** argv) {
     run_shape("gdn", "s23", T, 6144, 2560, reps);        // attn_gate
     run_shape("out", "s23", T, 2560, 6144, reps);        // ssm_out
     run_shape("16k", "s23", 16384, 10240, 2560, reps);
-    printf("--- S23 with the PADDED stride the engine actually uses (ldw = ldx = K + 64) ---\n");
-    run_padded("gdn", T, 10240, 2560, reps);
-    run_padded("gdn", T, 6144, 2560, reps);
-    run_padded("out", T, 2560, 6144, reps);
-    run_padded("16k", 16384, 10240, 2560, reps);
+    printf("--- S23, W padded (ldw = K + 64): X padded too versus X at K (the engine's ldx) ---\n");
+    run_padded("gdn", T, 10240, 2560, reps, 2560 + 64);
+    run_padded("gdn", T, 10240, 2560, reps, 2560);
+    run_padded("gdn", T, 6144, 2560, reps, 2560 + 64);
+    run_padded("gdn", T, 6144, 2560, reps, 2560);
+    run_padded("out", T, 2560, 6144, reps, 6144 + 64);
+    run_padded("out", T, 2560, 6144, reps, 6144);
+    run_padded("16k", 16384, 10240, 2560, reps, 2560 + 64);
+    run_padded("16k", 16384, 10240, 2560, reps, 2560);
     printf("--- #313 path (STRATA_WMMA_GEMM, the fall-through) ---\n");
     run_shape("gdn", "wmma", T, 10240, 2560, reps);
     run_shape("out", "wmma", T, 2560, 6144, reps);
