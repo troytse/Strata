@@ -482,8 +482,22 @@ results, timing only - gives **832 ms** (9,846 tokens) and **1,213 ms** (9,959 t
 not the machine - it is the event bracket: a phase's `ms` includes whatever wait lands between its two events,
 and on a phase that is a tenth of the chunk that wait can be a fifth of the number.  **A phase below about 15%
 of the chunk is not a target until it has been measured several times, and the 4x-off-the-wall reading of
-`combine` above is not established.**  Per-kernel GPU durations from `rocprofv3 --kernel-trace` (1.3.5 is in
-the image at `/usr/bin/rocprofv3`) are the instrument for that, not the phase brackets.
+`combine` above is not established.**  Per-kernel GPU durations are the instrument for that, not the phase
+brackets - but **`rocprofv3` does not work with this engine.**
+
+`rocprofv3` 1.3.5 (`/usr/bin/rocprofv3`) was tried three ways - `--kernel-trace -f csv` over the CLI engine,
+twice, and once with the argument set shortened to get past an unrelated rejection.  With the full argument set
+the run never finishes: the tool's queue interposition spins (`queue_interposition.cpp:412 Async signal handler
+still waiting on signal ... after 106954752 iterations`) until the job is killed, and it writes no trace file
+at all.  Two traps on the way there, worth knowing before anyone retries: the engine's usage line
+`strata generate --pack DIR` is documentation, not a subcommand (passing `generate` gives
+`unknown argument: generate`; the mode flag is `--serve`), and a native (IQ) pack is refused without
+`--native SHARD1 --spec T --prefill CHUNK`, which exits before any kernel runs, so a trace of that run is
+empty for a reason that has nothing to do with the profiler.
+
+Until a profiler is made to work (a different `rocprofv3` mode, a standalone kernel harness, or `rocprofv3`
+with the queue interposition disabled), **a phase number is the only attribution available**, and it carries
+the ±20% above.  The cheap way out is the ablation: one line, one `ninja strata`, one run.
 
 **A build-hash note, because it makes the next A/B cheap.**  The build is deterministic for a given source:
 the committed source gives `strata` = `8f0cb2938c155dc5d23cdf99d3d16fe6`, the `combine` ablation gives
