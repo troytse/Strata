@@ -1237,5 +1237,39 @@ length** and is worth nothing at 8K.  Whoever takes it should start from the pha
 than from any of the kernel findings above - and should expect it to be attention-side, since that is the only
 phase whose cost is super-linear in T (8i's `qsa attn` fit, the one negative intercept).
 
+### 8q. The deep-context decay is `qsa select`, and it is worth 29% of a deep chunk
+
+The phase ladder at depth, which is what 8j's 128K row needed.  The line the engine logs is for one **chunk**,
+and the chunk that matters is a deep one - this run reports the chunk at 13,574 tokens *inside* a 128,269-token
+prompt, so its KV history is ~100K tokens long while its own arithmetic is that of a 13.6K prefill.  Against
+round 13's whole-prefill ladder at 11,857 tokens:
+
+| phase | 11,857 tok, whole prefill | a deep chunk of the 128K prompt | |
+| --- | --- | --- | --- |
+| **`qsa select`** | 134-204 ms (**1.6-1.9%**) | **4,638 ms (29.2%)** | **x25** |
+| `qsa attn` | 1,069 (10.2%) | 1,571 (9.9%) | x1.5 |
+| `gemm gate/up` | 3,409 (32.8%) | 3,396 (21.4%) | flat |
+| `gdn` | 1,144 (11.0%) | 1,209 (7.6%) | flat |
+| `hc read` | 848 | 982 | flat |
+| `combine` | 1,102 | 1,086 | flat |
+| chunk timeline | 10,440 ms | 15,887 ms | **+52%** |
+
+**Every per-token phase is flat and `qsa select` grows by 25x.**  That is the whole of the -21.4% decay from 8K
+to 128K: a chunk whose fixed-and-per-token work is unchanged takes 1/(1-0.273) = **1.37x** longer once `select`
+grows from 2% to 29% of it, and the measured end-to-end decay is -21.4% (a 1.27x slowdown).  It is also the
+first time this document has identified a cost that is **a function of the KV history rather than of the
+chunk** - which is exactly why every finding in 8a-8p, all of them per-chunk, was worth nothing at depth.
+
+**What that says about where to look.**  `qsa select` is the QSA block-selection kernel (`qsa_select.cu`; its
+CUDA-only cluster path is the `topk_active_turing_device` gate of 8l).  Its cost scales with the number of KV
+blocks to choose among, so at 100K context it is choosing among ~16x more candidates than at 6K while the
+chunk's other work is unchanged.  Note also that **the first attempt measured 910.9 and this one 1004.4 tok/s
+at the same 128,269 tokens** - run-to-run spread at this depth is ~10%, so any change here needs the same
+3-median discipline as everything else.
+
+That makes **`qsa select` the highest-value target in this document**: it is ~29% of a deep chunk, it is worth
+nothing at 8K (which is why eleven earlier rounds never saw it), and it is the only item found so far whose
+cost grows with depth - the same shape as the objective's criterion (3).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
