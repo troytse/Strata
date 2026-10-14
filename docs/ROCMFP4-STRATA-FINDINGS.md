@@ -640,5 +640,41 @@ quantisation, the format, the tile, the epilogue or the combine - all of those h
 closed.  It is many small ones, and the next work should be chosen by which phase can be moved a *measurable*
 amount cheapest, not by which story sounds best.
 
+### 8g. The dense kernel is good (85% of ceiling); the engine loses 31% around it
+
+8f could not separate the kernel from its surroundings, because the phase timer only sees the phase.
+`bench/micro/dense_gemm_rate.cu` calls `strata_pf_gemm_f16` (S23, what the production config selects) and
+`strata_wmma_gemm_f16` (#313, the fall-through) directly, on plain FP16 at the shapes the phases use, with
+nothing to dequantise:
+
+| shape (T x N x K) | what it is | S23 | #313 WMMA |
+| --- | --- | --- | --- |
+| 9554 x 10240 x 2560 | `attn_qkv`, one GDN layer | **21.9 TMAC/s** (85.7%) | 5.9 (23.0%) |
+| 9554 x 6144 x 2560 | `attn_gate` | **21.6** (84.9%) | not taken |
+| 9554 x 2560 x 6144 | `ssm_out` | **14.7** (57.7%) | 4.7 (18.4%) |
+| 16384 x 10240 x 2560 | the source's "16K-row shapes" | **21.0** (82.2%) | not taken |
+
+Three things this settles.
+
+**The kernel is not the problem, and the source comment pricing it is wrong in the safe direction.** The
+comment on `strata_pf_gemm_f16` says "gfx1151: 30-33 TFLOPS on the 16K-row shapes" = 15-16.5 TMAC/s; it
+actually does **21.0** there and 21.9 on the GDN shape - **85% of the 25.5 TMAC/s FP16 WMMA ceiling**, which is
+a good GEMM.  That comment is also the yardstick section 4 used to call the *expert* kernel "half rate"; the
+real dense kernel is 2.7x the expert kernel, not 2x.
+
+**So the ~31% that the `gdn` phase is missing is spent in the engine, around the kernel** - 15.1 TMAC/s
+measured in the phase against 21.9 measured here on identical shapes.  Candidates: the dequantisation of the
+pack's quantised projections into the FP16 operand (the same pattern `STRATA_HC_Q8` uses for the
+hyper-connection matrices: dequantised into a per-stream scratch per chunk), the f32-to-f16 widening of the
+activations, and launch gaps between the per-layer calls.  **None of them has been shown** - no profiler works
+(8b) - but this is the first target with a measured, reachable number behind it: on the GDN shape alone the
+recoverable part is 956 - 658 = **~298 ms, 3.5% of the chunk**, and the same 31% applies to every dense
+projection the call serves.
+
+**And `STRATA_WMMA_GEMM` is a trap that is on by default.**  The #313 path does 5.9 TMAC/s against S23's 21.9
+on the shape S23 was measured on - **3.7x slower**.  Section 3d promoted it to the gfx1151 defaults for
++5.6..+9.1%, and that measurement stands (S23 declines some shapes and #313 covers them), but any shape that
+reaches #313 when S23 could have taken it pays 3.7x.  Worth auditing which shapes actually land there.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
