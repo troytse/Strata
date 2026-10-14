@@ -1605,5 +1605,37 @@ is a job for a session with room for a long run, not a quick one.  What is alrea
 paths return byte-identical **generated content** at 128,269 tokens (8u's A/B) and that both parity gates pass
 on the shipped binary (8y); the logit dump is the *stronger* form of the same statement, not new information.
 
+### 8aa. What is left in `qsa select`, and the two theories the arithmetic rules between
+
+After the port, `qsa select` is still **29.4% of a deep chunk** (4,674-4,688 ms at 13,588 tokens).  Two shapes
+fit that number, and the arithmetic separates them - which is worth doing before anyone optimises the wrong one.
+
+The phase grows with depth: 399 ms at the first 16K chunk, 4,688 ms at 13,588 tokens of a 128K prompt - a
+**11.7x** rise for an **~8x** rise in context, i.e. roughly **linear in `max_blocks`**.  So it is a scan, not a
+fixed per-call cost, and the fixed-cost theory is out.
+
+Then the traffic does not explain it either.  Taking `max_blocks = max_context / R` with the pack's R and 12 QSA
+layers x 13,588 queries: 12 x 13,588 x 32,768 x 4 B x 4 radix passes is about **7.1 GB per chunk**, which at
+this box's measured 236 GB/s is **~30 ms**.  The measured 4,688 ms is **~156x** that.  So it is neither
+bandwidth-bound nor launch-bound - it is a **latency or contention limit inside the scan**.
+
+**The specific suspect is the shared-memory histogram.**  `block_topk_reg_kernel` (:601) and the wide kernel
+both build a per-warp 256-bucket histogram with `atomicAdd(&hist[warp][...], w)` and fold it with
+`__syncthreads` once per radix pass - four passes, each re-reading every key (`:694-697`: *"each key read from
+memory again on every pass"*).  Two ways that goes wrong at scale: **bank/bucket contention** (many lanes
+hitting one bucket serialise), and **the barrier count** (4 passes x the fold, per query).  A shared-memory
+atomic on a contended bucket costs tens of cycles, which is exactly the order needed to turn 30 ms of traffic
+into 4.7 s of time.
+
+**The next measurement is cheap and decides between them: count the calls.**  The 13,588-query figure is my
+assumption (one call per QSA layer per token); if the real `nq` is far larger the fixed-cost theory comes back
+and the lever is batching, and if it is right the lever is the histogram.  A counter or one targeted log line
+answers it.
+
+**And the fix differs accordingly**: if it is bucket contention, the answer is a different selection -
+per-warp histograms with no cross-warp fold, or a threshold count instead of a full radix sort; if it is the
+four passes, keeping the keys in registers already failed once (that *is* the register kernel, and its
+`per`-stride is why the wide kernel exists).  Neither is a knob.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
