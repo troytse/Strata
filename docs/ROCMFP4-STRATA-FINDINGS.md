@@ -1813,5 +1813,28 @@ column should not be read as two cold numbers.
 **This also re-scores the criterion honestly**: (3) is 10.8% against a 7% bar, not met, and for the first time
 this document knows *why* rather than only *how much*.
 
+**And replicated three times each, criterion (3) is MET - with a deterministic acceptance drop underneath it.**
+
+| depth | decode, three reps | median | acceptance, three reps |
+| --- | --- | --- | --- |
+| 19k (20,053 tok) | 45.5 / 45.4 / 45.8 | **45.5** | **66.4%** - 87/131 on all three |
+| 44k (46,349 tok) | 43.2 / 43.2 / 43.6 | **43.2** | **61.7%** - 92/149 on all three |
+
+**Decode decays 5.1% from 19k to 44k, against a <=7% bar - criterion (3) is met on this pair.**  8ah's single
+pair read 44.6 -> 39.8 (-10.8%); the difference is that both of 8ah's requests were the first on a freshly
+started server, and its 44k leg at 39.8 is 8.5% below every one of these six.  The 3-rep medians are the
+number, and the earlier -10.8% should not be quoted.
+
+**The acceptance column is the more interesting one: it is *identical* across the three reps at each depth** -
+87/131 and 92/149, three times each.  That is not noise; it is the draft head producing exactly the same drafts
+and being accepted or rejected exactly the same way, twice over.  So the **4.7-point acceptance drop from 19k to
+44k is a real, deterministic property of this content at these depths**, and it is what the residual 5.1% is made
+of.
+
+**That makes the S1 line the honest next target**: the decode decay is no longer an unknown engine cost, it is
+*draft accuracy*, and the question is why the same draft head with the same kind of input accepts 4.7 points
+less at 44k than at 19k.  Everything else in 8a-8ah is closed; this is the one open question with a measured,
+reproducible size.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
