@@ -47,6 +47,13 @@ The 4K and 32K references are the community arm, the 8K one is the maintainers';
 depths. The two sources disagree by ~10% with each other (the maintainers' 128K reads 1,299 where the community
 one reads 1,108.6), so read the 8K cell as the least comparable of the three.
 
+> **Correction (section 8).** Every decode cell in this document was measured on `p-tail-*`, which repeats one
+> 1,024-token tail at every depth. The published Strata numbers use a different synthetic prompt again
+> (`tools/ab_engine.py:long_prompt`: 20 words drawn at random from a fixed list). Neither is real text, and the
+> three are not interchangeable: on the same build and configuration a real code prompt decodes at **54.2 tok/s**
+> where the tail prompt reads 70.9. Section 8 is the served, real-text baseline this document was missing; read
+> its table before quoting anything above.
+
 **Those rows compare a heavier model against a lighter one's reference.** This file's model is
 `ROCmFP4-FAST-v2-ple16`, whose expert gate/up is **Q4_K at 4.5 bpw**; every reference above was measured on
 **UD-IQ4_XS**, whose gate/up is **IQ3_S at 3.4 bpw** - about 30% fewer weight bytes. Run the reference model
@@ -348,3 +355,73 @@ Suggested order: merge, resolve the four blocks keeping both sides, build, run `
 
 The two `docs/` files added by this branch are this document and nothing else; the code changes are the three
 in section 3 plus the four diagnostics named in 3c and 4a.
+
+## 8. Real text, served: the baseline this document was missing
+
+Measured 2026-10-14 in the `build.rocmfpx` container on the 222 box (gfx1151, ROCm 10.0), on the merged tree
+(this document's branch merged into 0.1.44.1, commit `f9b4d2ae`). The engine is `serve/server.py` driving
+`strata --serve` with **exactly the production config** (`/root/strata-bench/strata-rocmfp4-build.json`: the same
+`--pack/--native/--ple-io mmap/--mmap-experts/--expert-cache auto/--mtp-q4 all/--lookup-chain 3/--spec 4
+--spec-min-p 0.35/--kv int8/--prefill 16384/--max-context 262144` and the same eight switches).
+
+The instruments are `bench/realtext_probe.py` (one request, the engine's own `timings`) and
+`bench/realtext_depth.py` (a depth ladder). Both send **real text**: the repository's own English docs and its
+C++/HIP sources, not a word list and not a repeated tail. Greedy (`temperature 0`, `top_p 1`) and thinking off
+unless a row says otherwise; 200-token generations; 3 reps, medians.
+
+**Two discipline findings, both cost a wrong number if ignored:**
+
+- **The first cell after a start reads 10-30% low.** The same 200-token code prompt read **60.0 tok/s** right
+  after a start and **65.8 / 65.9 / 65.8 / 65.4 / 65.9 tok/s** warm. Every table below discards one warm-up cell
+  per depth; the warm noise floor is **±0.8%**.
+- **A cold slice per depth confounds depth with content.** Decode on a different document at every depth fell
+  48.9 -> 44.9 -> 42.6 tok/s (a "depth decay" of 13%). Holding the generated text fixed (the same trailing
+  question behind a longer prefix) it is 39.6 / 41.3 / 38.0: **flat within ±4%**. The decay was the documents,
+  not the depth.
+
+| real-text decode, short code prompt (greedy, thinking off) | decode | drafts accepted |
+| --- | --- | --- |
+| `Qwen3.8-Flash-Next-ROCmFP4-FAST-v2-ple16` (this branch's production pack) | **54.2 tok/s** | 79-82% |
+| unsloth `UD-IQ4_XS` (same file halogen publishes numbers for) | **65.8 tok/s** | 88-90% |
+
+| cold real-text prefill (median tok/s) | ~9.2K | ~20.3K | ~34.9K |
+| --- | --- | --- | --- |
+| ROCmFP4-FAST-v2-ple16 | **1,037** | 1,045 | 1,027 |
+| unsloth `UD-IQ4_XS` | **1,124** | 1,106 | 1,082 |
+
+| depth-held decode, the same tail question (median tok/s) | ~9.6K | ~21.4K | ~35.6K |
+| --- | --- | --- | --- |
+| ROCmFP4-FAST-v2-ple16 | 39.6 | 41.3 | 38.0 |
+| unsloth `UD-IQ4_XS` | 47.0 | 42.6 | 45.6 |
+
+| the four arms, ROCmFP4 pack, short code prompt | decode | drafts accepted |
+| --- | --- | --- |
+| greedy, thinking off | **54.2 tok/s** | 79.3% |
+| greedy, thinking on | **47.7 tok/s** | 68.4% |
+| sampling (`0.3 / 0.9`), thinking off | 54.4 tok/s | 79.4% |
+| sampling (`0.3 / 0.9`), thinking on | 54.0 tok/s | 81.7% |
+
+**Four conclusions.**
+
+1. **Prefill is the deficit, not decode.** Against halogen-flash-server's published rows for the *same* file
+   (`UD-IQ4_XS`: 1,485 / 1,465 tok/s at 8,192 / 32,768) this port runs at **0.74-0.76x**. Against halogen's
+   decode for that same file (serial 25.4, draft head + prompt lookup 42-45) it runs at **1.05-1.5x**, and its
+   draft acceptance (88-90%) is roughly twice the 45% halogen reports for that file.
+2. **The prefill gap is not the quantisation.** `UD-IQ4_XS`'s gate/up is `IQ3_S` (about 3.4 bpw) against this
+   pack's `Q4_K` (4.5 bpw) - **2.6x fewer weight bytes** in the phase that dominates the chunk - and prefill
+   moves only **+6%** (1,124 against 1,037). Prefill is compute-bound here, so a lighter format is not the lever.
+3. **Thinking costs 12% of decode and 11 points of acceptance** (54.2 -> 47.7, 79.3% -> 68.4%). Sampling is
+   neutral. The production path has thinking on, so this is the arm that matters for a served session.
+4. **Depth is not the lever either**: prefill is -1% from 9.2K to 34.9K and depth-held decode is flat within
+   ±4%. "Real text is much slower" is a **content** effect (54.2 tok/s on a code prompt against 39.6 on a
+   "summarise this document" prompt), which is halogen's own rule for its numbers: quote the row for the kind
+   of text, never one number for all of them.
+
+**Where the prefill time goes** (this document's section 4, unchanged and still the only phase split available):
+`gemm gate/up` 31.8%, `gdn` 26.6%, `qsa` 14.8%, `combine` 9.4%. The expert kernel runs at 7.65-7.87 TMAC/s where
+the same machine's dense WMMA GEMM quotes 15-16.5, and its inner loop pays 12-16 vector ALU operations per WMMA
+(`src/prefill/moe_fused_iq.cu`, the `dotf`/`w0*dx`/`fmaf` epilogue). That - and not occupancy, the barrier or the
+weight format - is where the next measurement should go.
+
+**Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
+for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
