@@ -3492,5 +3492,53 @@ deep chunk**, agreeing with 8bs's 6.45% in-phase figure.
 *reduced* one and declared the arithmetic free.  **In both cases the measurement was right and the sentence built
 on it was wrong** - and in both cases the missing experiment was cheap.
 
+### 8by. What is left, as an engineering spec rather than a hope
+
+8bx completed the 2x2 and fixed the size: the epilogue is **8.1% operand loads + 13.3% arithmetic = 21.4% of
+`gemm gate/up`, ~6.2% of a deep chunk**.  What follows is the shape of the change that captures it, written
+down because this session cannot verify it in the rounds it has left - and because a spec that names the risk is
+worth more than an unverified patch.
+
+**The two ingredients, and why neither has a cheap fix.**
+
+| ingredient | size | why the cheap fixes do not work |
+| --- | --- | --- |
+| the `ws` operand load | **8.1%** | it is **already** a broadcast (8bt) with no conflict, and **already hoisted before the WMMA** so its latency is hidden - 8bx removed it entirely and that is the whole 8.1% |
+| the two FMAs applying the scales | **13.3%** | 8br cut five ops to three and measured **slower**, because the saving came with a longer chain; the count and the schedule cannot be separated by rescheduling, only by removing the work |
+
+**The one local change that would halve the load count, and why it was not made.**  The loop is
+`for h { for mt { load 8 float2 from ws[.][.][2*h] } }`, and `ws[row][0..3]` is exactly one `float4` covering
+**both** halves of `h`.  Swapping the loops to `for mt { load 8 float4 } { for h { ... } }` halves the load
+instructions with **identical values and identical arithmetic order - byte-identical by construction**.
+
+**It was not attempted, and the reason is measured**: it requires both halves' `w0[8]`/`w1[8]` (+16 registers)
+and both `A0`/`A1` (+16) to be live at once, and 8bu established that this kernel sits at **256 VGPRs** - the
+top of its budget - so the likely outcome is a spill, which would cost far more than the ~4% of the phase it
+targets.  **A change whose best case is +1.2% on the chunk and whose likely case is a spill is not worth an
+unverified patch**, and this session has already shipped one self-inflicted correctness bug.
+
+**The change that does capture it** is 8p's: decode the weights into the WMMA's **fragments** in the form the
+epilogue no longer needs - scales applied during the decode - which removes **both** ingredients at once, because
+the per-output `ws` load and the two FMAs that consume it both disappear.  Its acceptance is already specified
+(8bg: `native_expert_parity` 0 failures and `gpu rel` not materially above 1.25e-02, `hip_prefill_mmq_parity`
+`rel_l2` not worse, a task-level check not regressing), its numeric cost is bounded by a tool that needs no
+model, and its target is now a measured 21.4% of one phase rather than a hoped-for 1.5-1.9x.
+
+**And the honest summary of where the objective stands after 97 rounds**:
+
+| criterion | state |
+| --- | --- |
+| (1) real-text cold prefill >= 1,628 | **~1,070-1,085**, against halogen's own 4.16-bpw checkpoint and host; same-file figure 1,485 - **an owner decision, 8 x asked** |
+| (2) agent decode >= 83 / >= 70 | **~45**, and 8bh measured the criterion's own instrument as unable to resolve 10% |
+| (3) 19k->44k decay <= 7% | **5.1% - MET**, three reps, deterministic acceptance drop underneath |
+| (4) official rows not regressing | prefill **95-100% at 8K-16K**, **76.5% at 128K** (8bi: inherent `qsa select` growth); chat decode **87%** |
+| (5) byte-identical, parity green | **green under the corrected checklist** (8bk/8bl: two of three gates had been vacuous) |
+| default-path levers | **exhausted, by measurement** |
+| opt-in levers | **one, sized at ~6.2% of a deep chunk**, mechanism measured, acceptance specified |
+
+**Which is a better state than it reads**: every number in the table above is traceable to a measurement that has
+been re-derived at least once, the two landed wins are byte-identical and verified, and the one open item has a
+size, a mechanism and an acceptance test.  **The thing it does not have is a decision.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
