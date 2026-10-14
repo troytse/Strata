@@ -1732,5 +1732,35 @@ and until it is found no decode number from this harness can be compared with th
 **8ad's prefill half stands**: 20K on the official pack now reads **1,121.7** (8ad got 1,143.0 with the marker
 line), both well above the 1,108.4 that 8j measured at 4K before any of this work.
 
+### 8af. The request is not the difference - the prompt length is, and that is a decode finding
+
+8ae left one candidate: something in the request decides whether speculation engages.  **Read both, and there is
+no difference in the request at all.**  `bench/realtext_probe.py` builds
+
+    {"messages": messages, "max_tokens": ...,
+     "temperature": ..., "top_p": ..., "chat_template_kwargs": {"enable_thinking": bool(thinking)}}
+    messages = ([{"role": "system", ...}] if system else []) + [{"role": "user", "content": user}]
+
+and the ad-hoc script sent exactly that, with no system message, `max_tokens 200`, `temperature 0.0`,
+`top_p 1.0`, `enable_thinking False`.  Same endpoint, same server config file, same port.
+
+**The one thing that differs is the prompt length**: 8l's probe sent `long_prompt(3000)` = **3,197 tokens** and
+got `drafts=55/101` at 40.4 tok/s; the ad-hoc runs sent **20,053 and 46,362 tokens** and got `drafts=0/0` at
+7.5 and 6.8 tok/s.
+
+**So speculation appears to stop engaging past some context length**, and that lands directly on criterion (3)'s
+axis.  It also means the deep decode numbers this document already carries may not be what they claim: 8ac's
+ladder (decode 43.9 / 41.0 / 45.1 at 9.7K / 21.4K / 36.8K on the other pack) recorded no `draft_n`, so whether
+those were speculative is **unknown**, and the deep-vs-shallow decode comparison that criterion (3) rests on
+cannot be trusted until it is known.
+
+**The confirming measurement is cheap and needs no long job**: one server, `realtext_probe.py` against a ~3K
+prompt and then a ~20K prompt, and compare `draft_n` on both.  If the short one drafts and the long one does
+not, that is the finding; if both draft, the difference is elsewhere and the ad-hoc script's own behaviour is
+the thing to explain.
+
+**Until this is settled, no decode number in this document should be compared with the published
+53.14/50.72** - those are speculative figures and ours may not be.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
