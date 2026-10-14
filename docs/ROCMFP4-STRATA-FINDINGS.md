@@ -1637,5 +1637,29 @@ per-warp histograms with no cross-warp fold, or a threshold count instead of a f
 four passes, keeping the keys in registers already failed once (that *is* the register kernel, and its
 `per`-stride is why the wide kernel exists).  Neither is a knob.
 
+**8aa answered, and it closes the "cheap win here" question.**  A one-line env-gated counter
+(`STRATA_QSA_COUNT`, committed with this note) on a cold 128K request (991.6 tok/s, `cache_n=0`):
+
+| | |
+| --- | --- |
+| `qsa_block_topk` calls, whole request | **12,108** (not the 163,032 assumed in 8aa) |
+| `nq` | **256** on 12,024 of them (the rest are nq = 1 / 6 / 17) |
+| `max_blocks` | **65,538 on every call**, constant - and 262144/4 + 2 is 65,538, so **R = 4** |
+
+4,664-4,688 ms over 12,108 calls is **385 us a call**.  Each call scans 256 queries x 65,538 candidates =
+16.8M elements, x 4 radix passes = **67M reads in 385 us**, i.e. an effective **~696 GB/s** - **above this
+box's measured 236 GB/s of DRAM**.  The repeat reads are largely cache-served, exactly as 8l's withdrawn
+byte-model suspected for FA.
+
+**So the kernel is not obviously wasteful, and the remaining 29.4% is the algorithm's own work**: a top-k over
+65,538 candidates for each of ~3.1M queries per request.  It grows with context because the candidate count
+does - which is precisely the depth-dependence 8q measured and no per-chunk finding of 8a-8p could see.
+
+**That means there is no cheap win left here.**  A further gain needs a **different selection** - pruning the
+candidates before the radix, e.g. a coarse first pass that keeps a per-block upper bound so most blocks are
+never scanned - and that is an algorithm, not a knob, with an exact reference (`qsa_block_topk_ref`, `:1202`) to
+validate against.  Recording it as the state of this target rather than as a pending easy win is the honest
+reading; the easy win was 8r's, and it is taken.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

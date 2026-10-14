@@ -1298,6 +1298,12 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // keys in registers when every query's blocks fit (contexts up to ~135K cells), else (CUDA) the same threads
     // reading them from memory; the same ids. STRATA_TOPK_OLD=1: the original kernel
     static const bool old = std::getenv("STRATA_TOPK_OLD") != nullptr;
+    // Diagnostic (findings 8aa): the call count and nq decide whether qsa select's remaining 29% of a deep
+    // chunk is a scan or a fixed per-call cost.  Aggregated by the caller; costs nothing when unset.
+    static const bool count_calls = std::getenv("STRATA_QSA_COUNT") != nullptr;
+    if (count_calls)
+        std::fprintf(stderr, "QSA nq=%lld max_blocks=%lld active=%lld\n", (long long) nq,
+                     (long long) max_blocks, (long long) active_blocks);
     if (nq <= 0) return;
 #if !defined(__HIPCC__)
     // sm_90+: a cluster of CL_N CTAs per query for the calls of a few queries (decode windows); the same ids.
