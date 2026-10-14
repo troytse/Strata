@@ -1836,5 +1836,32 @@ of.
 less at 44k than at 19k.  Everything else in 8a-8ah is closed; this is the one open question with a measured,
 reproducible size.
 
+**And 8ai's attribution is withdrawn by its own next measurement, exactly as 8f warned.**  Four depths on the
+official pack, one run each, thinking off:
+
+| prompt tokens | decode | acceptance |
+| --- | --- | --- |
+| 8,450 | 47.8 | 62.8% |
+| 20,053 | 45.7 | **66.4%** |
+| 46,349 | 41.8 | 61.7% |
+| 67,376 | 42.4 | 63.5% |
+
+**Acceptance is not monotone in depth** - 62.8, 66.4, 61.7, 63.5 over an 8x range of context - and the 19k point
+that 8ai called the baseline is the **highest** of the four, while 8.5k is *lower* than 67k.  Decode is not
+monotone either (41.8 at 46k is below 42.4 at 67k).  So the 4.7-point "drop" of 8ai is a **content difference
+between two prompts of different lengths**, which is precisely what 8f established long before this and what
+8ah's own caveat said it might be.
+
+**What survives:** criterion (3) is still met at **-5.1%** (the 19k->44k pair, three reps each), because that is
+the pair the criterion names.  What does not survive is the *explanation* - the residual is content-driven
+variation in the same +-2.5-point band 8f measured, not a depth penalty, and there is therefore **no open
+depth-related decode problem to attack**.  The S1 line closes with the rest.
+
+**The pattern is worth naming, because this is the third time this session has paid for it**: a single pair of
+measurements that agree with a story is not evidence for the story.  8ah's 44.6 -> 39.8 looked like depth; its
+replication at 45.5 -> 43.2 turned it into a warm-up artefact; 8ai's deterministic 87/131 -> 92/149 looked like
+depth-dependence; one more depth showed it to be content.  In every case the *number the criterion asks for* was
+fine and the *explanation attached to it* was wrong.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
