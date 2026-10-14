@@ -2619,5 +2619,32 @@ mapped shards; the arena is that scenario's fix.  Single-device has no such page
 instrument has one more caveat worth writing down: **`PLE` and `host staging` must never be read as per-request
 numbers**, only `chunk setup`, `waiting for each chunk` and `after each chunk` are.
 
+### 8bb. The fixed cost, attributed: `gemm gate/up` is 170 ms of it and `hc read` 84
+
+8ax measured a fixed cost and 8ay confirmed it; this says which phases it lives in, using the three
+single-chunk size points whose GPU timeline is exact (it **is** the sum of phases, 8ay).  A phase's slope and
+intercept over 1,097 / 2,146 / 4,252 tokens:
+
+| phase | slope (ms a token) | **intercept** | at 4,252 (fit = measured) |
+| --- | --- | --- | --- |
+| **`gemm gate/up`** | 0.2323 | **170.1 ms** | 170 + 988 = 1,158 |
+| **`hc read`** | 0.0577 | **83.7** | 84 + 245 = 329 |
+| **`gdn`** | 0.0811 | **29.0** | 29 + 345 = 374 |
+| **`combine`** | 0.0872 | **16.4** | 16 + 371 = 387 |
+| sum of intercepts | | **299 ms** | |
+
+and the whole chunk's own intercept, fitted from each pair independently, is **172 / 258 / 303 ms** - agreeing
+with the 299 ms the parts add to.
+
+**So the fixed cost is one thing, not four mysteries.**  170 of it is `gemm gate/up`'s per-layer component -
+**48 layers x ~3.5 ms** - and 84 is `hc read`'s; the remaining two are small.  The shape is what matters for
+anyone attacking it: a per-layer fixed term that does not shrink with the chunk, so it costs 8-11% of a
+4,252-token chunk and a few percent of a deep one, and **no lever found in this document touches it** (8av
+closed the expert kernel's arithmetic, 8ap-8ar its dispatch, 8aw attention, 8az combine).
+
+**And it is consistent with 8i's original reading** - the per-chunk constant that has been visible since the
+start is not launch overhead spread across everything, it is concentrated in the expert product's per-layer
+setup and the hidden-state read, which is also where 8p's structural change would sit.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
