@@ -2321,5 +2321,46 @@ changing what happens *after* the WMMAs in `native_w11_kernel`.  8p priced the r
 512 values against the ~36 the epilogue costs, so a fused fragment decode should capture a good part of it - and
 this ablation is the upper bound it has to be judged against.
 
+### 8au. The epilogue's cycle arithmetic, and the one hoist that does not exist
+
+8at priced the epilogue by ablation; this prices it from the source, and records a hoist that looked free and
+is not - before anyone spends a day on it.
+
+**The epilogue is 5 SIMD ops a weight value**, read straight off the Q4_K (`K16 = false`) branch of
+`native_w11_kernel`:
+
+    acc[mt][nt][i] = fmaf(w0[i] * dx, dotf(d[i]), acc[mt][nt][i]);        // w0*dx (1) + dotf (1) + fma (1)
+    if constexpr (has_min(WT))                                            // Q4_K: yes
+        acc[mt][nt][i] = fmaf(w1[i] * dx, bsum, acc[mt][nt][i]);          // w1*dx (1) + fma (1)
+
+and `dotf(d)` is `__int_as_float(d) - MAGICF` - a bitcast, which is free, plus **one** subtract.  So five ops an
+output, and a lane produces **8** outputs per 16x16x16 WMMA, i.e. **40 ops a WMMA**.
+
+**Against the 36 cycles an int8 WMMA costs on this part (8c), the epilogue is more than half the work.**  And
+8e established that an **FP16 WMMA is no faster here (25.5 against 26.4 TMAC/s)**, so an FP16-fragment design
+gains nothing on the matrix multiply itself - the whole gain is trading 40 epilogue ops for 8p's fragment decode,
+measured at 5-16 cycles per 512 values, which is one WMMA's operands:
+
+| | cycles a WMMA |
+| --- | --- |
+| now | 36 (WMMA) + **40** (epilogue) = **76** |
+| 8p's design | 36 (WMMA, same speed) + 5-16 (fragment decode) = **41-52** |
+| | **1.5-1.9x on the expert product** |
+
+That is consistent with 8at's ablation, which removed the epilogue **without** adding a decode and still gained
+849 ms in-phase (-22%) and 1,584 ms end to end (-12%): the real change both removes the epilogue and pays the
+decode, so it should land under 1.65x - and the ablation is the ceiling it is judged against.
+
+**And the hoist that does not exist.**  The min term looks stage-independent - it is
+`sum_s w1_s[i] * dx_s * bsum_s`, and `w1[i]` looked constant - so it could be folded into one scalar accumulator
+and applied once after the stage loop.  **It cannot**: `w1[]` is reloaded every stage from
+`ws[bf][...][2 * h]` (`:865-870`), so each stage has its own weight minimum scale, and the sum cannot be
+collapsed.  The remaining candidate - hoisting `dx * bsum` out of the `i` loop, which *is* legal within a stage -
+is almost certainly already done by the compiler, since both are loop-invariant there and the loop is unrolled.
+
+**So the expert kernel has no arithmetic left to tune and one structural change to make**, with its cycle
+budget now written down: 76 cycles a WMMA, of which 40 are the epilogue, and an FP16-fragment design that trades
+them for a measured 5-16.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
