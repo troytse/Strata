@@ -2330,8 +2330,16 @@ medians reduce this risk but do not eliminate it").  **Per-phase deltas in this 
 control phase in the same run** - `qsa select` moved only -1.6% here and is the closest thing to one - and the
 end-to-end number is the trustworthy one.
 
-**Either way the prize is real and large**: 12% of a deep chunk and 13.2% of the prompt rate is reachable by
-changing what happens *after* the WMMAs in `native_w11_kernel`.  8p priced the replacement at 5-16 cycles per
+> **CORRECTION (round 91): the prize is 6.4% of a deep chunk, not 12%.**  The 1,584 ms in the table is the
+> whole chunk's fall, and **735 ms of it (5.6%) is outside `gemm gate/up`** - the cross-phase effect described
+> two paragraphs below, which exists because the ablation also removed the only uses of `w0[]`, `w1[]` and
+> `bsum[]` and the compiler therefore dropped their LDS loads.  **A redesign that still reads the weights does
+> not reproduce that part.**  What is left is the in-phase 849 ms, i.e. **6.45% of a 13,160 ms chunk** - and
+> that is the number 8p's ceiling has to be argued from.  The 12% and the 13.2% below are the *ablation's*
+> effect, not a change's.
+
+**Either way the prize is real**: 6.4% of a deep chunk, in phase, from changing what happens *after* the
+WMMAs in `native_w11_kernel`.  8p priced the replacement at 5-16 cycles per
 512 values against the ~36 the epilogue costs, so a fused fragment decode should capture a good part of it - and
 this ablation is the upper bound it has to be judged against.
 
@@ -3248,6 +3256,39 @@ but it has to be argued from the operands, and its 1.5-1.9x estimate - which was
 not be quoted until a fragment design is measured.**
 
 **And this is the first thing this session has measured that changes what to do rather than what to believe.**
+
+### 8bs. The opt-in prize is 6.4% of a deep chunk, not 12% - and the difference is not capturable
+
+8br re-read 8at's ablation from the operands' side.  This is the same section read from the *range* side, and it
+corrects a number this document has been quoting - including by this session - as the size of what is left.
+
+**8at's two figures, side by side:**
+
+| | ms | share of the 13,160 ms chunk |
+| --- | --- | --- |
+| `gemm gate/up` alone | **849** | **6.45%** |
+| the whole chunk | 1,584 | 12.0% |
+
+**The 735 ms between them is not in the expert kernel at all.**  8at's own explanation is that it removed the
+only uses of `w0[]`, `w1[]` and `bsum[]`, so the compiler dropped their **LDS loads** - and that the phases
+sharing the same SIMDs and LDS then fell with it (`qsa attn` -22%, `gdn` -13%).  **That is a whole-device
+effect, and it is an artefact of the ablation's bluntness, not a property a real change can rely on.**  A
+fragment decode still reads every weight byte; it changes *where the scales come from*, not how much
+shared-memory traffic the kernel issues for the data itself.
+
+**So the honest ceiling for 8p is the in-phase 849 ms - 6.45% of a deep chunk** - and only the part of that
+which is the `ws` reads rather than the arithmetic, which 8br has just shown is not the arithmetic.  **The
+"12% and 13.2%" this document has been carrying are the ablation's end-to-end effect; they were never a
+change's.**
+
+**That matters for the one decision 8bg has been waiting on.**  Everything above is opt-in, and the prize it
+would buy is **~6% of a deep chunk, not 12%** - roughly half of what the last several rounds have been
+implicitly promising.  **A decision made on 12% would be made on the wrong number.**
+
+**And the general form is worth stating, because it is the fifth pointer defect this session has found and the
+first one that is not a typo**: 8at is *correct* - it says in its own text that the out-of-phase falls are
+LDS-pressure side effects - and the *quote* of it dropped that sentence.  **The number was right, the section
+was right, and the scope was wrong.**
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
