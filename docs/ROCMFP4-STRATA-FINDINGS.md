@@ -1031,5 +1031,38 @@ Unchanged within noise - as it should be, and that is the useful part: **the swi
 this branch's own ROCmFP4 pack gains and a `UD-IQ4_XS` build does not.**  Quoting the 3% against the official
 口径 would have been wrong.
 
+### 8m. The FP16 expert kernel is not started, because its premise does not survive being costed
+
+8e proposed the last open route to the expert kernel: an FP16 kernel that pays a **one-off dequantise of the
+weights into its fragments** (~16 vector ops per WMMA, 512 values at 32 lanes) instead of the per-output
+epilogue (~36), taking the body from ~72 SIMD cycles per WMMA to ~52 - up to 1.38x, about 9% of the chunk.
+Costing it against what the kernel actually does (8a's disassembly: 48 WMMA, 1,362 `v_*_f32`, 419
+`s_delay_alu`) does not support that.
+
+Per 64-value stage the int8 kernel does 16 WMMA (16 x 36 = **576 cycles**, 8c), an epilogue of 8 x 32 = **256
+ops** (8a), and a decode side of about **198 fp32 plus the integer nibble work** - the ~1,362 fp32 less the
+~768 the epilogue accounts for, spread over three stages.  So:
+
+| | cycles per stage (16 WMMA) |
+| --- | --- |
+| WMMA | 576 |
+| epilogue (this is what FP16 deletes) | 256 |
+| decode, int8 (this is what FP16 keeps, and re-targets) | ~198 |
+| **total now** | **~1,030** |
+
+An FP16 kernel deletes the 256 and keeps a decode of the same order - but the decode no longer lands in int8
+registers that a WMMA consumes directly; it lands in FP16 fragments, and the per-32-group scale that the int8
+path applies **once per output** in the epilogue now has to be applied **per weight value** as the fragment is
+built.  That is the whole question, and it is a rate, not an algebra: at one vector op per weight value the
+stage goes to 576 + ~320 = ~896 cycles (**1.15x**), at two it goes to ~1,220 (**0.85x, a loss**), and at one
+per *output* - which is what the epilogue already does - it is exactly what the kernel does today.
+
+**So the honest status of this route is "unvalidated", not "worth 9%".**  8e's 1.38x came from counting 512
+values / 32 lanes and assuming the old decode work disappears; it does not, it moves and changes domain.  The
+cheap way to settle it is a micro-benchmark of the dequantise-to-FP16 step alone, at the block layouts and
+rates the kernel would need - `bench/micro/` already has the pattern - and that is the next step.  A
+multi-round kernel rewrite whose break-even sits inside the error bar of its own op-count model is how rounds 3
+and 7 went wrong.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
