@@ -1199,5 +1199,22 @@ unchanged, because `mmq::fits(type, w_rows)` (`moe_mmq.cu:229`) picks its tile c
 capability against CUDA-arch-indexed tables and finds none for gfx1151 - the same class as the CUDA-only gates
 of 8l, not a shared default like `dequant_wide_on()`.
 
+**Criterion (4)'s prefill rows, on the published prompt, at two more depths.**  `tools/ab_engine.long_prompt`
+with 8,000 and 35,000 words, greedy, thinking off, on the production `UD-IQ4_XS` configuration:
+
+| prompt tokens | prefill | against the published rows |
+| --- | --- | --- |
+| **8,450** | **1,159.6 tok/s** | the maintainers' 8K row is **1,159** - level to four figures |
+| 36,901 | **1,131.4 tok/s** | the community's 32,768 row is 1,165.4, so **97%** |
+
+That settles the half of criterion (4) this document had been reporting as "a band, not an equality": at 8K the
+prefill rate is the published one, and it decays ~2.4% from 8K to 37K, well inside halogen's own 3%-to-131K
+claim being about a much longer drag.
+
+**The 128K row was not reached, and the reason is a trap worth recording:** `long_prompt(n)` produces about
+**one token per word**, not the ~3.6 characters per token assumed elsewhere in this document, so 35,000 words
+is 36,901 tokens and not the ~126K intended. A 128K prompt needs roughly **122,000 words** (section 8j's 1,299
+row at 128K is therefore still unmeasured here).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
