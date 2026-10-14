@@ -42,6 +42,11 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_CVEC_FUSE", "1"},       // a steered layer's write, control vector and next norm in one pass (S23)
         {"STRATA_HCD_EXACT", "1"},       // the HC down GEMM in hipBLASLt solution 1176's k order: 64K +1.8% (stream S)
         {"STRATA_PF_PAD", "1"},          // padded GEMM row strides (acts with STRATA_PF_GEMM; inert without it) (S23)
+        {"STRATA_DEQUANT_WIDE", "1"},    // the 4x-thread, 16-byte-store dequantise for Q4_K/Q5_K/Q6_K/Q5_1:
+                                         // the dense prompt phases that carry it -5.5..-8.8%, prefill 1037.94 ->
+                                         // 1091.24 tok/s (+5.1%) on prompt-real-8192, 64 decoded greedy tokens
+                                         // byte-identical.  dequant_wide_on() defaults to sm_61 only (measured
+                                         // on a Tesla P40), so without this entry no gfx1151 run takes it.
         // STRATA_PF_HCDOWN and STRATA_WMMA_GEMM are deliberately NOT here.  Both are worth a lot of prompt speed
         // on gfx1151 (hc read 2600 -> 610 ms, -15.8% of the prompt chunk; and +5.6..+9.1% across 4K/8K/32K
         // respectively) and both were measured on Qwen3.8-Flash-Next ROCmFP4-FAST-v2-ple16 - but neither is
