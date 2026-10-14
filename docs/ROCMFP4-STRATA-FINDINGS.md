@@ -1064,5 +1064,24 @@ rates the kernel would need - `bench/micro/` already has the pattern - and that 
 multi-round kernel rewrite whose break-even sits inside the error bar of its own op-count model is how rounds 3
 and 7 went wrong.
 
+**First attempt at the rate, and why it does not answer the question.**  The obvious shortcut was to read the
+ops-per-value off the dequantise that already exists: `dequant_wide_kernel<TYPE=12>` (Q4_K -> FP16) is 4 threads
+per 32-value group, 8 values a thread, one 16-byte store.  Its gfx1151 device body disassembles to **289
+instructions a thread for 8 values**, but the mix says that number is not a decode rate: the two largest
+entries are `s_delay_alu` (59) and integer division/modulo setup (`v_bfe_u32` 16, `v_and_b32` 11, `v_add3_u32`
+9) from `g / groups_per_row` - **a per-thread address computation amortised over only eight values**.  A
+fragment-level dequantise inside the expert kernel has no such division: it works from the stage's base
+pointer and the lane's fixed fragment index.  So this measurement bounds nothing useful, in either direction.
+
+What it does suggest is that the route is not obviously dead: strip the setup and the decode is the
+`v_bfe`/`v_or_b16`/`v_cvt_f32_ubyte`/`v_mov_b16` group - order ten ops for eight values, i.e. ~1-1.5 a value -
+which would put a stage near 576 + 512x1.5/32 = ~600 cycles against today's ~1,030, i.e. **better than 8e's
+1.38x, not worse**.  But that is an inference from a disassembly that mixes setup with work, and it is exactly
+the kind of inference that has failed twice in this document (8a's epilogue, 8e's 1.38x).
+
+**So the next step is a purpose-built micro-kernel**, not another reading: decode the real block layouts into
+FP16 fragments at the expert kernel's shapes and rates, in `bench/micro/`, and measure values a second against
+the same 26.4 TMAC/s WMMA ceiling.  That number decides the rewrite.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
