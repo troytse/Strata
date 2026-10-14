@@ -1785,5 +1785,33 @@ is not a depth effect at all and must not be read as one.
 measurement in the document should be suspected of being *wrong* before it is believed to be *interesting*.
 8ad and 8ae treated 7.5 tok/s as a finding about the engine; it was the environment.
 
+### 8ah. Criterion (3) measured: the 19k->44k decode decay is 10.8%, and it is acceptance
+
+With speculation known to work at depth (8ag), criterion (3) can finally be taken, with the project's own probe
+on the official pack, 200 new tokens, thinking off:
+
+| prompt | prefill | **decode** | drafts accepted | **acceptance** |
+| --- | --- | --- | --- | --- |
+| 20,053 | 1,146.7 | **44.6** | 131 / 87 | **66.4%** |
+| 46,349 | 1,084.8 | **39.8** | 149 / 92 | **61.7%** |
+
+**Decode decays 10.8% from 19k to 44k.**  Criterion (3) asks for <=7%, so **it is not met** - but the
+objective's own text assumed 20%, and this is roughly half of that, on a pair that also shows the **mechanism in
+the same row**: acceptance falls **66.4% -> 61.7%** while the number of drafts *rises* (131 -> 149).  So the deep
+decode loss is not the engine's arithmetic getting slower; it is **the draft head getting less accurate as the
+context grows**, and every rejected draft is a verify pass paid for nothing.
+
+That is a new target and a different one from everything in 8a-8ak: it is the **S1 line the objective names**
+("草稿接受率"), it is worth 10.8% of decode at depth, and it has an obvious first question - **why does
+acceptance fall with depth, when the draft head's own input does not?**
+
+**Two caveats, both real.**  These are **one run per depth**, not 3-run medians, so the 4.8-point acceptance
+drop needs replicating before it is acted on.  And the second request carried `cache_n=16384`, a partial prefix
+hit; that speeds the prefill and does not touch the decode window, so the decode pair stands, but the prefill
+column should not be read as two cold numbers.
+
+**This also re-scores the criterion honestly**: (3) is 10.8% against a 7% bar, not met, and for the first time
+this document knows *why* rather than only *how much*.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
