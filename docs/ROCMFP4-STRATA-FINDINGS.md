@@ -423,5 +423,47 @@ the same machine's dense WMMA GEMM quotes 15-16.5, and its inner loop pays 12-16
 (`src/prefill/moe_fused_iq.cu`, the `dotf`/`w0*dx`/`fmaf` epilogue). That - and not occupancy, the barrier or the
 weight format - is where the next measurement should go.
 
+**The phase table on the merged tree, real text, 9,554 tokens** (`STRATA_PREFILL_TIMING=1`, GPU timeline
+8,620 ms): `gemm gate/up` **2,814 (32.6%)** - `gate/up` 1,858.6 and `down` 936.0 of it - `gdn` 2,067 (24.0%:
+in-projection 956, recurrence 468, out-projection 498, conv+gates 145), `qsa` 1,595 (18.5%: proj 614, attn 847,
+select 134), `combine` 998 (11.6%), `hc read` 693 (8.0%), `router+shared` 328 (3.8%), `ple` 80 (0.9%).  The
+fused prompt-expert call is thus **32.6%** of the chunk and its gate/up half - the largest single item - is
+**21.6%**.
+
+### 8a. The expert epilogue: measured, and it is not the lever
+
+Section 4 says the expert kernel runs at 7.65-7.87 TMAC/s against the 15-16.5 the machine's dense WMMA GEMM
+quotes, and blames the epilogue.  The disassembly agrees about where the instructions go and disagrees about
+what can be done about it.
+
+The device ELF is in the object's `.hip_fatbin` (a clang offload bundle: 24-byte `__CLANG_OFFLOAD_BUNDLE__`,
+then `u64` count, then `u64` offset/size/triple-size per entry); pulling the `gfx1151` entry out and
+disassembling `native_w11_kernel<12, true, false, 0>` (Q4_K gate/up) gives, for the whole unrolled body:
+
+| | count |
+| --- | --- |
+| instructions | **2,777** |
+| `v_wmma_i32_16x16x16_iu8` | 48 |
+| `v_*_f32` (all forms) | **1,362** |
+| of which `v_dual_*` (dual-issue) | 278 |
+| `s_delay_alu` | 419 |
+| `ds_*` (LDS) | 167 |
+| `s_barrier` | 8 |
+
+So the issue slots are not the WMMA (48) but the arithmetic around them (1,362 + 419 against 48).  The
+tempting reading is "then make that arithmetic 2-wide".  **It is already 2-wide where it can be, and it cannot
+be made wider.**  A rewritten epilogue in packed form - `ext_vector_type(2) float`, `__builtin_bit_cast` of the
+int32 dot pair, `__builtin_elementwise_fma`, written as `-DSTRATA_NW_PK2=1` behind an `#ifndef` - compiles to
+**zero `v_pk_*` instructions** on gfx1151: LLVM lowers `float2` arithmetic to scalar VALU plus more `v_dual_*`
+pairing.  The kernel body came out at **2,792 instructions, 1,372 f32, 268 dual** against 2,777 / 1,362 / 278 -
+identical to within scheduling noise, and the timing agrees: gate/up went from **0.1946 to 0.1930 ms/token**
+(within run-to-run spread).  The change was reverted; the switch is not in the tree.
+
+The arithmetic itself is at its floor: for a per-32-value scale **and** a per-32-value minimum (which `Q4_K`
+has, unlike the ROCmFP4 family) an output element needs the magic-bias subtract, `w0*dx` and one FMA - about
+4-5 fp32 ops per output per 64-value K group, 40 groups for gate/up.  **Do not re-try a packed or
+"wider" epilogue**; what is left is the tile shape and the number of epilogue passes, which is a different and
+much larger rewrite.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
