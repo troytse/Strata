@@ -2864,5 +2864,53 @@ the same fact** - spec acceptance, which is not a property of the engine alone b
 three switches (8be, 8bf), `qsa select` (8am), `qsa attn` (8aw), `combine` (8az).  Everything that is left is
 opt-in and waits on the one decision 8bg wrote down.
 
+### 8bi. The depth decay is one phase: `qsa select` grows ~700 ms per 16K of context, 94% of the 128K loss
+
+Criterion (4)'s worst row is 128K prefill (76.5% of the published figure) while 8K and 16K are 95-100%, and
+every deep phase had been closed one at a time - but **whether a prompt degrades chunk over chunk had never
+been measured**.  A 132,449-token prompt, 9 chunks, the engine's own per-chunk lines:
+
+| chunk | tokens | total ms | vs chunk 1 |
+| --- | --- | --- | --- |
+| 1 | 16,384 | **14,134** | - |
+| 2 | 16,384 | 15,217 | +7.7% |
+| 3 | 16,384 | 15,809 | +11.9% |
+| 4 | 16,384 | 16,656 | +17.8% |
+| 5 | 16,384 | 17,372 | +22.9% |
+| 6 | 16,384 | 18,244 | +29.1% |
+| 7 | 16,384 | 18,994 | +34.4% |
+| 8 | 16,384 | **19,772** | **+39.9%** |
+| 9 | 1,370 | 2,139 | - |
+
+**Chunk 1 runs at 1,160 tok/s and chunk 8 at 829**; the prompt as a whole reads 949.6 tok/s.  And the
+attribution is a single phase:
+
+| chunk | total | `gemm gate/up` | **`qsa select`** | `qsa attn` | `gdn` | `hc read` | `combine` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 14,134 | 4,538 | **394** | 1,553 | 1,460 | 1,178 | 1,440 |
+| 2 | 15,217 | 4,538 | **1,385** | 1,742 | 1,460 | 1,179 | 1,338 |
+| 4 | 16,656 | 4,571 | **2,663** | 1,823 | 1,463 | 1,176 | 1,323 |
+| 6 | 18,244 | 4,589 | **4,208** | 1,884 | 1,463 | 1,184 | 1,323 |
+| 8 | 19,772 | 4,609 | **5,684** | 1,920 | 1,467 | 1,185 | 1,318 |
+
+**Of the +5,638 ms the prompt loses, `qsa select` is +5,290 - 94%** - and every other phase is flat:
+`gemm gate/up` +71, `gdn` +7, `hc read` +7, `qsa attn` +367, `combine` **-122**.  **`qsa select` grows ~700 ms
+per 16K of accumulated context**, 24,582 ms of the 133,972 total (18.4%).
+
+**It also reconciles the number that looked inconsistent.**  8q measured a 13,579-token chunk with `qsa select`
+at 1,562 ms - five times chunk 1's 394 ms for fewer tokens - and the same law explains it: that chunk carried
+~30K of prior context, which is where the line puts it.  **One law, every measurement in this document that
+touches `qsa select`.**
+
+**What it means for the criterion.**  `qsa select` is the QSA indexer scoring KV blocks, so its work is
+**inherently proportional to the context a chunk can see** - and 8am's parity finding was about the *kernel's
+algorithm*, which does match the production reference, not about the *work*.  **So the 128K row's 23.5% gap is
+this phase's linear growth, and closing it is an algorithmic or model-level change (score fewer blocks), not
+a kernel one** - which is why the port in the session's first win could only take the 128K row from 70.0% to
+76.5%: it made the kernel faster without changing how much it is asked to do.
+
+**If it could be removed entirely** the 128K row would go from 949.6 to ~1,163 tok/s, about 90% of the
+published figure - which is the size of what is left on the deep end.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
