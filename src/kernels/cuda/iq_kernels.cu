@@ -1027,6 +1027,27 @@ template<> struct Split<23> {   // IQ4_XS
         return d * sumi;
     }
 };
+// Split<12> (findings 8cf/8cg): Q4_K, so the AMD expert-layout family can instantiate it.  NOT the decode-once
+// form the other specialisations use - `load` carries the blob pointer and `apply` delegates to the
+// already-verified `Fmt<12>::dot`, which makes it correct and byte-identical BY CONSTRUCTION and answers the
+// compile-and-parity question without a hand-derived decode.  Do NOT read a timing from it: delegating
+// re-decodes per entry, which is exactly what Split exists to avoid.
+//
+// AND DELIBERATELY NOT `kSplit<12> = true`.  That flag is what `gu_split()` (:2236) returns, and `:3826` uses it
+// to choose `gu_rows` 16 instead of GU_ROWS - a tiling change, i.e. a numerics change.  Adding it flipped the
+// DEFAULT token stream in round 104 while the region using Split was switched off; with `Split<12>` alone the
+// specialisation exists and the default dispatch is untouched.
+template<> struct Split<12> {   // Q4_K
+    struct W { const void* vbq; int kbx; };
+    template<bool STAGE_GRID = false>
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
+        (void) iqs;
+        return W{ vbq, kbx };
+    }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
+        return Fmt<12>::dot(r.vbq, bq8_1, r.kbx, iqs);
+    }
+};
 template<> inline constexpr bool kSplit<42> = true;
 template<> struct Split<42> {   // Q2_0
     struct W { int qx[4], qy[4]; float d2; };
@@ -3125,6 +3146,11 @@ size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
 
 // The AMD layouts below (STRATA_EXP_MODE) also build for CUDA: Volta takes mode 8 by default (exp_mode), every
 // other CUDA card keeps mode 0, the CUDA layout above.
+// Round 105 (findings 8cg) enabled gfx11 here with Split<12> present and kSplit<12> absent: it COMPILED, the
+// default greedy stream was byte-identical, and native_grouped_parity was 0 failures at modes 2 and 4 - but
+// decode measured 62.4 / 63.2 against the default's 63.1 tok/s, i.e. the AMD layouts are NOT faster on this
+// card.  Reverted: a build change with no measured benefit does not ship.  Split<12> below stays - it is inert
+// until this condition changes (the binary is identical without it).
 #if defined(STRATA_HIP_GFX906) || !defined(__HIPCC__)
 #define STRATA_EXP_LAYOUTS 1
 #else
@@ -3874,12 +3900,6 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // the AMD layouts cover the IQ packs' gate/up types; Unsloth's Q4_K / Q5_K take the CUDA layout below
     const bool amd_gu = L.gu_type == 16 || L.gu_type == 17 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
                         L.gu_type == 23 || L.gu_type == 29 || L.gu_type == 42 || L.gu_type == 100 || L.gu_type == 101;
-    if ((em == 1 || em == 2 || em == 4) && amd_gu) {
-        switch (L.gu_type) {
-            STRATA_GU_AMD(16) STRATA_GU_AMD(17) STRATA_GU_AMD(18) STRATA_GU_AMD(21) STRATA_GU_AMD(22) STRATA_GU_AMD(23)
-            STRATA_GU_AMD(29) STRATA_GU_AMD(42) STRATA_GU_AMD(100) STRATA_GU_AMD(101)
-        }
-    } else {
     // STRATA_EXPERT_KERNEL_INFO=1 (findings 8cb): the decode expert kernels' own VGPR / LDS / occupancy, the
     // same question 8bu asked of the prefill kernel and the same way - by asking the kernel rather than
     // reasoning about it.  Two of these are OURS and two are the comparison 8ca needs: this pack's gate/up is
@@ -3901,6 +3921,13 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         rep("gate/up Q4_K (CUDA layout)", (const void*) native_gu_multi_kernel<12>);
         rep("gate/up ROCmFP4 (AMD layout)", (const void*) native_gu_amd_kernel<100, 2>);
     }
+
+    if ((em == 1 || em == 2 || em == 4) && amd_gu) {
+        switch (L.gu_type) {
+            STRATA_GU_AMD(16) STRATA_GU_AMD(17) STRATA_GU_AMD(18) STRATA_GU_AMD(21) STRATA_GU_AMD(22) STRATA_GU_AMD(23)
+            STRATA_GU_AMD(29) STRATA_GU_AMD(42) STRATA_GU_AMD(100) STRATA_GU_AMD(101)
+        }
+    } else
 #undef STRATA_GU_AMD
 #endif
     switch (L.gu_type) {

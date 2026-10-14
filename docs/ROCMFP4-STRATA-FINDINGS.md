@@ -3824,5 +3824,50 @@ can only be slower), the cause of the default-path perturbation above, and then 
 been taken on this card - whether any AMD mode beats the CUDA layout for decode.  The parity harness, the
 `Fmt<12>` constants and the `vec_dot_q4_K_q8_1` decode are all in place.
 
+### 8cg. The perturbation explained, the hypothesis answered NO, and a four-commit-old bug fixed
+
+8cf ended with a real advance and an unexplained regression: `Split<12>` changed the default token stream while
+the region that uses it was switched off.  Both are now settled, and the lead is closed.
+
+**The perturbation is `kSplit<12>`, not `Split<12>`.**  Adding the specialisation alone produces a *byte-identical
+binary* (`fef18e6f3723`, the same hash as without it - an uninstantiated template costs nothing).  What changed
+the tokens was the flag beside it:
+
+    bool gu_split(int t) { switch (t) { ... case T: return kSplit<T>; ... } }        // :2236
+    const int gu_rows = (... && gu_split(L.gu_type)) ? 16 : GU_ROWS;                  // :3826
+
+**`kSplit<12> = true` flips `gu_split(12)` from false to true, so `gu_rows` becomes 16 instead of `GU_ROWS` - a
+tiling change, i.e. a numerics change in the default CUDA path.**  The two are separable and only the
+specialisation is needed for the AMD family to instantiate, which is why 8cf's edit and its cause could look
+unrelated.
+
+**With that understood, the whole experiment runs clean:**
+
+| step | outcome |
+| --- | --- |
+| `Split<12>` without `kSplit<12>`, condition unchanged | binary **identical** to the baseline |
+| plus gfx11 in the condition | **compiles**; `native_grouped_parity` **0 failures** at modes 2 and 4 |
+| **greedy tokens, AMD layouts enabled** | **byte-identical to the record** |
+| **decode, default / mode 2 / mode 4** | **63.10 / 62.40 / 63.20 tok/s** |
+
+**So the hypothesis that 8ca raised, 8cb sharpened and 8cc-8ce reduced to one specialisation is answered: the
+AMD expert layouts compile and are bitwise-correct on gfx1151, and they are not faster.**  62.4 and 63.2 against
+63.1 is a null result, and the measurement is the one this document has been unable to take since 8bd named
+`native_expert_grouped` at 38% of a decode window.
+
+**And the build change was reverted for that reason** - *"Change a default only where you measured it faster"* is
+the project's own rule - while `Split<12>` stays, because it is inert until the condition changes and costs
+nothing.
+
+**And the round found a bug that had been sitting in a committed state for four commits.**  8cf's `expected '}'`
+at `:3994` was not from that round: it was 8cb's own edit, which turned `} else` into `} else {` for a diagnostic
+while the region was switched off, and which 8cb then reverted in the *document* rather than in the *file*.  The
+brace only became fatal when the region was compiled again.  **It is fixed and committed this time.**
+
+**Which is worth stating plainly, because it is the fourth variant of this document's recurring theme** - a line
+whose meaning depends on state that is not visible where it sits: 8bk's runtime `supported()`, 8bl's non-shipping
+type pair, 8ca's type gate inside an uncompiled region, and now a brace that is correct until the `#if` above it
+flips.  **Each was found by running something, not by reading it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
