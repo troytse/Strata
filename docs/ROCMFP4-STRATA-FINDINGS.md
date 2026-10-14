@@ -547,5 +547,38 @@ output per 64-value K group and section 8a showed it cannot be expressed in fewe
 route is closed and the only remaining route is doing the same arithmetic *fewer times*, which means a different
 tile shape or a different number of K passes - a real rewrite, not a knob.
 
+### 8d. VALU does not overlap WMMA on gfx1151 - the expert kernel's ceiling is half of 8c's
+
+Section 8c left the expert kernel at 31% of a 26.4 TMAC/s ceiling and blamed stalls, with a possible 3x on the
+table.  `bench/micro/wmma_fma_overlap.cu` decides whether that ceiling even applies to a body like this one: it
+runs one `v_wmma_i32_16x16x16_iu8` per iteration with a variable number of independent `v_fma_f32` in the same
+body, so the second stream neither feeds nor depends on the first.
+
+| body, same shapes, 640 blocks, 20,000 iterations | ms |
+| --- | --- |
+| 1 wmma, 0 fma | 15.64 |
+| 0 wmma, 36 fma | 17.16 |
+| **their sum** | **32.80** |
+| **1 wmma + 36 fma** | **35.07** |
+
+**The mixed body costs the sum, not the max**, and it does so at every ratio measured (8, 18, 36, 72 fma per
+wmma: 19.96 / 24.81 / 35.07 / 50.56 against sums of ~19.5 / ~24.2 / ~32.8 / ~50.0).  FP32 VALU work and WMMA
+work serialise on this part; the WMMA's ~36 SIMD cycles are not available to the epilogue.
+
+**So 26.4 TMAC/s is not the expert kernel's ceiling.**  Its body is 48 WMMA against 1,362 `v_*_f32` plus 419
+`s_delay_alu` (8a) - about 36 SIMD cycles of WMMA and about 36 of VALU per WMMA - so the arithmetic caps it at
+roughly **half of 26.4, i.e. ~14.6 TMAC/s**.  Measured, it does **8.08** (gate/up) and **8.02** (down): it is at
+**55% of its own ceiling**, not at 31% of an unreachable one.  The remaining 1.8x is the stall half - the 40
+serial 64-value stages, each with a `__syncthreads()`, at one resident block per WGP - and that is a real but
+bounded prize: closing it entirely would take the fused expert call from 2,814 ms to about 1,560, **-14.5% of
+the 8,620 ms chunk**.
+
+**Past ~14.6 TMAC/s there is exactly one route left, and it is a project, not a knob.**  The VALU stream costs
+~36 vector ops per WMMA because the epilogue is applied once per output element per **scale group**, and both
+`Q4_K` and the ROCmFP4 family use per-32 scales.  Halving or quartering the number of epilogue passes means
+coarser scale granularity, i.e. a new block format (per-128 scales) with a repack and a quality measurement -
+not a rewrite of this kernel.  Recorded here as the only remaining structural idea for the prompt experts; it
+should not be started without first taking the 1.8x above, which needs no new format.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
