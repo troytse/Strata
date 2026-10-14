@@ -4181,5 +4181,51 @@ cannot remove, and reading the code is what separates them.
 kernel's inner loop.**  That is the honest shape of what is left, and it is materially different from the
 1.5-1.9x this document opened with.
 
+### 8cp. hipfire on the same part contradicts 8e: i8 WMMA "~2x FP16 rate", and the fp16 route is dequant-bound
+
+The search that produced 8ci's halogen numbers also returned [hipfire PR #479](https://github.com/warpfront/hipfire/pull/479),
+which lands **i8-WMMA grouped-MoE and dense GEMMs for gfx1151** - the same part, the same problem, and its kernel
+comments assert two things this document has measured the other way.
+
+**First, the rate.**  `kernels/src/gemm_mq3g256_lloyd_moe_grouped_mmq.gfx1151.hip`:
+
+> Run **i8 WMMA** (`wmma_i32_16x16x16_iu8_w32`, **~2x FP16 rate**) on Q8_1 activations, applying the group scale
+> x activation scale AFTER the int32 accumulate.
+
+**8e measured the opposite**: this document's own micro-benchmark put int8 WMMA at **26.4 TMAC/s** and FP16 at
+**25.5** - a 1.03x difference, and 8e's conclusion ("an FP16 WMMA is no faster here, so an FP16-fragment design
+gains nothing on the matrix multiply itself") was built on it.  **One of the two is wrong**, and the consequence
+is not small: if int8 is 2x, then **8p's direction is backwards** - it moves the work *towards* the slower
+multiply - and 8e's ceiling of 14.6 TMAC/s for a mixed workload would need re-deriving.
+
+**Second, and more useful, the mechanism.**  hipfire's FP16 variant was not slow because of the epilogue:
+
+> The FP16-WMMA MQ3-Lloyd kernel is **DEQUANT-bound**: the 3D-bilinear Lloyd decode (~10 ALU ops/weight)
+> **shares the VALU issue port with the WMMA on RDNA3**, and this variant kills both costs the same way the MQ2
+> sibling does: quantize the codebook to int8 + one f32 group scale **once per group**, then decode each index
+> via a **byte-extract LUT (~3 ALU ops/weight)**.
+
+**That is the same VALU/WMMA serialisation 8d identified from this side** - and hipfire's answer to it is the
+opposite of 8p's: **stay in int8, make the decode cheaper, and apply the scale after the int32 accumulate**,
+where their epilogue costs **two operations an output** (`acc[j] += sc_row[j] * d_x_self * (float)cacc[j]`, with
+`sc_row * d_x` foldable) against this kernel's five.
+
+**Third, the dense lesson, which is a shape result rather than a rate one**:
+`kernels/src/gemm_q8_0_mmq_4w.gfx1151.hip` - *"the 16x16 i8 kernel lost to this f16 64x64 kernel on large shapes
+purely on tile size; matching the tile + i8 rate is the real win."*  **Tile shape decided it, not the dtype** -
+which is the same lesson 8al took from their MMQ report, now with the mechanism spelled out.
+
+**What this changes here, concretely:**
+
+| | |
+| --- | --- |
+| **8e's i8-vs-fp16 rate must be re-measured** | its conclusion is load-bearing for 8p, and an external port on this exact part says 2x the other way. `bench/micro/wmma_i8_rate.cu` exists; what is needed is enough occupancy that the measurement is throughput-bound rather than latency-bound, which is the most likely way the first one was wrong |
+| **if int8 really is 2x, 8p is closed by direction** | not by size - keeping int8 and cheapening the decode is what hipfire did, and their epilogue is already 2 ops against this kernel's 5 |
+| **and the decode is the shared bottleneck either way** | hipfire's "~10 ALU ops/weight" for FP16-Lloyd against their "~3" for the LUT is the same VALU-port argument 8d made, and this kernel's `convert<WT>` sits in the same place |
+
+**And it is the fifth external measurement this document has had to reconcile** (8al's MMQ report, hipEngine's
+gfx1151 plan, tokenspeed's indexer, 8ci's halogen run, and now this) - **each time the useful part was a
+mechanism, and each time at least one number disagreed with ours.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
