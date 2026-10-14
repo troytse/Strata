@@ -2015,7 +2015,23 @@ critical path.  The cheap experiment was to deepen it: one self-consistent const
    **`d0e36ec6...`**, and the only commits since are documentation.  So `ebd13dc5...` is *not* what the committed
    tree built when those measurements were taken.
 
-**Conclusion: the `strata` binary is no longer reproducible from the committed source**, in either direction -
+**CORRECTION (same session, after further checks): this conclusion is NOT established.**  A follow-up test
+deleted the objects and rebuilt **without changing the source**, and the archive and executable were of
+course unchanged (`a6f1a4d0d90c`, `ebd13dc5...`) - a no-op, not evidence.  `ninja -t query` confirms the
+chain is intact: `moe_fused_iq.cu.o` is in `libstrata_mmq.a`'s graph and `libstrata_mmq.a` is in
+`strata`'s, alongside `libstrata_core/engine/kernels/kernels_cpu/prefill/spec`.  And the two edits that
+**did** move the binary this session - the `block_topk_wide_kernel` port (`e814f555...` -> `09514f1b...`)
+and the ASTAGES parameterisation (`d0e36ec6...` -> `ebd13dc5...`) - are both evidence that source changes
+do reach it.  What is genuinely unexplained is narrower and is stated as such: **two builds that differed
+only in `ASTAGES` (4 against 8) produced the same `ebd13dc5...`**, while an earlier committed-tree build
+had produced `d0e36ec6...`.  Until that is bisected, **the expert-kernel line has no trustworthy A/B**,
+but nothing else in this document is called into question - in particular the port's numbers, which were
+taken across two binaries that demonstrably differ.
+
+*The paragraph that follows is the earlier, over-stated reading and is kept only so the correction has
+something to refer to.*
+
+**Original (withdrawn): the `strata` binary is no longer reproducible from the committed source**, in either direction -
 the ASTAGES change does not move it, and the committed source does not return it to `d0e36ec6...`.  Something
 outside the source (a toolchain or header change, or an object the delete pattern missed) is in the difference,
 and until that is found **no source-level A/B on this tree can be trusted** - which is a more serious version of
