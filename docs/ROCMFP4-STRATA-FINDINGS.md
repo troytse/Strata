@@ -1271,5 +1271,43 @@ That makes **`qsa select` the highest-value target in this document**: it is ~29
 nothing at 8K (which is why eleven earlier rounds never saw it), and it is the only item found so far whose
 cost grows with depth - the same shape as the objective's criterion (3).
 
+### 8r. And the kernel that fixes it is compiled out on HIP - the second `dequant_wide`
+
+8q located the deep-context cost in `qsa select` but did not say why it is slow there.  `qsa_block_topk`
+(`qsa_select.cu:1298`) has **three** implementations, and the one written for this exact case is not built for
+HIP:
+
+    :693  #if !defined(__HIPCC__)
+    :700  __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(...)
+          // ... "the wide kernel, which reads the keys coalesced, instead of the register kernel's
+          //      uncoalesced per-thread runs (PR #743: 131K, 1.03 -> 0.75 ms)"
+    :693  #endif
+    ...
+    :1348 #if !defined(__HIPCC__)
+    :1357     block_topk_wide_kernel<<<...>>>(...);      // the coalesced path, for reach past the register kernel
+    :1348 #endif
+    :1360 if (reach <= TK_T * TK_PER) block_topk_reg_kernel<TK_PER><<<...>>>(...);
+    :1362 else                         block_topk_reg_kernel<TK_PER_MAX><<<...>>>(...);
+
+**So on gfx1151 the deep case has no coalesced path at all**: `reach > fit` cannot reach the wide kernel,
+because it is inside `#if !defined(__HIPCC__)`, and the code falls through to `block_topk_reg_kernel<TK_PER_MAX>`
+- the same uncoalesced register kernel with a larger per-thread budget.  The comment prices the wide kernel at
+**1.03 -> 0.75 ms (27%)** at 131K on Turing, and calls out the register kernel's *"uncoalesced per-thread
+runs"* as the thing it replaces.
+
+That is the same shape as 8k: **a written, measured kernel for the exact problem, absent from the HIP build** -
+except that this one is worth **~29% of a deep prefill chunk** rather than 1.4% of every chunk, and it lands
+precisely on criterion (4)'s unmet 128K row (8q) and on the depth-decay shape of criterion (3).
+
+**What the next session should do, in order:**
+
+1. Measure `qsa select` against depth to confirm 8q's single chunk is a trend - the phase ladder at 8K / 32K /
+   64K / 128K, three runs each (8q's two 128K runs were 910.9 and 1004.4 tok/s, a ~10% spread).
+2. Read `block_topk_reg_kernel<TK_PER_MAX>`'s access pattern and confirm the uncoalesced read is what costs the
+   4,638 ms - the same discipline that would have saved four rounds on the FP16 route (8m-8p).
+3. Only then port `block_topk_wide_kernel` to HIP, which is a build-guard change plus whatever the kernel's
+   `__HIPCC__`-visible dependencies need, and validate it against `qsa_block_topk_ref` (:1202) - the reference
+   implementation is already there and is what an equivalence check should use.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
