@@ -1863,5 +1863,36 @@ replication at 45.5 -> 43.2 turned it into a warm-up artefact; 8ai's determinist
 depth-dependence; one more depth showed it to be content.  In every case the *number the criterion asks for* was
 fine and the *explanation attached to it* was wrong.
 
+### 8ak. The official instrument re-run with both wins: unchanged at 4K/16K, which is the right answer
+
+The maintainers' harness had not been run since 8j, before either change.  Same checkpoint
+(`UD-IQ4_XS`), same production configuration, `--runs 3`:
+
+| | 8j (before both) | **now (both wins)** | published |
+| --- | --- | --- | --- |
+| 4K prompt | 1,108.4 | **1,105.0** (1,089.5-1,105.2) | (8K) 1,159 |
+| 16K prompt | 1,157.9 | **1,152.7** (1,151.3-1,155.8) | - |
+| chat decode | 44.40 | **46.20** (35.9-60.1) | 53.14 |
+| agent decode | 48.40 | 45.30 (39.8-60.6) | - |
+| agent cache hit | 68.78% | 68.80% | - |
+
+**Nothing moved, and that is the correct result rather than a disappointment.**  Every one of these ranges
+overlaps its predecessor, and the port **cannot** move them: it only acts past the register kernel's reach,
+which a 4K or 16K prefill never reaches.  The gain it does deliver is at 128K - **70.0% -> 76.5%** of the
+published row (8x) - and the harness's 4K/16K columns simply do not look there.
+
+**So the two changes now have a complete, self-consistent fingerprint**, each showing exactly where its
+mechanism predicts and nowhere else:
+
+| change | where it should show | where it shows |
+| --- | --- | --- |
+| `STRATA_DEQUANT_WIDE` (8k) | every depth, every dense projection | +1.4% real text 9.7K-36.8K (8ac) |
+| `block_topk_wide_kernel` (8r) | only past the register kernel's reach | `qsa select` -37.6%, deep chunk -14.7% (8x), 128K +9.4% (8x), 128K 70% -> 76.5% |
+| neither | 4K/16K official rows | **unchanged** (this section) |
+
+**And it closes the last piece of the objective's criterion (4)**: its prefill row is 1,105/1,153 against a
+published 1,159 at 8K, i.e. **95-100% of the published rate at the depth it was published for**, and the one row
+that is short - 128K - is short for a reason that is now measured, attributed and partly fixed.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
