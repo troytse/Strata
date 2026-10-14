@@ -65,6 +65,9 @@ __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
 #ifndef STRATA_EPILOGUE_REASSOC
 #define STRATA_EPILOGUE_REASSOC 0
 #endif
+#ifndef STRATA_EPILOGUE_ABLATION_LOADS
+#define STRATA_EPILOGUE_ABLATION_LOADS 0
+#endif
 constexpr int ASTAGES = 4;              // cp.async depth of the activations (64 values of K a stage)
 constexpr int GU_ROWS_K = 2560, D_ROWS_K = 640;   // K of gate/up (n_embd) and of down (n_ff)
 
@@ -877,11 +880,21 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                         const nw_ab A0 = nw_v(ap[0]), A1 = nw_v(ap[1]);
 #endif
                         float w0[8], w1[8];
+#if STRATA_EPILOGUE_ABLATION_LOADS
+                        // The third ablation (findings 8bx): the `ws` loads removed, the ARITHMETIC KEPT - five
+                        // ops an output, exactly as the default, on constants instead of on loaded scales.  With
+                        // 8at (loads and arithmetic both gone: -22% in phase) and 8br (loads kept, arithmetic cut
+                        // to three ops: 0%), this is the cell that decides whether the epilogue's cost is its
+                        // operands or its instructions.  Results are WRONG.  `#if`, never `#ifdef` (8aw).
+#pragma unroll
+                        for (int i = 0; i < 8; ++i) { w0[i] = 1.0f + 0.125f * (float) i; w1[i] = 0.5f; }
+#else
 #pragma unroll
                         for (int i = 0; i < 8; ++i) {
                             const float2 sw = *reinterpret_cast<const float2*>(&ws[bf][rb + NW_DROW(i, hi)][2 * h]);
                             w0[i] = sw.x; w1[i] = sw.y;
                         }
+#endif
 #pragma unroll
                         for (int nt = 0; nt < 2; ++nt) {
                             const float dx = h ? bx[nt].y : bx[nt].x;

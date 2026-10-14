@@ -3457,5 +3457,40 @@ gate/up` (8av/8br/8bt/8bu), `qsa attn` (8aw), `dequant` (8ay), `combine` (8az/8b
 (8ba/here).  **Every one is either at parity with a reference, at its bandwidth bound, or opt-in with a measured
 mechanism.**
 
+### 8bx. The third cell: the epilogue is 8.1% loads and 13.3% arithmetic - and 8br's inference was wrong
+
+8br, 8bt and 8bu argued the epilogue's arithmetic away one step at a time: reassociating 5 ops into 3 measured
+**slower** (8br), the LDS reads are broadcasts (8bt), occupancy does not help (8bu) - so "the cost is the
+operands, not the ALU" became this document's position, and 8p's premise was declared unsupported.  **The
+measurement that decides it had not been run.**  The epilogue has two ingredients; 8at removed both, 8br removed
+neither (it rescheduled), and the missing cell - **loads removed, arithmetic kept** - is `STRATA_EPILOGUE_ABLATION_LOADS`
+(default 0, `#if`, off `5b8a816908df` / on `d2106268585e`).
+
+| ablation | `ws` loads | arithmetic | `gemm gate/up` | prefill |
+| --- | --- | --- | --- | --- |
+| baseline | kept | 5 ops | **3,829 ms** | 1,075.6 tok/s |
+| 8br, reassociated | kept | **3 ops, rescheduled** | 3,905 (+2.0%) | 1,064.0 (-1.1%) |
+| **8bx, loads only** | **removed** | **5 ops kept** | **3,519 (-8.1%)** | **1,089.8 (+1.3%)** |
+| 8at, both | removed | removed | 3,010 (-21.4%) | 1,217.8 (+13.2%) |
+
+**8at's 21.4% splits into 8.1% of operand loads and 13.3% of arithmetic** - and the arithmetic is the larger
+half.
+
+**Which corrects the inference, though not the measurement.**  8br *is* 2% slower; what does not follow is that
+fewer instructions are free.  **8br changed the schedule as well as the count** - it moved `dx * dotf(d[i])`
+onto the dependency chain - and the two effects cancelled and then some.  **"Three ops in a worse order" is not
+a test of "five ops"; the test is five ops against fewer ops in the same order, and that is what this cell is.**
+8bt and 8bu remain correct and remain irrelevant to the size: bank conflicts and occupancy were never the
+question once the count was at issue.
+
+**So 8p's premise is restored, and it is stronger than it was**: a fragment decode removes **both** ingredients -
+the per-output `ws` load and the two FMAs that apply it - which is **21.4% of `gemm gate/up`, i.e. ~6.2% of a
+deep chunk**, agreeing with 8bs's 6.45% in-phase figure.
+
+**The lesson is worth more than the number, because this session has now made the same shape of mistake twice**:
+8bn read a superseded figure and called a met criterion unmet; this read a *rescheduled* variant as if it were a
+*reduced* one and declared the arithmetic free.  **In both cases the measurement was right and the sentence built
+on it was wrong** - and in both cases the missing experiment was cheap.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
