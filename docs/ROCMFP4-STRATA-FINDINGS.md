@@ -2725,5 +2725,39 @@ staging is not involved (0.48 ms of 53); the draft is 10%; and the long tail (`h
 3.2, `q8+qkv` 4.3, `q+q-idx` 2.1, `shared+quant` 2.0, `router` 1.6, `rec` 1.0) is 25 ms of small kernels no knob
 merges.
 
+### 8be. The two byte-identical expert levers are negatives - and decode is acceptance-dominated
+
+`iq_kernels.hpp` documents three switches on this path, and two are A/Bs that promise bitwise-identical results,
+so they cost nothing to test and could have gone straight into the default table:
+
+- **`STRATA_GROUPED_V1=1`** - "a block row per possible group ... **Bitwise the same results**
+  (`native_grouped_parity` checks it); kept for A/B timing";
+- **`STRATA_OLD_IQ_MMVQ=1`** - the older kernels that "decode it again per column ... **Both give bitwise the
+  same results**";
+- and the third is not an env var at all: `native_expert_grouped`'s **`grid_groups`** argument defaults to `0`,
+  which the header says means **`cap_groups`** - the maximum - while the doc for it says a call with few groups
+  "launches less for the ones it does not have" and that **"the results do not depend on it"**.  `verify.cpp:1613`
+  passes the default.
+
+**The two env A/Bs, three requests each, production config, same short prompt:**
+
+| arm | decode tok/s (median) | `VRAM hits` | window |
+| --- | --- | --- | --- |
+| **default** | **56.10** (57.90 / 56.10 / 51.70) | 16.60 + 5.37 = 22.0 | 60.43 ms |
+| `STRATA_GROUPED_V1=1` | 53.90 (53.70 / 53.90 / 56.20) | 17.95 + 5.85 = **23.8** | 62.39 ms |
+| `STRATA_OLD_IQ_MMVQ=1` | 52.40 (56.20 / 50.60 / 52.40) | 16.50 + 5.36 = 21.9 | 59.67 ms |
+
+**Both are equal or worse, with overlapping ranges, and `GROUPED_V1` is worse on the very phase it changes** -
+the default kernels are the fast ones, and these two are closed.  (The third, `grid_groups`, is still untested
+and is the one that would need a source change; it remains the only byte-identical candidate left on this path.)
+
+**And the run exposed something that matters more than either.**  The official suite's agent turns read
+**39.6 tok/s at 2.42 tokens/window over ~53 ms**, while this short prompt reads **56.1 tok/s at ~60 ms**.  **The
+window time barely moves; the tokens a window moves by 40%.**  So on this engine **decode tok/s is set by spec
+acceptance, not by the window**, which also explains why 4b.1 found acceptance raised by 0.813 -> 0.966 with
+throughput *down* 9-10%: that experiment changed the draft length, not what fits in a window.  **Anything that
+raises acceptance at a fixed window is therefore worth more than anything in 8bc's tail**, and the 39.6-56.1
+spread is the size of the prize.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
