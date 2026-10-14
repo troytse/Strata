@@ -3540,5 +3540,31 @@ model, and its target is now a measured 21.4% of one phase rather than a hoped-f
 been re-derived at least once, the two landed wins are byte-identical and verified, and the one open item has a
 size, a mechanism and an acceptance test.  **The thing it does not have is a decision.**
 
+### 8bz. The decode expert kernel's 3.6x is not a missed fast path - the fast paths are worth ~1%
+
+8bd named `native_expert_grouped` as 38% of a decode window, running at ~62 GB/s against this box's 236.  The
+obvious next question is whether the kernel is on the wrong path, and the launch answers it: **this pack is on
+the generic one, and the specialised paths would not have paid.**
+
+`src/kernels/cuda/iq_kernels.cu:3766-3820` dispatches on the **type pair**, and both fast paths exclude ours:
+
+    if (v2 && L.gu_type == 21 && L.d_type == 20 && n_embd == 2560 && n_ff == 640) { s26_launch_l<...>(); return; }
+    if (v2k && (L.gu_type == 12 || L.gu_type == 13) && (L.d_type == 7 || L.d_type == 8) && ...) { ... }
+
+**`STRATA_EXPERT_V2` is in the gfx1151 default table - on - and its gate wants `(21, 20)`; ours is `(12, 101)`.**
+And the S27 path below it accepts **our gate/up type 12** but requires `d_type` to be **7 or 8**; ours is **101**, so
+it is excluded too.  **So the pack falls through both.**
+
+**Which would be a lead if the fast paths were fast.**  The source records what S27 was measured at - *"R9700,
+UD-Q4_K_XL decode, 5 interleaved pairs: story +1.2% 5/5, code +0.8% 5/5, after 6K +0.2% 4/5"* - i.e. **about one
+percent, on a different card, on a different pack**.  **A 3.6x gap cannot be closed by a path worth 1%.**
+
+**So the 62 GB/s is the generic kernel's own efficiency for this type pair**, and the search moves from "which
+path" to "what limits a kernel that reads 27.5 MB a layer in 0.44 ms".  The numbers 8bu established for the
+prefill kernel are the natural first hypothesis - **VGPRs and resident blocks** - and there is no
+`STRATA_PF_KERNEL_INFO` equivalent for this one, so getting them means adding one.  **That is the cheap next
+step, and it is the same step that settled the prefill kernel: ask the kernel for its own occupancy rather than
+reasoning about it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
