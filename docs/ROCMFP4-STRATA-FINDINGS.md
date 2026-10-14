@@ -2986,5 +2986,38 @@ kept**: a wrong-mechanism change that appears to do nothing is worse than no cha
 **And the verification recipe in 8bg gains a line**: the MMQ parity screen is run with **`STRATA_MMQ_KQ=1`**,
 or it does not cover the shipping type.
 
+### 8bl. The other parity gate was not covering what ships either - and the corrected checklist
+
+8bk found `hip_prefill_mmq_parity` vacuous for Q4_K; the same sweep over `native_expert_parity` finds the second
+gate with the same class of gap.  Its `--synthetic GU/DOWN` resolves names by scanning **every registered ggml
+type** (`type_of`, `:384-393`), so this build's ROCmFPX types are nameable - the registered strings are
+**`q4_0_rocmfp4` and `q4_0_rocmfp4_fast`** (a wrong name makes the tool report 1 failure, which is how they were
+found).  **The shipping pair is therefore `q4_K/q4_0_rocmfp4_fast`, and every run before this one used
+`q4_K/q2_0`** - a different down type entirely:
+
+| type pair | blob | cpu rel | **gpu rel** | verdict |
+| --- | --- | --- | --- | --- |
+| **`q4_K/q4_0_rocmfp4_fast` (ships)** | **2,713,600** | 1.33e-02 | **1.24e-02** | ok, 0 failures |
+| `q4_K/q2_0` (what was run) | 2,304,000 | 1.33e-02 | 1.25e-02 | ok, 0 failures |
+
+**The blob sizes differ, which is the proof the right down format was exercised**, and on the shipping pair every
+sub-check holds: `width invariance 0 rows differ`, `q4_K gate rows 0 of 36 token-sets differ in any bit`,
+`gpu decode-once vs per-entry bitwise equal`, `GPU dequant vs ggml to_float rel 0.00e+00, 0 of 4915200 values
+differ in any bit`.
+
+**So two of criterion (5)'s three gates were not covering what ships**, and the corrected checklist is:
+
+| gate | the gap | how it must be run |
+| --- | --- | --- |
+| greedy tokens | none - this one was right all along | `--tokens-file prompt-real-8192.txt --max-new N`, compare the recorded stream |
+| `native_expert_parity` | **ran a non-shipping down type (`q2_0`)** | `--synthetic q4_K/q4_0_rocmfp4_fast` |
+| `hip_prefill_mmq_parity` | **vacuous for Q4_K** (8bk) | with **`STRATA_MMQ_KQ=1`** set |
+
+**Both gaps have the same shape and the same lesson**: a gate that prints a verdict while skipping cases, or that
+is pointed at the wrong type, is worse than no gate - it converts "not checked" into "checked".  **Neither was
+found by reading the tools' docs; both were found by reading what they actually print** - `skipped: not built`
+that was not a build problem, and a blob size that did not match the pack.  **And both verdicts were "passed"
+the entire time.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
