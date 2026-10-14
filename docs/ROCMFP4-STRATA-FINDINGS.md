@@ -1142,5 +1142,17 @@ the question has an answer rather than a caveat.**  The prototype 8n asked for i
 it converts a bound into the number - but it now has a target: beat 36 cycles per WMMA of fragment decode from
 `Q4_K`, and leave the down projection on int8 unless it beats it by a clear margin.
 
+**And the build-time sweep, the last un-run half of 8l, is negative too.**  Fifteen `#if defined(__gfx1...)`
+guards sit in `src/kernels` and `src/prefill`, and every one is the benign form - "this is a gfx11 part, so use
+the WMMA builtin; otherwise trap" - with **`__gfx1151__` explicitly listed in all of them**
+(`wmma_gemm.cu` x6, `moe_fused.cu`, `moe_fused_iq.cu`, `kernels.cu`, and the intrinsic gates).  The only
+arch-*exclusive* guards are the two gfx12 ones (`qsa_prompt_attn.cu:1141`, `qsa_select.cu:301`), which cover
+RDNA4-specific paths that correctly do not apply here.
+
+**So the whole gate/default search is closed and produced exactly one win**, in `dequant_wide_on()` - a shared
+default wrong for this part rather than an arch gate at all.  Three sweeps (runtime gates, per-arch tables,
+build-time guards) found nothing else, which is the useful form of a negative result: it is now known, cheaply,
+that the remaining headroom is in the kernels rather than in configuration.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
