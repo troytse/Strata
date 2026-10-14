@@ -1795,7 +1795,13 @@ on the official pack, 200 new tokens, thinking off:
 | 20,053 | 1,146.7 | **44.6** | 131 / 87 | **66.4%** |
 | 46,349 | 1,084.8 | **39.8** | 149 / 92 | **61.7%** |
 
-**Decode decays 10.8% from 19k to 44k.**  Criterion (3) asks for <=7%, so **it is not met** - but the
+> **READ THIS FIRST (added in round 86): this single-run pair is SUPERSEDED two sections down - the three-rep
+> medians under it read 45.5 -> 43.2, a **5.1% decay, so criterion (3) IS met**, and the table's own closing
+> words are "the earlier -10.8% should not be quoted".  The paragraph below is kept because it is where the
+> *mechanism* (acceptance, not arithmetic) was first seen, but **a reader who stops here concludes the opposite
+> of the document's position.**  This warning is here because a session did exactly that.
+
+**Decode decays 10.8% from 19k to 44k** on this single pair.  Criterion (3) asks for <=7%, so **on this pair it is not met** - but the
 objective's own text assumed 20%, and this is roughly half of that, on a pair that also shows the **mechanism in
 the same row**: acceptance falls **66.4% -> 61.7%** while the number of drafts *rises* (131 -> 149).  So the deep
 decode loss is not the engine's arithmetic getting slower; it is **the draft head getting less accurate as the
@@ -3062,6 +3068,31 @@ another one**.  With the block in the script, the delivered form reproduces the 
 matches the record" are different claims, and the second one is only meaningful if the invocation is the same.
 The script now says so where it compares them, and exports the env it needs rather than assuming the caller's
 shell.
+
+### 8bn. A near-miss on this document's own record, and the criterion-(3) position stated once
+
+Round 86 went looking for the false-green pattern in a fourth place and found a superseded number instead.  This
+is worth writing down because the failure mode is new - not a gate that skips, but a document that contains both
+a wrong figure and the right one, in that order.
+
+**The position, stated once so it does not have to be re-derived:**
+
+| | |
+| --- | --- |
+| criterion (3), the named 19k -> 44k pair | **5.1% decay against a <=7% bar - MET** |
+| the figures | 45.5 (45.4 / 45.4 / 45.8) at 20,053 tokens -> 43.2 (43.2 / 43.2 / 43.6) at 46,349, three reps each |
+| what it is made of | a **deterministic** acceptance drop 66.4% -> 61.7% (87/131 and 92/149, **identical across all six requests**) |
+| the superseded number | 10.8%, from 8ah's first single-run pair - and 8ah's own closing words are "**the earlier -10.8% should not be quoted**" |
+| and one thing that is *not* settled | across four depths acceptance is **not monotone** (62.8 / 66.4 / 61.7 / 63.5 over 8.4K-67.4K), so "acceptance falls with depth" is not a law - 8ai's attribution was withdrawn by its own next measurement |
+
+**What happened**: 8ah's opening table reads 44.6 -> 39.8 and says "it is not met"; two sections later the
+replication reads 45.5 -> 43.2 and says "criterion (3) is met".  Both are in the same section, and reading only
+the first cost this session a wrong alarm that would have overwritten a correct record with a false one.
+
+**So there are now two opposite hazards in this document, and both are real.**  8bk/8bl were gates that printed
+"passed" without covering what ships - **false green from the instrument**.  This is a **false red from the
+record**: a superseded figure sitting above its replacement.  A warning was inserted above 8ah's table, because
+the reader who stops there is the one this costs.
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
