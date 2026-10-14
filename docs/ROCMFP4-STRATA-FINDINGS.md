@@ -988,5 +988,17 @@ Two caveats on the sweep's reach: it covered **runtime** gates, not build-time o
 `STRATA_*_BUILD`, per-arch CMake), and not the per-arch default tables themselves (`arch_defaults.cpp`, whose
 gfx11 and gfx12 lists differ).  Those are where the next look should go if this line is resumed.
 
+**The other half of that sweep - the per-arch default tables - is negative too.**  `arch_defaults.cpp` carries
+exactly two lists: gfx12 (`gfx1200`/`gfx1201`) with **five** entries, and gfx1151 with **nineteen**.  The gfx12
+five are a strict subset of the gfx1151 list (`GDN_HEAD`, `GDN_PP`, `GDN_CONVL2`, `GDN_NOY`, `CVEC_FUSE`), every
+other architecture gets an empty table, and there is no gfx11 list at all.  So **there is no entry sitting in
+another architecture's list that gfx1151 was never added to** - gfx1151's table is the superset, and the file's
+own comments record why the two entries that would help most (`PF_HCDOWN`, `WMMA_GEMM`) are deliberately left
+out: neither is bitwise, and 8k's logit dump shows both differing from the first float.
+
+Both follow-ups from the section 8l sweep are therefore closed, and neither found anything.  What is left
+un-swept is the **build-time** side - `#if defined(...)`, `STRATA_*_BUILD`, and the per-arch CMake wiring - which
+is a different search and has not been run.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
