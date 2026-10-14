@@ -2225,5 +2225,36 @@ int8 WMMA expert kernel, so:
 env-gated, both one line, both costing nothing when unset.  They turned three rounds of inference about which
 expert path runs into two runs - which is the lesson worth carrying from 8ap-8ar.
 
+### 8as. The kernel that costs 29% of a deep chunk, named at last: `native_w11_kernel`
+
+8ar established that the fused native path runs; this names the kernel inside it, and it resolves 8ao's puzzle
+as a side effect.  `moe_fused_iq.cu` carries **two** expert kernels:
+
+| | `native_kernel<T, GU, WW>` (`:1174`) | **`native_w11_kernel<T, GU, ...>` (`:756`)** |
+| --- | --- | --- |
+| threads | `THREADS = 512` | **`NW_THREADS = 256`** |
+| activation rotation | **`ASTAGES`** (the 8ao constant) | `ACT_LD = NS * AB`, no rotation constant |
+| weight rows a work item | `WLD`-derived | **`NW_ROWS = 128`**, `NFB = 1280 / NW_ROWS = 10` a tile |
+| stages along K | `NS = GU_ROWS_K / 64 = 40` | the same, **40** |
+| launch bounds | `__launch_bounds__(THREADS)` | `__launch_bounds__(NW_THREADS)` + **`amdgpu_waves_per_eu(LB)`** |
+| LDS | `2 * weight_rows * (WLD + 16)` | `wtbuf[2 * 128 * 80] = 20,480 B` + `ws` 4,096 + `sgrid` |
+
+**And the dispatch is `case T_Q4_K: STRATA_NW_GU(T_Q4_K)` (`:1293`) - our gate/up takes `native_w11_kernel`.**
+
+That is the answer to 8ao: **`ASTAGES` belongs to the kernel this pack does not run, `THREADS` is shared by
+both, which is exactly why one moved the binary and the other did not.**  It also means the file's code
+generation was never in doubt - 8ao's control experiment was measuring the other kernel's file, not the other
+kernel.
+
+**And it re-frames 8b/8d/8p on the right object.**  The 40 serial stages are `native_w11_kernel`'s; the
+`waves_per_eu` sensitivity 8b measured (`-DSTRATA_W_LB` spilling, +68% at 8) is **this** kernel's
+`amdgpu_waves_per_eu(LB)`; and 8p's fragment-decode budget is about replacing the per-output epilogue in
+**this** kernel.  The shape constants that could be tuned are `NW_ROWS = 128` and `NW_THREADS = 256` - and
+hipfire's "shape/chunking, 256 rows, same-device profiling" lesson (8al) is directly about that pair - but
+`NFB = 1280 / NW_ROWS` and the LDS `2 * NW_ROWS * WLD` bind them together, so it is a re-sizing, not a knob.
+
+**This is where the expert line stands**: one kernel, 8.08 TMAC/s against ~14.6, 29% of a deep chunk, and now a
+name and a shape.  Nothing about it is blocked any more except the work.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
