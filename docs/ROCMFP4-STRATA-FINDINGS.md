@@ -1691,5 +1691,28 @@ to 36.8K**.  The criterion's 1,628 is halogen's own 4.16-bpw checkpoint on its o
 same-file published figure is 1,485.  This remains a question for the objective's owner, not something the
 engine can close by itself.
 
+**Criterion (3) attempt: the prefill half is usable, the decode half is not.**  The official pack
+(`UD-IQ4_XS`), the word-list prompt, 200 new tokens, thinking off, each request cold by a unique first line:
+
+| prompt tokens | prefill | decode | drafts |
+| --- | --- | --- | --- |
+| 20,066 | **1,143.0** | 7.6 | **0/0** |
+| 46,362 | **1,114.9** | 6.8 | **0/0** |
+
+**The prefill is consistent and useful**: 1,143 at 20K and 1,115 at 46K is **-2.4%**, in line with 8q's -1.4%
+on the other pack and far from the -19.7% that existed at 128K before 8r.
+
+**The decode is not usable.**  7.6 and 6.8 tok/s are **~6x below every other decode measurement this document
+has** (40-46 tok/s in 8f/8ac, 40.6 on this same word-list prompt in 8l), and the cause is visible in the same
+row: **`drafts=0/0`**, i.e. the MTP proposed nothing at all.  A decode rate without speculation is not the
+production path and cannot be compared against the published 53.14/50.72, which are speculative numbers.  So
+criterion (3) is **not measured** - what this run establishes is only that this recipe can suppress speculation,
+and that whatever it is must be found before the decay can be scored.
+
+**Two candidate causes, both cheap to separate:** the unique *first line* may be what stops the draft head from
+proposing (the earlier word-list run that gave `drafts=55/101` sent the prompt unmodified), or the two 200-token
+responses were themselves pathological.  The next attempt should keep the prompt pristine and make the request
+cold some other way - a fresh server process per depth, with the fixed `bench-stop.sh` and the port wait.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
