@@ -2794,5 +2794,45 @@ So the switch stays (env-gated, default unchanged, in the style of `STRATA_GROUP
 **the decode expert path has no byte-identical lever left either** - `GROUPED_V1`, `OLD_IQ_MMVQ` and
 `grid_groups` are all measured, all equal or worse, and all three now carry a number instead of a hope.
 
+### 8bg. What an opt-in kernel change would be accepted against - and it already exists
+
+8av ended with the expert kernel's only remaining lever being opt-in, and criterion (5) says every adopted
+change is greedy-token byte-identical.  Those cannot both hold, so the blocking question is what an opt-in
+change would be *verified* against.  **The instrument is already in the tree.**
+
+`src/kernels/native_expert_parity.cpp` builds to a standalone `native_expert_parity`, documented as "one native
+expert **three ways**", with a `--synthetic GU/DOWN` mode that needs no model at all.  Run on this build, the
+production types:
+
+    width invariance (1 vs 3 tokens): gate/up 0, down 0 rows differ
+    q4_K gate rows, AVX2 multi-token vs ggml vec_dot: 0 of 36 token-sets differ in any bit;
+        4 tokens one thread 109 us vs ggml 105 us (0.96x)
+    q2_0 AVX-512 down vs ggml down: rel 2.39e-04
+    gpu decode-once vs per-entry kernels: bitwise equal
+    GPU dequant vs ggml to_float: rel 0.00e+00, 0 of 4915200 values differ in any bit
+    synthetic q4_K/q2_0 blob 2304000  cpu rel 1.33e-02  gpu rel 1.25e-02  cpu-gpu 1.53e-02  ok
+    native_expert_parity: 0 failures
+
+**So the engine already accepts that this kernel's GPU path differs from the reference by 1.25% relative** -
+and that is the envelope an opt-in change has to live in, not something new that has to be invented.  The
+tolerances are graded and explicit in the source, so an acceptance test writes itself:
+
+| check | tolerance | where |
+| --- | --- | --- |
+| `native_expert_parity` verdict | **0 failures** | the tool's own exit criterion |
+| its `gpu rel` | **not materially above 1.25e-02** | the current production path's own figure |
+| GPU dequant vs `ggml to_float` | **rel < 1e-6, 0 values differ in any bit** | `:371` |
+| decode-once vs per-entry | **bitwise equal** | the tool's own line |
+| `q2_0` down / `q4_K` gate vs `ggml` | **1e-5** mismatch threshold, 2.39e-04 observed | `:137`, `:265` |
+| `hip_prefill_mmq_parity` | **rel_l2 not worse** | criterion (5) |
+| end-to-end | **tokens will differ; a task-level check must not regress** | new, and the only genuinely new part |
+
+**Two things follow.**  The kernel work is *not* blocked by a missing instrument - it is blocked by the
+**owner decision that an opt-in change may carry a numerical tolerance at all**, because criterion (5) as
+written forbids every one of them, and 8av's `1.5-1.9x` and 8bd's `native_expert_grouped` at 62 GB/s are both
+opt-in.  And the recipe above is cheap enough to run every time: `--synthetic` needs no model, so a kernel
+change can be judged without loading anything, which is the opposite of what the deep-phase work in this
+document has cost.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
