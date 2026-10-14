@@ -1549,5 +1549,27 @@ gain is smaller than 14.7% - the 128K row of criterion (4) needs its own 3-run m
 criterion be re-scored.  What is established here is that the phase worth 40% of a deep chunk is now worth 29%,
 on a change that is byte-equivalent.
 
+**And end to end, criterion (4)'s 128K row moves 70% -> 76.5%.**  The same two runs that gave 8x also carry the
+whole-request rates, all cold, all `cache_n=0`:
+
+| 128K cold prefill | the runs | median |
+| --- | --- | --- |
+| **old** (4 independent server processes) | 906.0 / 908.7 / 908.9 / 910.2 | **908.8** |
+| **new** (3) | 997.2 / 994.4 / 992.9 | **994.4** |
+| | | **+9.4%** |
+
+Spreads are 0.6% and 0.4% and the two ranges **do not overlap at all** - the smallest new measurement, 992.9, is
+82 tok/s above the largest old one, 910.2.
+
+Against criterion (4): the published 128K row is **1,299**, so this goes from **70.0%** to **76.5%**.  The
+criterion is still not met, and this document should say so plainly - but the change moved the exact row the
+criterion names by 9.4%, on a byte-identical path, and it did so by removing work from the phase 8q identified
+rather than by trading anything.
+
+**This is the second measured win of the session and the first one on a criterion row.**  `dequant_wide` (8k)
+helps every depth by ~1.4%; this one helps only the deep end, by 9.4% at 128K - which is exactly the shape the
+objective's criterion (3) and (4) ask for, and exactly what all of 8a-8p could not touch because they were all
+per-chunk.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
