@@ -4092,5 +4092,48 @@ in how it is linked (`hip_prefill_fused_iq` links `strata_mmq` and not `strata_p
 fused kernels live, so the two may not even be calling the same implementation) - and fix the ternary so Q4_K
 runs by default.  **Then 8p has a harness, and this document has one more gate that means what it says.**
 
+### 8cn. 8p's verifier fixed: the harness was skipping its own Q4_K pairs, and then needed the engine's env
+
+8cm left two blockers.  Both are resolved, and both were the 8bk/8bl pattern for the third time.
+
+**First, the ternary.**  The loop guard bound as `only ? (...) : (p.gu == Q4_K || p.gu == Q5_K)`, so **without
+`--only` every Q4_K and Q5_K pair was skipped** - including the four the harness documents as covered.  Now
+`only` filters and nothing else does.
+
+**Second, the env.**  With the pair named it still failed, and the reason is in `native_supported` itself
+(`moe_fused_iq.cu:1236-1262`): it reads **`STRATA_PF_FUSED`**, and the two format predicates it consults are
+gated again -
+
+    gu_covered(t):  ... || ((t == T_Q4_K || t == T_Q5_K) && kq_on())
+    d_covered(t):   ... || ((t == T_Q4_0_ROCMFP4 || t == T_Q4_0_ROCMFP4_FAST) && fpx_on())
+
+so **Q4_K gate/up needs `STRATA_PF_FUSED_KQ=1` and the ROCmFP4 down needs `STRATA_PF_FUSED_FPX=1`**, and with
+them unset `native_supported(12, 101)` is false however `STRATA_PF_FUSED` is set.  **The engine sets all three
+- they are in the production config's env block, and round 63's own start-up line quoted them** - so the harness
+was being run in a configuration that did not cover what ships, exactly as 8bk's `supported()` and 8bl's type
+pair were.  The failure message now names the three variables instead of saying "not covered".
+
+**And with both fixed the harness covers this pack and passes:**
+
+    Q4_K / ROCmFP4_FAST - reference part: fused rel RMS 1.254e-02 worst 3.728e-02
+                          MMQ rel RMS 0.000e+00   worst 0.000e+00
+    ...
+    prefill fused MoE (native formats) parity passed          (full run, every pair)
+
+**One caveat that has to travel with it: its timing part is not usable.**  `MMQ path 1.000 ms` reads identically
+at 2048, 3584 and 8192 tokens - so that side is not being timed at all, and the `(0.06x)` ratios are that
+placeholder divided into real numbers.  The fused side's own figures (17.3 / 25.5 / 47.5 ms for **one** layer at
+those sizes) are **~50x slower a layer than the engine achieves for all 48**, so whatever the harness measures is
+not the engine's pipeline.  **It is a correctness gate, and for 8p that is what is needed - the performance half
+has to come from `STRATA_PREFILL_TIMING` in the engine.**
+
+**So 8p now has everything**: a bounded ceiling (8cl), a known mechanism and layout (8bx, 8ch), an affordable LDS
+cost (8cj), a specified acceptance (8bg), and **a verifier that covers the pair it would change** (here).  What
+it does not have is the decision 8bg has been waiting on, or the kernel.
+
+**And the count is worth naming: this session has found five gates - 8bk, 8bl, and this one twice - that printed
+a verdict about something other than what a reader would assume, and a sixth (8by/8cm) whose timing half is a
+placeholder.**  Every one was found by running the gate, and none by reading it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

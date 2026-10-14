@@ -682,9 +682,17 @@ int main(int argc, char** argv) {
         cudaStream_t s = nullptr;
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
         for (const Pair& p : pairs) {
-            if (only ? std::string(p.name).find(only) == std::string::npos : p.gu == GGML_TYPE_Q4_K || p.gu == GGML_TYPE_Q5_K) continue;
-            if (!fused::native_supported((int) p.gu, (int) p.d))
+            // Round 112 (findings 8cn): the ternary used to bind as `only ? (...) : (Q4_K || Q5_K)`, so WITHOUT
+            // --only every Q4_K and Q5_K pair was skipped - including this pack's.  Now `only` filters and
+            // nothing else does.
+            if (only && std::string(p.name).find(only) == std::string::npos) continue;
+            if (!fused::native_supported((int) p.gu, (int) p.d)) {
+                // 8cn: that call is gated on the ENGINE'S OWN environment, and without it Q4_K answers false
+                // (gu_covered requires kq_on(), d_covered requires fpx_on()).  Say so rather than "not covered".
+                std::fprintf(stderr, "%s: native_supported says no - this needs the engine's env block:"
+                                     " STRATA_PF_FUSED=1 STRATA_PF_FUSED_KQ=1 STRATA_PF_FUSED_FPX=1\n", p.name);
                 throw std::runtime_error(std::string(p.name) + ": not covered by the native kernels");
+            }
             if (ref) reference_part(p, s);
         }
         if (timing) {
