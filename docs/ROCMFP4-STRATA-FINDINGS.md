@@ -1892,9 +1892,17 @@ mechanism predicts and nowhere else:
 
 | change | where it should show | where it shows |
 | --- | --- | --- |
-| `STRATA_DEQUANT_WIDE` (8k) | every depth, every dense projection | +1.4% real text 9.7K-36.8K (8ac) |
+| `STRATA_DEQUANT_WIDE` (8k) | every depth, every dense projection | **+0.6% to +2.1% on the served real-text ladder** (derived from 8ac's round-3 against round-23 columns), +3.1% on the 8,191-token prompt and +5.1% on the single CLI pair, ~1.7% floor from the phase deltas (all 8k) |
 | `block_topk_wide_kernel` (8r) | only past the register kernel's reach | `qsa select` -37.6%, deep chunk -14.7% (8x), 128K +9.4% (8x), 128K 70% -> 76.5% |
 | neither | 4K/16K official rows | **unchanged** (this section) |
+
+> **A sign collision, flagged because it is easy to walk into (added round 88).**  The row above used to read
+> "*+1.4% real text 9.7K-36.8K (8ac)*" - and **8ac's own prominent "-1.4%" is a DECAY** (1,084.8 at 9.7K falling
+> to 1,069.5 at 36.8K), the same magnitude with the opposite sign and the same range label.  **8ac reports the
+> port's gain (+2.5 to +3.0%) and the two wins together (+2.3 to +4.1%); it states no DEQUANT_WIDE gain at all** -
+> that number is only derivable from its "round 23 (dequantise only)" against "round 3 (before anything)"
+> columns, which give **+2.1% / +0.6% / +1.6%** at 9.7K / 21.4K / 36.8K, matching 8k's ~1.7% floor.  The row now
+> cites 8k and gives the derivation, so the two 1.4s cannot be confused again.
 
 **And it closes the last piece of the objective's criterion (4)**: its prefill row is 1,105/1,153 against a
 published 1,159 at 8K, i.e. **95-100% of the published rate at the depth it was published for**, and the one row
@@ -3129,6 +3137,40 @@ figure at all.**  So:
 (8bk/8bl), not a false red (8bn), but **two correct numbers joined by a wrong equals sign.**  The string
 `46.20 / 45.30 against 53.14 / 50.72` reads as four figures and a comparison; it is two unrelated rows.  **It
 was written in this document by this session (, and it is corrected in place above.**
+
+### 8bp. Auditing the two wins' own provenance: one mis-citation, and a sign collision fixed
+
+Round 87 traced this session's quoted figures; round 88 turns the same audit on **the two landed wins**, whose
+numbers underpin every claim of progress in this document.
+
+**Win 2 (`block_topk_wide_kernel`) is clean.**  Its row cites `qsa select -37.6%`, a deep chunk `-14.7%`, `128K
++9.4%` and the `70% -> 76.5%` row move, each with its own section, and 8bi/8bj have since re-derived the
+mechanism from the phase tables independently.
+
+**Win 1 (`STRATA_DEQUANT_WIDE`) had a mis-citation and a sign collision, both now fixed:**
+
+| its gain, by instrument | figure | where |
+| --- | --- | --- |
+| served real-text ladder, 9.7K-36.8K | **+2.1% / +0.6% / +1.6%** (derived) | 8ac's round-23 against round-3 columns |
+| 8,191-token prompt, no env var set | **+3.1%** (1,074.51 / 1,066.43 against 1,037.94) | 8k, `:949-950` |
+| a single CLI pair | **+5.1%** | 8k, `:951` |
+| a floor from the phase deltas | **~1.7%** | 8k, `:952` |
+
+**The defect**: the fingerprint table's row read "*+1.4% real text 9.7K-36.8K (8ac)*".  **8ac states no
+DEQUANT_WIDE gain** - it reports the *port's* +2.5-3.0% and the two wins together at +2.3-4.1%, and its own
+prominent number is **"-1.4%"**, a **decay**.  So the table cited a section for a gain that section does not
+contain, at the magnitude of that section's loss, with the opposite sign.  The row now cites 8k, gives the
+served figure as the derivation it actually is, and carries a warning about the collision.
+
+**That is the fourth defect class of the session and the second of its kind**: 8bo was *two correct numbers
+joined by a wrong equals sign*; this is **a correct number citing the wrong section, at the magnitude of that
+section's opposite-signed result.**  Both are the failures of a document that has grown by appending - every
+number in it is right, and what is wrong is the pointers between them.
+
+**And it is worth saying plainly what the audit of the two wins found**: four different figures for one change
+(+0.6% to +5.1%) is not sloppiness, it is the same change measured by four instruments, and the smallest one
+(+0.6%, the served 21.4K point) is the one closest to what the criteria ask for.  **A summary that quotes only
+the largest would be wrong in the same way as one that quotes only the smallest.**
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
