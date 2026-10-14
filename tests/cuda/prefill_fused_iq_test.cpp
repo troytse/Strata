@@ -655,6 +655,10 @@ int main(int argc, char** argv) {
             // (HIP only) UD-Q4_K_XL's: 47 layers Q4_K / Q5_1, 4 Q4_K / Q8_0, and the one Q5_K layer
             {GGML_TYPE_Q4_K, GGML_TYPE_Q5_1, "Q4_K / Q5_1"},         {GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, "Q4_K / Q8_0"},
             {GGML_TYPE_Q5_K, GGML_TYPE_Q5_1, "Q5_K / Q5_1"},         {GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, "Q5_K / Q8_0"},
+            // findings 8cm: the pair this engine actually ships (the ROCmFP4-FAST pack's expert formats are
+            // gate/up Q4_K and down Q4_0_ROCMFP4_FAST).  The four Q4_K rows above cover (12,7) and (12,8),
+            // which are the UD-Q4_K_XL packs - so before this the harness's Q4_K coverage was not this pack's.
+            {GGML_TYPE_Q4_K, GGML_TYPE_Q4_0_ROCMFP4_FAST, "Q4_K / ROCmFP4_FAST"},
             // the Coder IQ1_M pack's other pairs (appended: the default timing set takes pairs 0, 1, 4, 3 by index)
             {GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL, "IQ2_S / IQ4_NL"},   {GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0, "IQ3_XXS / Q2_0"},
             {GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, "IQ3_S / Q2_0"},       {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"}};

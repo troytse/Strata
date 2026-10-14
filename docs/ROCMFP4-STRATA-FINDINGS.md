@@ -4052,5 +4052,45 @@ to it, 8ck charged it for two terms, and this round pays both and finds them sma
 changed the number, and every one of them came from reading the code rather than the estimate** - which is the
 only reason the fourth could be made at all.
 
+### 8cm. 8p's verification path has a gap of its own - and trying to use it is what found it
+
+8cl bounded the prize.  The next step is to write the change, and that means first knowing what would verify it;
+`hip_prefill_fused_iq` is the natural harness - it tests **the fused native expert kernels** on random blobs and
+routing against a double-precision reference **and** against MMQ, with a tolerance rather than bitwise
+(`tests/cuda/prefill_fused_iq_test.cpp:1-12`: *"the fused path's error against the reference has to be comparable
+to MMQ's own (at most 1.5x its RMS and 2x its worst row)"*), and it has a **timing** part at the engine's chunk
+sizes.  **That is exactly the acceptance form 8bg's recipe needs for an opt-in kernel change.**
+
+**Two things stop it, and both were found by running it rather than reading it.**
+
+**First, its Q4_K pairs are skipped unless named.**  The loop guard is
+
+    if (only ? std::string(p.name).find(only) == std::string::npos : p.gu == GGML_TYPE_Q4_K || p.gu == GGML_TYPE_Q5_K) continue;
+
+- the ternary binds as `only ? (...) : (p.gu == Q4_K || p.gu == Q5_K)`, so **with no `--only` every Q4_K and Q5_K
+pair is skipped**, and the four such rows in `:654-657` are only ever reached by name.
+
+**Second, and worse, naming ours fails.**  Adding the pair this pack actually ships,
+`{Q4_K, Q4_0_ROCMFP4_FAST}`, and running it:
+
+    prefill fused MoE (native formats) parity failed: Q4_K / ROCmFP4_FAST: not covered by the native kernels
+
+**`fused::native_supported(12, 101)` is false in the harness - while 8ar's dispatch probe printed
+`nat_supported=1` for the same pair in the engine.**  Same function name, same two integers, opposite answers.
+That contradiction is not resolved here, and it has to be before this harness can verify anything about this
+pack: **either the engine is running a path the harness says does not exist, or the harness is asking a different
+question.**
+
+**So 8p's ceiling is bounded (8cl), its mechanism and layout are known (8bx, 8ch), its LDS cost is affordable
+(8cj), its acceptance is specified (8bg) - and its verifier does not yet cover the pair it would change.**  That
+is the fifth gate this session has found pointed at something other than what ships (8bk, 8bl, and now this one
+twice over), and the pattern is the same each time: **the gate printed a verdict, and the verdict was about a
+different thing than the reader would assume.**
+
+**Next, and it is bounded**: resolve the `native_supported` contradiction - a few lines, either in the harness or
+in how it is linked (`hip_prefill_fused_iq` links `strata_mmq` and not `strata_prefill`, which is where the
+fused kernels live, so the two may not even be calling the same implementation) - and fix the ternary so Q4_K
+runs by default.  **Then 8p has a harness, and this document has one more gate that means what it says.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
