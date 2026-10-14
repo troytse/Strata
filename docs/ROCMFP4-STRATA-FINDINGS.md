@@ -1995,5 +1995,42 @@ raises acceptance from ~66% to ~85%** (8ah's pristine-prompt runs against these 
 depth), so it changes the quantity being measured.  Coldness and non-perturbation are in conflict here, and
 every acceptance number in 8ah-8aj that used a marker is not comparable with one that did not.
 
+### 8an. The `ASTAGES` experiment is void, and the build stopped being reproducible from the committed tree
+
+8d left one shape at the top of the deep phase table: `gemm gate/up` at **21.4-29.3% of a deep chunk**, with the
+expert kernel at 8.08 TMAC/s against 8d's ~14.6 ceiling, and the named suspect being its **40 serial 64-value
+stages, one `__syncthreads()` a stage** (`moe_fused_iq.cu:572-575`, `NS = GU_ROWS_K/64 = 40`) against a
+`cp.async` activation rotation only `ASTAGES = 4` deep - a reuse distance short enough to put the barrier on the
+critical path.  The cheap experiment was to deepen it: one self-consistent constant.
+
+**It cannot be run on this tree, and the reason is worth more than the experiment.** Three things were verified:
+
+1. `ASTAGES` was parameterised (`#ifndef STRATA_ASTAGES`) and built at 4 and at 8, both times with the objects
+   `find -name "moe_fused_iq.cu.o*" -delete`d and `CCACHE_DISABLE=1` - the ccache trap of this project's own
+   `AGENTS.md` 8, applied deliberately after it bit once already - and the two builds produced **byte-identical
+   executables**, `ebd13dc5...`.
+2. Reverting to the **committed** source (`git checkout -- src/prefill/moe_fused_iq.cu`, `git status` clean) and
+   deleting the objects again **also** produces `ebd13dc5...`.
+3. But the binary measured through 8k-8am - the one that produced every number in this section - was
+   **`d0e36ec6...`**, and the only commits since are documentation.  So `ebd13dc5...` is *not* what the committed
+   tree built when those measurements were taken.
+
+**Conclusion: the `strata` binary is no longer reproducible from the committed source**, in either direction -
+the ASTAGES change does not move it, and the committed source does not return it to `d0e36ec6...`.  Something
+outside the source (a toolchain or header change, or an object the delete pattern missed) is in the difference,
+and until that is found **no source-level A/B on this tree can be trusted** - which is a more serious version of
+the ccache trap, because that one at least had a working way to force the truth.
+
+**The one measurement taken during the attempt is therefore discarded**: an ASTAGES=8 run read 1067.9 tok/s at
+46,356 tokens, but with the two builds indistinguishable it measures nothing.  Its phase table is informative
+for a different reason - `qsa select` was 1,562 ms (11.9%) at a deepest chunk carrying ~33K of KV, against
+4,638 ms (29.2%) in 8q at ~114K - which is 8am's point that `n_bid` is the driver, and is a second, independent
+confirmation of it.
+
+**The next step on this line is not the experiment but the build**: rebuild the affected objects one at a time
+and bisect how `ebd13dc5...` differs from `d0e36ec6...`, or confirm the delete pattern reached every object of
+`moe_fused_iq.cu` (there are three per build directory, `.o`, `.o.0.hipv4-...` and `.o.0.host-...`).  Until
+that is settled the expert-kernel line has no usable instrument.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
