@@ -4227,5 +4227,47 @@ which is the same lesson 8al took from their MMQ report, now with the mechanism 
 gfx1151 plan, tokenspeed's indexer, 8ci's halogen run, and now this) - **each time the useful part was a
 mechanism, and each time at least one number disagreed with ours.**
 
+### 8cq. Re-measured: 8e stands, hipfire's "2x" is a kernel figure, and the VALU port is the shared constraint
+
+8cp left one of two numbers wrong.  Re-running this document's own micro-benchmark, at chain depths that separate
+latency from issue, settles which.
+
+**The measurement** (`bench/micro/wmma_i8_rate.cu`, `hipcc -O3`, gfx1151, 20 CUs at 2.9 GHz, `iters=4096`,
+`reps=5`).  `CHAINS` is the number of independent accumulators - 1 is dependency-limited, larger is
+issue-limited - and the block count sweeps occupancy:
+
+| instruction | configurations | TMAC/s |
+| --- | --- | --- |
+| **`v_wmma_i32_16x16x16_iu8`** | chains 1 / 2 / 4 / 8 at 640 blocks | 25.8 / **27.3 / 27.3** / 26.4 |
+| | chains 4 at **2560 blocks** (full occupancy) | **27.3** |
+| **`v_wmma_f32_16x16x16_f16`** | chains 1 / 4 at 640 blocks | 25.7 / **25.8** |
+| `v_fma_f32` | chains 8, 640 / 2560 | 6.66 / 6.85 TFMA/s |
+
+**1.03-1.06x, and the reading does not move from chains 1 to 8 or from 640 to 2560 blocks - so this is the
+issue-limited rate, not a latency artefact.**  8e stands: **int8 and fp16 WMMA are the same speed as
+instructions on this part.**
+
+**And hipfire's "~2x FP16 rate" is not a contradiction of it.**  Their sentence is about *their two kernels*, and
+their own text says why the fp16 one is slower - *"the 3D-bilinear Lloyd decode ... **shares the VALU issue port
+with the WMMA on RDNA3**"*.  **The 2x is an end-to-end kernel figure caused by the decode, not an instruction
+rate.**  Both statements are true; they measure different things, and 8cp was right to flag it and wrong to
+assume the instruction rate was the one at stake.
+
+**Which leaves the mechanism as the thing that travels, and it is 8d's own.**  This document found the VALU/WMMA
+serialisation from this side and put the mixed ceiling at **~14.6 TMAC/s**; hipfire found it from theirs and its
+answer - **keep int8, move the decode to a byte-extract LUT (~3 ALU a weight), apply the scale after the int32
+accumulate** - is aimed at the same budget.  **On this part the scarce resource is the VALU issue slot, and both
+the decode and the epilogue spend it.**  This kernel spends it on a `convert<WT>` decode and a five-operation
+epilogue; hipfire's variant spends ~3 ALU on the first and two operations on the second.
+
+**And that reframes what 8p is for, one last time.**  Its direction is not wrong by rate (8e), its min term cannot
+be baked (8co), and its measured ceiling is 8cli's 8.1% loads plus a much reduced arithmetic share - **but the
+question worth asking is not "int8 or fp16", it is "who spends the VALU slot"**.  A change that makes the decode
+cheaper in issue slots, or the epilogue two operations instead of five, is aimed at the same 14.6 TMAC/s ceiling
+that 8d derived and that both implementations are measured against - **and unlike 8p it need not leave int8.**
+
+**So 8cp's flag did its job: it forced a re-measurement, the re-measurement confirmed this document's number,
+and the reconciliation produced a better target than the one it was arguing about.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
