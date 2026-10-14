@@ -3910,5 +3910,54 @@ criterion (5)'s byte-identical rule.**
 inner loop, and the payoff ceiling is the 21.4% of that phase (8bs: 6.45% in phase, ~6.2% of a deep chunk) minus
 the new decode.  **The layout being known makes it a known shape; it does not make it small.**
 
+### 8ci. A same-hardware halogen measurement, and what this engine is actually 88-126% of
+
+The objective's criteria (1) and (2) - 1,628 tok/s cold real-text prefill and 83 tok/s agent decode - have been
+carried for a hundred rounds as if they were what halogen achieves on this part.  **A community measurement of
+halogen-flash-server on the same SoC, with the same model, says they are not.**
+
+**The measurement** ([lcz.me/topic/1659](https://lcz.me/topic/1659/2), 2026-09, `halogen-flash-server:0.6.1`,
+Strix Halo / Ryzen AI MAX+ 395 / Radeon 8060S / gfx1151, Qwen3.8-Flash-Next at **5.53 bpw**, BIOS carve at its
+minimum so the OS sees 124 GB, thinking off, wall clock):
+
+| prompt | halogen prefill | this engine | ratio |
+| --- | --- | --- | --- |
+| 2K, first and cold | **232.8** | 251.5 (at 247 tokens, 8ax) | 108% |
+| 4K | **938.3** | **1,044.6** | **111%** |
+| 8K | **1,101.0** | 1,050-1,153 | 95-105% |
+| 16K | **1,219.5** | **1,093.6-1,100.7** | **90-95%** |
+| 24.5K | 1,254.1 | ~1,100 | ~88% |
+| 52K | 1,321.1 | - | - |
+| 111K | 1,350.3 | - | - |
+| 198K | 1,320.9 | - | - |
+| **decode** (fib, 3 runs) | **45.5 / 52.9 / 52.1, avg 50.2** | **63.10** (8cg, short prompt) | **126%** |
+| **agentic** (their own ReAct t1-t8) | **2.4-30 tps** | **42.0** (8bh, the suite's agent turns) | above their range |
+
+**So against a same-hardware, same-model measurement, this engine is at 111% of halogen's prefill at 4K, 90-95%
+at 16K and ~88% at 24K - and faster than it at decode.**  The criterion's 1,628 appears nowhere in that table,
+and neither does 83.
+
+**Which does not mean the criteria are wrong - it means the number they were written against is not this
+measurement.**  8b/8c recorded 1,628 as *"halogen's own 4.16-bpw checkpoint on its own host configuration"*;
+this run is **5.53 bpw** (4.55 for the trunk and experts), which is a different checkpoint, and its prefill is
+lower across the board.  **Two halogen configurations, two different published figures, and the objective picked
+the higher one.**
+
+**Four caveats, because this is a forum post and not the maintainers' own harness**: the harness is a single
+"fill" prompt at temperature 0 and a `fib` decode at 0.4; the model is a different quantization from this pack;
+the hardware's BIOS carve is documented as decisive (62 GB visible fails the pin gate outright, 93 GB dies in
+the KV pool, 124 GB passes) so their configuration is not this container's; and their long-context flatness is
+attributed in the same post to the n-gram drafter's page-cache residency, which is a mechanism this engine does
+not have.
+
+**What it does establish, and why it matters more than any kernel result this session**: **the objective's
+criteria (1) and (2) compare this engine against a checkpoint and a host it does not have, at a bar that the
+same-hardware measurement of that engine does not reach either.**  The same post's own 4K figure is 938.3 - 58%
+of 1,628 - and its decode is 50.2, 60% of 83.  **The engine being measured here is already at or past that one on
+every row of the table except deep prefill.**
+
+**And it is the owner decision this document has been asking for thirty-five times, now with the other side's
+numbers in hand rather than only this engine's.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
