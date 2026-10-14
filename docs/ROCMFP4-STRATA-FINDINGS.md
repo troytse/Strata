@@ -2434,5 +2434,37 @@ cannot touch.  Fixed to `#if STRATA_EPILOGUE_ABLATION`, and verified after the f
 proved**: a phase that cannot contain the change is the cheapest bug detector this document has, and a
 compile-time switch must be tested by its *value*, never by its existence.
 
+### 8ax. The shallow end, where criterion (4)'s 4K row lives - and a fixed cost that will not separate
+
+8i fitted a ~700 ms a chunk fixed cost from chunks at 2.9K, 6.4K and 11.9K tokens, and nobody closed it; this
+measures the shallow end directly on the official pack, one cold request a size (a unique first line each):
+
+| prompt tokens | prompt_ms | prefill |
+| --- | --- | --- |
+| 247 | 982.0 | **251.5 tok/s** |
+| 575 | 1,374.7 | 418.3 |
+| 1,104 | 1,301.3 | 848.4 |
+| 2,153 | 2,097.1 | 1,026.7 |
+| 4,256 / 4,259 (two runs) | 3,927.7 / 3,829.3 | **1,083.6 / 1,112.2** |
+
+**The small-prompt penalty is real and steep** - 251 tok/s at 247 tokens against 1,112 at 4,259, a 4.4x
+spread - and the 4,259-token rate is **94-96%** of the published 8K row (1,159).
+
+**But the fixed cost will not separate, and the tempting claim has to be withdrawn before it is made.**  A
+linear fit gives a marginal **0.81-0.87 ms a token** (1,150-1,235 tok/s asymptotic) but an intercept that moves
+between **223 and 484 ms** depending on which pair is used, while repeating the *same size* moves the result by
+2.6% (3,927.7 against 3,829.3 at ~4,256).  Noise of that size cannot resolve a ~326 ms intercept, so 8i's
+figure is inside the error bar and **"removing the fixed cost would give +9% at 4K" is not established** - it
+was the obvious next sentence and it does not survive the data.
+
+**A same-size A/B was attempted and failed for an instructive reason**: two 4,000-word prompts, the second the
+first reversed as text, produced **4,256 and 10,007** tokens - reversing a word list does not preserve
+tokenization.  Coldness, equal size and different content cannot all be had by editing the prompt's text; the
+fix is two different *corpora* of matched length, or accepting a prefix cache in one arm.
+
+**What this does establish** is the shape criterion (4) actually cares about: the 4K row is at 94-96% of the
+published figure, the 8K and 16K rows are at 95-100%, and the cost that keeps the 4K row down is concentrated in
+the first few hundred tokens rather than spread across the prompt.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
