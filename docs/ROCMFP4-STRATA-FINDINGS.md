@@ -728,5 +728,36 @@ X padded too".  So 8g's 21.9 TMAC/s is a *floor measured on the unpadded layout*
 and the gap between the phase's 15.1 and the kernel is correspondingly less well understood than 8g claimed.
 The harness needs `_ld` with `ldw = K + 64` (and the padded X) before that gap means anything.
 
+**The corrected kernel numbers, on the padded stride the engine really calls** (`strata_pf_gemm_f16_ld` with
+`ldw = ldx = K + 64`; the earlier column is `strata_pf_gemm_f16`, `ldw = K`):
+
+| shape (T x N x K) | unpadded | **padded (the engine's)** | of 25.5 |
+| --- | --- | --- | --- |
+| 9554 x 10240 x 2560 `attn_qkv` | 21.3 (83.7%) | **24.2 TMAC/s** | **95.1%** |
+| 9554 x 6144 x 2560 `attn_gate` | 21.4 (84.1%) | **24.6** | **96.4%** |
+| 9554 x 2560 x 6144 `ssm_out` | 14.8 (57.9%) | **25.4** | **99.6%** |
+| 16384 x 10240 x 2560 | 21.9 (86.0%) | 22.9 | 89.7% |
+
+**The dense kernel is at the hardware ceiling.**  95-99.6% of the fastest WMMA this part can issue, on the
+exact shapes the GDN phase uses.  There is nothing to win in it.
+
+**Which makes the gap around it the sharpest target found so far.**  At one GEMM per layer per projection -
+`attn_qkv` 10.33 ms, `attn_gate` 6.11, `ssm_out` 5.91, times 36 layers - the kernels owe **592 ms** for `gdn`
+and **213 ms** for `gdn out proj`.  The phase timer says **976** and **516**.  So:
+
+| phase | kernels owe | phase reports | lost around them |
+| --- | --- | --- | --- |
+| `gdn` | 592 ms | 976 ms | **384 ms (39%)** |
+| `gdn out proj` | 213 ms | 516 ms | **303 ms (59%)** |
+| both | 805 ms | 1,492 ms | **687 ms = 7.7% of the 8,944 ms chunk** |
+
+It is not the dequantisation's *traffic*: the padded scratch the engine writes is `N*(K+64)*2` bytes a call,
+about 118 MB a layer for the three projections, 5.4 GB a chunk, which is ~27 ms at this box's bandwidth -
+2 orders of magnitude short of 687 ms.  Either the dequantise kernel itself is enormously expensive, or a large
+part of those 687 ms is **the GPU waiting** - `PfTimer`'s own comment says "a gap where the GPU waits ... lands
+on the phase that was waiting", so a host that cannot feed the stream shows up as a slow phase.  **That is now
+the question to answer, and it decides whether the remaining work is a kernel (hoist the dequant to load) or a
+host (feed the stream better).**  The isolated harness cannot see it: it has no dequant and no host.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
