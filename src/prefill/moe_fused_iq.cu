@@ -59,6 +59,9 @@ constexpr int THREADS = 512;
 constexpr int WLD = 80;                 // bytes per decoded weight row of a stage: 64 int8 + 16 (no bank conflicts)
 __host__ __device__ constexpr int tile_rows(int ww) { return 256 / ww; }
 __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
+#ifndef STRATA_EPILOGUE_ABLATION
+#define STRATA_EPILOGUE_ABLATION 0
+#endif
 constexpr int ASTAGES = 4;              // cp.async depth of the activations (64 values of K a stage)
 constexpr int GU_ROWS_K = 2560, D_ROWS_K = 640;   // K of gate/up (n_embd) and of down (n_ff)
 
@@ -892,8 +895,14 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 const nw_i8 d = nw_wmma(A1, B1, nw_wmma(A0, B0, m));
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) {
+#ifdef STRATA_EPILOGUE_ABLATION
+                                    // Timing-only ablation (findings 8p): keep both WMMAs, strip the per-output
+                                    // scale/min epilogue (2 fma + dotf + 2 mul an output).  Results are WRONG.
+                                    acc[mt][nt][i] += (float) d[i] * dx;
+#else
                                     acc[mt][nt][i] = fmaf(w0[i] * dx, dotf(d[i]), acc[mt][nt][i]);
                                     if constexpr (has_min(WT)) acc[mt][nt][i] = fmaf(w1[i] * dx, h ? bsum[nt].y : bsum[nt].x, acc[mt][nt][i]);
+#endif
                                 }
                             }
                         }

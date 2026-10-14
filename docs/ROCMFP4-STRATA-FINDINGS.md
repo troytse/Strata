@@ -2273,5 +2273,45 @@ with a decode into the WMMA fragments, whose budget 8p measured at 5-16 cycles a
 costs, worth ~9% of a chunk if it holds.  **Nothing about that is blocked any more except the work**, which is
 the honest state to hand over.
 
+### 8at. The epilogue priced by ablation in the running kernel: 849 ms in its own phase, 1,584 ms end to end
+
+8p's prize, measured rather than counted.  `STRATA_EPILOGUE_ABLATION=1` (a define, default off, committed with
+this note) keeps both int8 WMMAs and replaces the per-output scale/min epilogue with a single convert - results
+are **wrong**, so this is a timing instrument only.  One cold 44,000-word prefill, same binary otherwise:
+
+| phase | baseline (8aq) | ablation | delta |
+| --- | --- | --- | --- |
+| **`gemm gate/up`** | **3,859** | **3,010** | **-849 (-22%)** |
+| `qsa attn` | 1,462 | 1,133 | -329 |
+| `gdn` | 1,209 | 1,047 | -162 |
+| `hc read` | 988 | 958 | -30 |
+| `qsa select` | 1,562 | 1,537 | -25 |
+| `combine` | 1,099 | 1,137 | +38 |
+| `gdn recurrence` | 680 | 612 | -68 |
+| `gdn out proj` | 655 | 596 | -59 |
+| **chunk total** | **13,160** | **11,576** | **-1,584 (-12.0%)** |
+| prompt rate | 1,075.6 tok/s | **1,217.8 tok/s** | **+13.2%** |
+
+**Two numbers matter and they are different.**  Inside its own phase the epilogue costs **849 ms** - 6.5% of the
+deep chunk and 22% of `gemm gate/up`.  But the chunk falls by **1,584 ms**, because the phases *outside*
+`gemm gate/up` fall too: `qsa attn` -22%, `gdn` -13%, `gdn recurrence` -10%, `gdn out proj` -9%.
+
+**Those phases do not contain the epilogue, so something else is being measured with it.**  The ablation removes
+the only uses of `w0[]`, `w1[]` and `bsum[]`, so the compiler is free to drop their LDS loads - the kernel issues
+far fewer shared-memory operations, and the phases that share the same SIMDs and LDS see the benefit.  On an APU
+with one memory system that is a whole-device effect, not a local one.
+
+**And that is a warning about this document's method, not just a result.**  Every per-phase attribution here was
+taken without clock or power pinning, and this ablation shows a change confined to one phase moving others by up
+to 22%.  hipfire's own report warns about exactly this ("no power/clock pinning was enforced; fresh-process
+medians reduce this risk but do not eliminate it").  **Per-phase deltas in this document should be read with a
+control phase in the same run** - `qsa select` moved only -1.6% here and is the closest thing to one - and the
+end-to-end number is the trustworthy one.
+
+**Either way the prize is real and large**: 12% of a deep chunk and 13.2% of the prompt rate is reachable by
+changing what happens *after* the WMMAs in `native_w11_kernel`.  8p priced the replacement at 5-16 cycles per
+512 values against the ~36 the epilogue costs, so a fused fragment decode should capture a good part of it - and
+this ablation is the upper bound it has to be judged against.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
