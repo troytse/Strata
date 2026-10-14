@@ -2256,5 +2256,22 @@ hipfire's "shape/chunking, 256 rows, same-device profiling" lesson (8al) is dire
 **This is where the expert line stands**: one kernel, 8.08 TMAC/s against ~14.6, 29% of a deep chunk, and now a
 name and a shape.  Nothing about it is blocked any more except the work.
 
+**And its shape axes are closed too - one by an assertion, two by measurement.**  Before spending a run on
+`NW_ROWS`, the source already answered it, twelve lines above the constant:
+
+    // NW_ROWS is 128.  Halving it (to halve the weight-buffer LDS) is not available: the ALIAS instantiation's
+    // static_assert wants kTileRows * 65 * 4 <= 2 * NW_ROWS * WLD, and 2 * 64 * 80 = 10240 < 64 * 260.
+
+`NW_ROWS = 128` is pinned by the ALIAS instantiation's `static_assert`, with the arithmetic spelled out;
+doubling it takes `wtbuf` from 20,480 B to 40,960 B.  `NW_THREADS = 256` fixes the 8-warp WMMA layout ("4 along
+the weight rows (32 each) x 2 along the tile").  And `waves_per_eu` - `NW_LB`, `amdgpu_waves_per_eu(LB)` - is
+what 8b already measured as spilling (`-DSTRATA_W_LB=8` = +68%).
+
+**So every cheap axis of the expert kernel is closed** - format (8e), epilogue (8a), residency (8b), dispatching
+(8ap-8ar), and now shape - and what is left is exactly 8p's structural change: replace the per-output epilogue
+with a decode into the WMMA fragments, whose budget 8p measured at 5-16 cycles against the ~36 the epilogue
+costs, worth ~9% of a chunk if it holds.  **Nothing about that is blocked any more except the work**, which is
+the honest state to hand over.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
