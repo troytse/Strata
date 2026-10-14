@@ -505,5 +505,47 @@ the committed source gives `strata` = `8f0cb2938c155dc5d23cdf99d3d16fe6`, the `c
 kernel edit is one `ninja strata`, about a minute.  So "did the change enter the binary" is a two-command
 check, and a one-line ablation is a four-minute experiment: use it before designing anything.
 
+### 8c. The expert kernel's ceiling, measured: 26.4 TMAC/s, and it is at 31% of it
+
+Section 4 priced the expert kernel against "15-16.5 TMAC/s, what the dense WMMA GEMM quotes for these shapes".
+That number was a comment, not a measurement, and the conclusion drawn from it ("about half") was wrong in both
+directions.  `bench/micro/wmma_i8_rate.cu` issues nothing but `v_wmma_i32_16x16x16_iu8` on registers and times
+it; on this box (gfx1151, 20 CUs, 80 SIMDs, 2.9 GHz):
+
+| | rate |
+| --- | --- |
+| `v_wmma_i32_16x16x16_iu8`, 1 chain, 40 blocks (already saturated) | **25.7 TMAC/s** |
+| the same, 2 / 4 / 8 independent chains | 27.1 / 26.7 / 26.0 TMAC/s |
+| `v_fma_f32` (the epilogue's own ceiling) | **6.8 GFMA/s** |
+
+So the ceiling is **26.4 TMAC/s**, and the fused expert call's two halves - measured on the same 9,554-token
+real-text prompt - are at:
+
+| half | format | ms | TMAC/s | of the ceiling |
+| --- | --- | --- | --- | --- |
+| gate/up | `Q4_K` (144 B blocks, scale **and** minimum) | 1,858.6 | **8.08** | 31% |
+| down | `Q4_0_ROCMFP4_FAST` (17 B blocks, no minimum) | 936.0 | **8.02** | 30% |
+
+Three things follow, and the second is the useful one.
+
+**The weight format and its decode are not the limiter.**  A 144-byte block with a 6-bit scale and a 6-bit
+minimum, against a 17-byte block with neither, give the same rate to within 1%.  This is the same result the
+depth ladder gave across files (section 8: `UD-IQ4_XS`'s much lighter `IQ3_S` gate/up bought +6%), seen from
+the other side.  **Repacking the experts into a friendlier layout is not a lever**; do not spend a pack on it.
+
+**The instruction mix explains about half the gap, and the rest is stalls.**  A WMMA is 4096 MACs and the
+measured ceiling is 113.8 MACs per cycle per SIMD, i.e. **one `v_wmma_i32_16x16x16_iu8` holds a SIMD for ~36
+cycles**.  The `Q4_K` gate/up body is 48 WMMA against 1,362 `v_*_f32` plus 419 `s_delay_alu` (section 8a): at
+the measured 6.8 GFMA/s the arithmetic cannot be hidden behind the WMMA on the same SIMD, so the mix alone
+predicts 48*36 + ~1400 = ~3,100 cycles for 196,608 MACs, or 63.6 MACs/cycle/SIMD - **56% of the ceiling**.  The
+kernel actually runs at 31%, so a further ~1.8x goes to stalls, and the only two structural features that
+distinguish this kernel from a clean GEMM are its **40 serial 64-value stages, each with a `__syncthreads()`,
+at one resident block per WGP**.  That, not the epilogue and not the format, is where the next attempt belongs.
+
+**The epilogue is not the lever, again, now for a quantitative reason.**  Its arithmetic is ~4-5 fp32 ops per
+output per 64-value K group and section 8a showed it cannot be expressed in fewer instructions; the widening
+route is closed and the only remaining route is doing the same arithmetic *fewer times*, which means a different
+tile shape or a different number of K passes - a real rewrite, not a knob.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
