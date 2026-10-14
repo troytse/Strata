@@ -3205,5 +3205,49 @@ evidence lives somewhere else in the repository**.  The audit's outcome for this
 opportunity - **no untested lever was found, and the two candidates are an Intel-only port and a redundant
 switch** - and positive on traceability.
 
+### 8br. The opt-in epilogue reassociation, measured: 5 ops to 3 makes it SLOWER - the cost is the operands
+
+8av closed with the expert kernel's only remaining lever being opt-in, and 8p's case resting on the epilogue
+being 40 of a WMMA's 76 cycles **of arithmetic**.  This is the first *measurement* of an opt-in epilogue change,
+and it says the arithmetic framing is wrong.
+
+**The change.**  `STRATA_EPILOGUE_REASSOC` (default 0, gated with `#if` - the 8aw lesson - and tested at both
+values: off `cbb4b1d79409` which is the unchanged default, on `c6d1245ff0f2`) writes the same sum in three
+instructions instead of five:
+
+    default   acc = fmaf(w0[i] * dx, dotf(d[i]), acc);  if has_min:  acc = fmaf(w1[i] * dx, bsum, acc);
+    reassoc   dxb = dx * bsum;                          acc = fmaf(w0[i], dx * dotf(d[i]), fmaf(w1[i], dxb, acc));
+
+**The result**, one cold 46,354-token prefill against 8aq's baseline at 46,355:
+
+| | baseline | **reassoc** |
+| --- | --- | --- |
+| prefill | 1,075.6 tok/s | **1,064.0 tok/s (-1.1%)** |
+| **`gemm gate/up`** | **3,829 ms** | **3,905 ms (+2.0%)** |
+| `hc read` / `gdn` / `qsa select` / `qsa attn` | 985 / 1,202 / 1,559 / 1,457 | 983 / 1,203 / 1,566 / 1,461 |
+| `combine` / `gdn out proj` | 1,123 / 654 | 1,095 / 654 |
+
+**It is 2% worse in the very phase it changes, and every other phase is unchanged within 0.5%.**  So this is
+not noise in the sense 8bh warns about - it is a one-phase effect in the right phase, in the wrong direction.
+
+**And the mechanism explains both measurements at once.**  In the default, `w0[i] * dx` and `w1[i] * dx` depend
+only on `dx`, `w0` and `w1` - all available before the WMMA lands - so **they are off the critical path and
+free**.  The reassociation moves `dx * dotf(d[i])` **onto** it, because it needs the WMMA's result, so it trades
+two free multiplies for one multiply that the dependent FMA must wait on.  **Less arithmetic, longer chain.**
+
+**Which re-reads 8at correctly.**  That ablation removed the epilogue's arithmetic *and* the only uses of
+`w0[]`, `w1[]` and `bsum[]` - so the compiler dropped their **LDS loads** - and it gained 12%.  This change
+removes only the arithmetic and gains nothing.  **So the epilogue's cost is its operand reads, not its ALU**, and
+8at's cross-phase evidence (untouched phases falling too) was pointing at the same thing all along.
+
+**What that does to 8p.**  Its premise - "40 of 76 cycles is arithmetic, so decode the weights into the fragments
+and skip the epilogue" - **is now unsupported**, because the arithmetic is not what costs.  But its *conclusion*
+may survive on the other leg: a fragment decode also removes the **per-output operand reads** (the scales baked
+into the fragments instead of reloaded from `ws`), and that is the leg with 12% behind it.  **So 8p is not dead,
+but it has to be argued from the operands, and its 1.5-1.9x estimate - which was built from the op count - should
+not be quoted until a fragment design is measured.**
+
+**And this is the first thing this session has measured that changes what to do rather than what to believe.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

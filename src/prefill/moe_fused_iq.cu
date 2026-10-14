@@ -62,6 +62,9 @@ __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
 #ifndef STRATA_EPILOGUE_ABLATION
 #define STRATA_EPILOGUE_ABLATION 0
 #endif
+#ifndef STRATA_EPILOGUE_REASSOC
+#define STRATA_EPILOGUE_REASSOC 0
+#endif
 constexpr int ASTAGES = 4;              // cp.async depth of the activations (64 values of K a stage)
 constexpr int GU_ROWS_K = 2560, D_ROWS_K = 640;   // K of gate/up (n_embd) and of down (n_ff)
 
@@ -893,6 +896,20 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 }
                             } else {
                                 const nw_i8 d = nw_wmma(A1, B1, nw_wmma(A0, B0, m));
+                                // STRATA_EPILOGUE_REASSOC (findings 8br, OPT-IN - it changes the rounding): the
+                                // same sum written as three instructions instead of five, by reassociating
+                                // rather than by dropping anything.  `dx * bsum` and `dx * dotf(d)` are computed
+                                // once and handed to the two FMAs, where the default computes `w0 * dx` and
+                                // `w1 * dx` first and then FMA - 5 ops an output against 3, and 8c measured the
+                                // epilogue at 40 of a WMMA's 76 cycles.  -ffp-contract=off and no -ffast-math
+                                // (8av) means the compiler may not do this itself.  Use `#if`, never `#ifdef`
+                                // (8aw): the macro is always defined.
+#if STRATA_EPILOGUE_REASSOC
+                                const float dxb = dx * (h ? bsum[nt].y : bsum[nt].x);
+#pragma unroll
+                                for (int i = 0; i < 8; ++i)
+                                    acc[mt][nt][i] = fmaf(w0[i], dx * dotf(d[i]), fmaf(w1[i], dxb, acc[mt][nt][i]));
+#else
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) {
 #if STRATA_EPILOGUE_ABLATION
@@ -904,6 +921,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                     if constexpr (has_min(WT)) acc[mt][nt][i] = fmaf(w1[i] * dx, h ? bsum[nt].y : bsum[nt].x, acc[mt][nt][i]);
 #endif
                                 }
+#endif
                             }
                         }
                     }
