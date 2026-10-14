@@ -676,5 +676,35 @@ on the shape S23 was measured on - **3.7x slower**.  Section 3d promoted it to t
 +5.6..+9.1%, and that measurement stands (S23 declines some shapes and #313 covers them), but any shape that
 reaches #313 when S23 could have taken it pays 3.7x.  Worth auditing which shapes actually land there.
 
+### 8h. Where the dense 31% goes: the weights are re-dequantised on every call
+
+8g measured the kernel at 21.9 TMAC/s and the phase at 15.1.  The code says why.  The dense weights are **not**
+stored dequantised: `native_proj` (`src/prefill/prefill.cpp:1983`) hands `Gemm::native` the tensor's **native
+GGUF blocks** and its ggml type, and `include/strata/prefill/gemm.hpp:5` states the design - "their native GGUF
+blocks into a reusable scratch (`dequant_bf16`) **right before the product**".  `Gemm::native`
+(`src/prefill/gemm.cu:901`) then does one of two things, and both dequantise inside the phase's timed region:
+
+1. **S23** - `dequant_f16_ld(...)` into a padded scratch, then `strata_pf_gemm_f16_ld`.  Gated on
+   `STRATA_PF_PAD=1` **and** `N * (K + 64) <= scratch_elems_`, i.e. the whole dequantised weight has to fit the
+   scratch at once.  `PF_PAD` is in the gfx1151 default table, so the switch is on.
+2. **The fallback** - row-sliced `dequant_f16` + `f16(...)` (hipBLASLt), when the scratch is too small.
+
+Either way the dequantisation is **repeated for every layer of every chunk**, and the weights it rewrites do not
+change between chunks.  The engine already knows how to avoid this: `STRATA_HC_Q8` does exactly that for the
+hyper-connection matrices - "quantized to Q8_0 from the pack file **at load** and left out of the arena".
+
+**This is the first lead in eight rounds that is byte-identical if it works.**  `dequant_f16` is deterministic,
+so dequantising a weight once at load and reusing it produces the same values as dequantising it per chunk: no
+new numerics, no opt-in needed on quality grounds, only VRAM.  The three GDN projections alone are
+`attn_qkv` 2560x10240, `attn_gate` 2560x6144 and `ssm_out` 6144x2560 over 36 layers - about **4 GB in FP16**
+against 96 GB of VRAM and a 62 GiB expert cache.
+
+**Not yet shown, and the test is cheap.**  Two things are still assumptions: that the dequantisation is a
+material part of the 15.1 rather than noise, and which of the two paths above each shape takes.  Both are
+settled by one A/B on the real engine - `STRATA_PF_PAD=0` forces the fallback for every shape, so if `gdn`
+gets *worse* S23 was in use and the dequant is inside the phase; if it does not move, the shapes were never on
+S23 and the fallback (not the dequant) is the thing to fix.  Four minutes, two requests, the phase timer as the
+instrument (the big phases are stable to +-0.5%, unlike `combine`).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
