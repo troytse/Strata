@@ -3734,5 +3734,47 @@ checks it)").
 card, whose payoff would land on criterion (2)'s 38% - **now with the remaining work named as one convention
 rather than one specialization.**
 
+### 8ce. The `iqs` convention, derived: `q8_1 index = iqs / step`
+
+8cd stopped at one unknown - what `iqs` means on the `Split<T>` side - with two candidate conventions and a set
+of constants living in a vendored header.  The convention is derivable from two worked examples whose `Fmt`
+constants **are** in this tree, and this is that derivation.
+
+| `Split<T>` | its `Fmt` | how `apply` indexes the activations | the rule |
+| --- | --- | --- | --- |
+| `Split<42>` (Q2_0) | `qk=64, ipb=2, step=1` | `bq8_1 + iqs`, consuming 32 values | `q8 = iqs / step` = `iqs / 1` |
+| `Split<23>` (IQ4_XS) | `qk=256, ipb=8, step=4` | `bq8_1[iqs / 4]`, consuming 32 values | `q8 = iqs / step` = `iqs / 4` |
+
+**Both say the same thing: the `q8_1` block index is `iqs / step`, and one `iqs` step covers exactly one q8_1
+block - 32 values.**  So for Q4_K (`Fmt<12>`: `qk=256, step=VDR_Q4_K=2, ipb=QI4_K/VDR_Q4_K`), `QI4_K = 8` and
+**`iqs` runs `0, 2, 4, ... 14`, one step per 32-value sub-block, eight a 256-value block.**
+
+**And `vec_dot_q4_K_q8_1`'s `bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2))` is a *different, finer* index - which
+does not matter, because `Fmt<12>::dot` is only reached by types with no `Split` specialisation.**  The same
+holds for `QR4_K`, `QI8_1` and `QI4_K` being outside this tree: they are needed by the `vec_dot` path, not by
+this one, and the two worked examples are sufficient without them.
+
+**What that leaves is a `Split<12>` whose every ingredient is now pinned**:
+
+| ingredient | where it is |
+| --- | --- |
+| the nibble fetch | `vec_dot_q4_K_q8_1`, `:377` - `q4 = (const int*)(bq->qs + 16 * bq8_offset + 4 * ((iqs/2) % 4))`, `v[0] = q4[0]`, `v[1] = q4[4]` |
+| the six-bit scale and min | `k_scale_min(bq->scales, bq8_offset, aux)`, `:359`, with `sc = aux[0..1]`, `m = aux[2..3]` |
+| the two super-scales | `bq->dm`, a `half2`, read as `__half22float2` |
+| the arithmetic | `impl_vmmq`, `:319-336` - `d*sum(d8*dot*sc) - dmin*sum(d8*dot2*m)`, with `dot2` using `0x01010101` to sum the activations |
+| the convention | `q8 = iqs / step`, derived above |
+| the switch | `kSplit<12> = true`, and `STRATA_EXP_LAYOUTS` must include gfx11 |
+
+**So the remaining work is transcription against a single convention rather than derivation against two - which
+is the difference between "bounded port" and "guessing", and the reason 8cd did not ship one.**  The verification
+is already named: `native_grouped_parity` (`iq_kernels.hpp:80`, *"Bitwise the same results (native_grouped_parity
+checks it)"*), and the acceptance is criterion (5)'s — a byte-identical greedy token stream, which this change
+would have to reproduce exactly because it is a same-arithmetic port, not a numerical one.
+
+**And the hypothesis it tests is unchanged and still unmeasured on this card**: that the AMD expert layouts are
+faster than the CUDA one on gfx1151.  `native_gu_amd_kernel` and its siblings were measured on gfx906 and a
+V100; **nothing in this repository says they win here**, and the condition that excludes gfx1151 was written by
+someone with both families in front of them.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
