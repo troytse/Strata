@@ -2912,5 +2912,40 @@ a kernel one** - which is why the port in the session's first win could only tak
 **If it could be removed entirely** the 128K row would go from 949.6 to ~1,163 tok/s, about 90% of the
 published figure - which is the size of what is left on the deep end.
 
+### 8bj. `qsa select` closed end to end: the work is inherent, and neither kernel choice is a lever
+
+8bi left one question - whether a prompt chunk is asked to score more KV than it needs - and one switch that
+had never been run.  Both are answered by reading the call and then measuring it.
+
+**The work is bounded by the causal position, by construction.**  The selection is
+
+    const int64_t nb = std::min(m.sel_batch, T - t0);
+    // C-1: the grid reaches the batch's last query's n_bid (they rise with the position)
+    const int64_t active = (int64_t) m.steps_host[...kStepNBid] + 1;
+    ... qsa_block_scores_tc(..., nb, m.max_blocks, s, m.sel_scores, m.cs, active);
+        qsa_block_topk(m.sel_scores, steps0, nb, m.max_blocks, m.cap, s, ..., active);
+
+`active` is the batch's **last query's `n_bid` + 1** - how many blocks that query can see - and it is passed to
+both the scoring and the topk.  **So a query at position p scores p tokens' blocks and no more**; 8bi's ~700 ms
+per 16K is the causal mask's own size, not an over-scoped grid.
+
+**And the two scoring implementations cost the same.**  `:2832` gates a tensor-core scorer (3xTF32,
+"FP32-level, not bitwise") against a warp kernel, with `STRATA_SELECT_SIMT=1` below sm_80; a 69,475-token prompt
+each way:
+
+| arm | prompt_ms | prefill tok/s | `qsa select` a chunk |
+| --- | --- | --- | --- |
+| default (tensor-core scores) | 67,125.2 | **1,035.0** | 390, 1,383, 1,989, 2,666, 745 |
+| `STRATA_SELECT_OLD=1` (warp) | 67,221.7 | 1,033.5 | 393, 1,384, 1,954, 2,662, 738 |
+
+**0.15% apart, and both reproduce the linear law** (390, 1,383, 1,989, 2,666 across four 16,384-token chunks).
+
+**So the deep end is closed with evidence at every step** - the work is inherent (the causal position), the
+scoring kernel is indifferent (here), the topk algorithm matches the production reference (8am), and the
+kernel-level win the port could take is already in (70.0% -> 76.5%).  **What is left at 128K is the model's
+sparse-attention design paying for the context it can see**, which is why 8bi's "algorithmic or model-level
+change" is the only remaining description of it - and why nothing in this document's kernel work could have
+closed more of it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
