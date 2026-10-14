@@ -613,5 +613,32 @@ numerics - the int8 path also quantises the activations to Q8_1, so an FP16 path
 bit for bit and would have to be opt-in.  **Recorded, not started:** the 1.8x of 8d needs no new format and
 should be taken first.
 
+### 8f. Both GEMM families run at ~57% - the gap is breadth, not one lever
+
+With the ceilings measured (8c, 8e) and the phase brackets read against the pack's own tensor table, the dense
+half of the chunk can be priced the way 8c priced the experts.  The pack carries **36 GDN layers**
+(`attn_qkv`, `attn_gate`, `ssm_out`) and **12 QSA layers** (`indexer.q_proj`/`k_proj`), 48 in all.  The phase
+marks say exactly what each number covers (`src/prefill/prefill.cpp:2695-2710`): `gdn` is the projections in -
+`attn_qkv` 2560x10240 and `attn_gate` 2560x6144 - and `gdn out proj` is `ssm_out` 6144x2560.  At 9,554 tokens:
+
+| phase | what it is | ms | MACs | TMAC/s | of the 25.5 FP16 ceiling |
+| --- | --- | --- | --- | --- | --- |
+| `gdn` | `attn_qkv` + `attn_gate`, 36 layers | 956 | 1.44e13 | **15.1** | 59% |
+| `gdn out proj` | `ssm_out`, 36 layers | 498 | 5.41e12 | **10.9** | 43% |
+| expert gate/up | `Q4_K`, int8 WMMA | 1,858.6 | 1.50e13 | 8.08 | 55% of its own ~14.6 (8d) |
+| expert down | `ROCmFP4`, int8 WMMA | 936.0 | 7.51e12 | 8.02 | 55% of its own ~14.6 |
+
+**Both families sit at 55-59% of what the hardware can do**, from opposite causes: the experts lose half their
+issue slots to an epilogue the dense path does not have (8e), and the dense path loses about 40% to something
+else - dequantisation VALU in the inner loop is the obvious candidate, since its weights are quantised in the
+pack and the two streams do not overlap (8d) - but it has not been shown, and no profiler works (8b).
+
+**That is the answer to "where is the 32%".**  Halogen-flash-server is a hand-written engine for one GPU and
+one model family; this one extracts ~57% of the hardware on both of its GEMM families.  57% -> 80% is +40%,
+which is the whole gap to its 1,485 tok/s on the same file.  It is not one lever, and it is not the
+quantisation, the format, the tile, the epilogue or the combine - all of those have now been measured and
+closed.  It is many small ones, and the next work should be chosen by which phase can be moved a *measurable*
+amount cheapest, not by which story sounds best.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
