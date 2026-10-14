@@ -2147,5 +2147,53 @@ have to appear somewhere, and it does not appear at all.
 `fits(dt,N)` and `kq_ok()` once, from `prefill.cpp` (which rebuilds normally), and the question is answered
 without another model run.
 
+### 8aq. The expert gate/up product costs the same on both paths - measured, and the lead closes
+
+8ap's probe, built and run.  `STRATA_MMQ_PLAN_DEBUG=1` prints one line a layer from `mmq_plan()`, and the answer
+is a single type:
+
+    without STRATA_MMQ_KQ     mmq plan: L0 gt=12 dt=101 fits_gu=0 fits_d=1
+    with    STRATA_MMQ_KQ=1   mmq plan: L0 gt=12 dt=101 fits_gu=1 fits_d=1
+
+**The Q4_K gate/up is the one type that does not fit, and because `mmq_plan()` tests
+`if (!fits(gt, 1280) || !fits(dt, N))`, that single zero kept every layer off MMQ** - the ROCmFP4 down fits
+(`fits_d=1`) and was dragged down with it.  And no "MMQ has no tile" line appeared, so the cause is Gate 3 of
+8ap - `supported(Q4_K)` false because `kq_ok()` needs `STRATA_MMQ_KQ=1` and `STRATA_KQ_DSO` is not defined in
+this build - not a missing tile.
+
+**Setting it flips every layer** (`fits_gu=1 fits_d=1` throughout), so `mmq_plan().layer[l]` becomes 1 and
+`use_mmq` true.
+
+**And it changes nothing.**  The same binary, the same 44,000-word prompt, one cold run each, full phase table:
+
+| phase | without `STRATA_MMQ_KQ` | with `STRATA_MMQ_KQ=1` |
+| --- | --- | --- |
+| total | 13,160 ms | 13,128 ms |
+| **`gemm gate/up`** | **3,859 (29.3%)** | **3,829 (29.2%)** |
+| `hc read` | 988 | 985 |
+| `gdn` | 1,209 | 1,202 |
+| `qsa select` | 1,562 | 1,559 |
+| `qsa attn` | 1,462 | 1,457 |
+| `combine` | 1,099 | 1,123 |
+| `gdn recurrence` | 680 | 679 |
+| `gdn out proj` | 655 | 654 |
+| `dequant` | 0 | 0 |
+| prefill | 1,067.9 tok/s | 1,075.6 tok/s |
+
+**Every phase agrees to within 2%, so the expert gate/up product costs the same on the MMQ path and on the
+path it was taking** - and 8d's 8.08 TMAC/s is what this engine achieves for that product on this hardware,
+path-independently.  That closes the lead honestly: the 29% is the product's cost, not a mis-selected kernel,
+and no gate, default or env var will move it.
+
+**What is left on the expert line is therefore only the algorithmic route 8p priced**: a kernel whose
+instruction budget fits the decode of the weights into its own fragments, worth ~9% of the chunk if the decode
+fits in the ~36 cycles a WMMA leaves.  8p established that it does (5-16 cycles per 512 values), and 8ao that
+`moe_fused_iq.cu`'s code generation is live - but the *running* buffer layout may still be the FP16 ring, which
+is the question the next probe should answer rather than assume.
+
+**The `STRATA_MMQ_PLAN_DEBUG` probe is kept** (env-gated, one line a layer, no cost when unset) - it turned a
+three-gate question into one run, and the same trick applies to any other dispatch this document has to reason
+about.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

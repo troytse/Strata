@@ -1021,6 +1021,12 @@ const MmqPlan& mmq_plan() {
         p.fallback = !on || layers <= 0;
         for (int64_t l = 0; on && l < layers; ++l) {
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
+            // STRATA_MMQ_PLAN_DEBUG=1 (findings 8ap): which type keeps a layer off MMQ, and whether it is the
+            // kernel being unsupported or no tile fitting this card's shared memory.  One line a layer.
+            if (std::getenv("STRATA_MMQ_PLAN_DEBUG")) {
+                std::fprintf(stderr, "mmq plan: L%lld gt=%d dt=%d fits_gu=%d fits_d=%d\n", (long long) l, gt, dt,
+                             (int) mmq::fits(gt, 1280), (int) mmq::fits(dt, N));
+            }
             // #420: a tile on every GPU for these shapes (gate+up: 1280 rows, down: N rows), else the FP16 path
             if (!mmq::fits(gt, 1280) || !mmq::fits(dt, N)) {
                 p.fallback = true;
