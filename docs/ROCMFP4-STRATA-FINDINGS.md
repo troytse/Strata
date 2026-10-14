@@ -1591,5 +1591,19 @@ path against new.  Note also that the port can only change anything past the reg
 shallow prompt is the *wrong* instrument regardless: the regression, if any, would show at depth, and that is
 where the logit dump should be taken.
 
+**The deep logit dump is still owed, and the CLI cannot take it.**  The check 8y prescribes - the same
+switch set, old top-k path against new - was attempted with the CLI at **64,000** tokens and refused with the
+same message the 96,000 attempt got (`positive --max-new and --max-context must fit the prompt and
+generation`), with `--max-context 262144` and four new tokens, i.e. **4x of headroom**.  So the internal
+prompt-length bound sits **somewhere between 8,191 (which works) and 64,000**, and the CLI is not a route to a
+deep dump until it is located.
+
+**The route that is left** is the server, with the same cold trick that produced 8x: start it with
+`STRATA_TOPK_OLD=1` and `STRATA_DUMP_FIRST_LOGITS=<path>`, send one deep request, then repeat with the switch
+off.  Two server starts, which needs the fixed `bench-stop.sh` *and* the 40-minute port wait from 8w - so this
+is a job for a session with room for a long run, not a quick one.  What is already certain is that the two
+paths return byte-identical **generated content** at 128,269 tokens (8u's A/B) and that both parity gates pass
+on the shipped binary (8y); the logit dump is the *stronger* form of the same statement, not new information.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
