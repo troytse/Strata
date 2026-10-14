@@ -2396,5 +2396,43 @@ showed 849 ms in-phase and 1,584 ms end to end are there to be had |
 both are opt-ins; the byte-identical space is exhausted, and that is a measured conclusion rather than an
 assumption.
 
+### 8aw. `qsa attn`'s alternative is 3.3x slower - and a bug of mine that this run caught
+
+Two things from one run, and the second matters more than the first.
+
+**The alternative attention implementation is not a lever.**  `qsa_prompt_attn_batch` is the default
+(one block a (query, KV head), tensor cores, "FP32-level accuracy but not bitwise"), and
+`STRATA_PROMPT_ATTN_OLD=1` selects the decode kernel 32 queries at a time.  Same binary, same 44,000-word
+prompt, one cold run each:
+
+| phase | default | `STRATA_PROMPT_ATTN_OLD=1` |
+| --- | --- | --- |
+| **`qsa attn`** | **1,462 (11.1%)** | **4,809 (29.0%)** |
+| `gemm gate/up` | 3,859 | 3,876 |
+| `gdn` | 1,209 | 1,211 |
+| `qsa select` | 1,562 | 1,569 |
+| `hc read` | 988 | 987 |
+| prefill | 1,075.6 tok/s | **860.9** |
+
+**The old path is 3.3x slower at attention, and every other phase agrees within 1%** - so the default is
+right and this is closed.  The smaller phases agreeing is also the control 8at asked for, now on a run where it
+was expected to agree.
+
+**And the bug this caught.**  `STRATA_EPILOGUE_ABLATION` is defined unconditionally (`#define ... 0` by
+default), so the test `#ifdef STRATA_EPILOGUE_ABLATION` was **true in every build**: the "default off" ablation
+that 8at committed had been **always on since `db7b8537`**, and the tree produced **wrong results** for four
+commits.  What exposed it was exactly the cross-phase check 8at recommended: this A/B read `gemm gate/up`
+**2,977 ms**, which is the *ablated* value (3,010), not the baseline's 3,859 - a 22% move in a phase the change
+cannot touch.  Fixed to `#if STRATA_EPILOGUE_ABLATION`, and verified after the fix:
+
+- the 8,191-token greedy check reproduces the recorded baseline token for token;
+- the binary returns to `f0a52b74ad8e`, the correct pre-ablation build;
+- and in the re-run every untouched phase sits within 1% of the baseline, `gemm gate/up` included (3,876).
+
+**8at's numbers stand** - they were taken with the ablation genuinely on, against the pre-gate baseline
+`ebd13dc5695b` (3,859 ms), not against the broken build.  **The lesson is the one 8at wrote and this round
+proved**: a phase that cannot contain the change is the cheapest bug detector this document has, and a
+compile-time switch must be tested by its *value*, never by its existence.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
