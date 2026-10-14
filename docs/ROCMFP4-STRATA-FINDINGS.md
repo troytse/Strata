@@ -1342,5 +1342,33 @@ predicted 1/(1-0.278) = 1.39x against a measured 1.25x, the gap being that the s
 little.  Between 8q and this, the deep-context deficit is now located, sized, explained, and traced to a kernel
 that HIP does not build (8r).
 
+**And the mechanism is in the kernel's first ten lines.**  8r's step 2.  `block_topk_reg_kernel`
+(`qsa_select.cu:601`) partitions the blocks over threads like this:
+
+    const int64_t per = (nb + TK_T - 1) / TK_T;
+    const int64_t b0 = (int64_t) t * per, b1 = (b0 + per < nb) ? b0 + per : nb;
+    uint32_t key[PER];
+    #pragma unroll
+    for (int j = 0; j < PER; ++j) key[j] = (b0 + j < b1) ? order_key(sc[b0 + j]) : 0u;
+
+**Thread `t` reads a contiguous run of `per` floats starting at `t * per`**, so at any instant the 32 lanes of a
+warp address `sc[t*per + j]` at a stride of `per` floats:
+
+| `per` | the warp's 32 lanes span | useful bytes per 128-byte line |
+| --- | --- | --- |
+| 1 | 32 floats = 128 B | 128 - **coalesced** |
+| 2 | 64 floats = 256 B | 64 |
+| 4 | 128 floats = 512 B | 32 |
+| 8 | 256 floats = 1 KB | 16 |
+
+and `per` is `ceil(nb / TK_T)` - it **grows with the number of selection blocks, i.e. with depth**, which is
+exactly the shape 8q measured and 8r predicted.  At shallow depth `per` is 1 or 2 and the register kernel is
+fine; at deep depth it over-fetches by up to `per`x.  That is the *"uncoalesced per-thread runs"* of 8r's
+comment, confirmed in the source rather than inferred.
+
+The wide kernel at `:700` is the same selection with the opposite loop structure (lane-contiguous reads), which
+is why PR #743 could price it at 1.03 -> 0.75 ms at 131K.  **The port is therefore a build-guard change plus a
+read pattern, not an algorithm.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
