@@ -1571,5 +1571,25 @@ helps every depth by ~1.4%; this one helps only the deep end, by 9.4% at 128K - 
 objective's criterion (3) and (4) ask for, and exactly what all of 8a-8p could not touch because they were all
 per-chunk.
 
+**Criterion (5) after the port: gates green, and one check that was invalid.**  With the shipped binary
+(`09514f1b...`, the one carrying the port):
+
+| check | result |
+| --- | --- |
+| `native_expert_parity --synthetic q4_K/q4_0_rocmfp4_fast q4_K/q4_0_rocmfp4 iq4_xs/iq4_nl` | **0 failures** |
+| `hip_prefill_mmq_parity` | **screen passed** |
+
+**A greedy-token regression check was attempted and is worthless as run**, which is worth recording so it is not
+repeated.  The run set only `STRATA_PF_FUSED / STRATA_PF_GEMM / STRATA_HIP_WMMA`, while the 8,191-token baseline
+it was compared against (8k's, and 8k's whole point) also set `STRATA_PF_FUSED_KQ`, `STRATA_PF_FUSED_FPX`,
+`STRATA_HC_UPMIX`, `STRATA_PF_HCDOWN` and `STRATA_WMMA_GEMM` - and **`PF_HCDOWN` and `WMMA_GEMM` are documented
+above as not bitwise**.  The first nine tokens therefore differ for a reason that has nothing to do with this
+change, and the check **neither confirms nor refutes** a regression.
+
+The correct check is the one 8k used: `STRATA_DUMP_FIRST_LOGITS` on a fixed prompt, **same switch set**, old
+path against new.  Note also that the port can only change anything past the register kernel's reach, so a
+shallow prompt is the *wrong* instrument regardless: the regression, if any, would show at depth, and that is
+where the logit dump should be taken.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
