@@ -3987,5 +3987,41 @@ into the fragment the WMMA reads (8ch), the epilogue and its `ws` loads come out
 phase), and the result is opt-in because it is not bitwise (8ch).  **The `LDS` line above is the reason the next
 step is source work rather than a feasibility study.**
 
+### 8ck. 8p also has to convert the activation operand - and 8bx's 21.4% does not cover it
+
+8ch and 8cj made the change look like a trade of epilogue for decode.  Reading `put` to start writing it shows a
+third party to the trade that 8bx's ablation never charged.
+
+**The decode is `put`** (`moe_fused_iq.cu:814-823`):
+
+    convert<WT>(raw, sgrid, kv, q, s0, s1);           // -> 32 int8 values (q[0..7] are uint32) + two scales
+    d[0] = make_uint4(q[0], q[1], q[2], q[3]);        // staged into wt[] as INT8
+    d[1] = make_uint4(q[4], q[5], q[6], q[7]);
+    *(float2*)(ws + ...) = make_float2(s0, s1);       // and the scales into ws[]
+
+so baking the scale into an fp16 fragment means changing four things together - `put`'s output, the A-fragment
+read, the WMMA, and the epilogue - **and a fifth:**
+
+**`__builtin_amdgcn_wmma_f32_16x16x16_f16_w32` takes an fp16 `b` operand as well as an fp16 `a`** (8ch's
+fragment note is about `a`; the intrinsic's `b` is the activation operand).  **The activations are int8 `q8_1`
+today**, so the fp16 path needs a converted activation operand too - one conversion a token, which is cheap, but
+it is a fifth change and it is work the int8 path does not do.
+
+**And 8bx's ablation does not cover it.**  That ablation kept the int8 WMMA and the int8 activations and removed
+only the epilogue, so its **21.4% is an upper bound on the epilogue, not a prediction for an fp16 path** - the
+fp16 path pays the activation conversion and a decode whose arithmetic 8ch estimated at 16 fma a lane, against
+the epilogue's 40 ops plus 8.1% of operand loads.
+
+**Which does not make the trade bad, but it makes it smaller than the last four sections implied, and it is the
+honest number to decide on**: the ceil is 21.4% of `gemm gate/up` (~6.2% of a deep chunk) *minus* the activation
+conversion *minus* any decode that does not fold into what the fragment needs anyway.  **Nothing measured so far
+bounds those two subtraction terms**, and the only way to get them is to write the change - which is what makes
+the next step source work with an unknown in it rather than an estimate.
+
+**This is the third thing this session has found that shrinks an apparent prize after the fact** (8bs halved
+8at's figure from 12% to 6.45% by separating the in-phase part; 8br killed the arithmetic-only version; this
+charges the fp16 path for an operand 8bx's ablation left alone).  **All three came from reading the code the
+number was going to change, not from re-reading the number.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
