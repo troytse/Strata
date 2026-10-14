@@ -898,5 +898,42 @@ the number that can be compared, and it sits between the two published arms.
 as it should.  The production setting is right; the lever, if there is one, is **acceptance on this kind of
 text** (54% here against 79-90% on code), not the chain length.
 
+### 8k. The wide dequantise is off on gfx1151, and turning it on is worth ~180 ms
+
+Round 11 measured the per-call dequantise at ~2.2% of the chunk and, from its traffic, said the kernel runs
+3-6x slower than it should.  The reason is a default.  `dequant_bf16.cu:291-306`:
+
+    int g_dequant_wide = -1;   // -1 = STRATA_DEQUANT_WIDE, else the card's default
+    ...
+    per_dev[dev] = major == 6 && minor == 1 ? 2 : 1;   // sm_61 only - measured on a Tesla P40
+    return per_dev[dev] == 2;
+
+**The wide dequantise kernels run only on sm_61.**  On every other part - gfx1151 included - the dequantise
+takes `dequant_kernel`, one thread per 32 values writing 64 bytes, and the Q8_0 kernel's own comment says what
+that pattern costs: *"a thread per block wrote 2-byte values 64 bytes apart: ~110 GB/s, a quarter of a prompt
+projection's time"*.  The wide kernels (`dequant_wide_kernel`, 4x the threads, 16-byte stores) are already
+written, already have a parity test (`dequant_wide_parity`, which drives them through `dequant_set_wide`), and
+cover **types 12 / 13 / 14 / 23 - Q4_K, Q5_K, Q6_K, Q5_1**, which is exactly what the dense projections are.
+
+**`STRATA_DEQUANT_WIDE=1`, one cold real-text prefill at the same 11,857 tokens as section 8i's longest point:**
+
+| phase | default | wide dequantise | |
+| --- | --- | --- | --- |
+| `gdn` | 1,144 | **1,043** | **-8.8%** |
+| `qsa proj` | 750 | **709** | **-5.5%** |
+| `gdn out proj` | 609 | **571** | **-6.2%** |
+| the three together | **2,503** | **2,323** | **-7.2%, ~180 ms** |
+| `combine` | 1,102 | 1,215 | +10.3% (the +-20% phase of 8b) |
+| chunk timeline | 10,440 | 10,463 | masked by that noise |
+
+The three dense phases that carry the dequantise all improve by 5.5-8.8%, and those phases are stable to
++-0.5% (8i) - while the chunk total is flat only because `combine` is the one phase whose noise (+-20%, 8b)
+is larger than the effect.  **~180 ms of the 10,440 ms chunk, 1.7%, from a switch that is already written.**
+
+**Not yet verified, and it must be before this is a default: bitwise parity on gfx1151.**  The wide kernels
+are claimed to produce the same values and they have a parity test, but that test has never been run for this
+architecture and `dequant_wide_on()` never selects them here.  Until `dequant_wide_parity` passes on gfx1151
+and a greedy token run matches the narrow path byte for byte, this is a timing result only.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
