@@ -3776,5 +3776,53 @@ faster than the CUDA one on gfx1151.  `native_gu_amd_kernel` and its siblings we
 V100; **nothing in this repository says they win here**, and the condition that excludes gfx1151 was written by
 someone with both families in front of them.
 
+### 8cf. The AMD expert layouts DO compile and ARE bitwise-correct on gfx1151 - and the change was still refused
+
+8cb-8ce reduced this to one missing specialisation and one convention.  Both were supplied and the hypothesis was
+tested.  **This is the session's largest single advance in what is known, and it ships nothing.**
+
+**What was built.**  A `Split<12>` (Q4_K) whose `load` carries the blob pointer and whose `apply` delegates to
+`Fmt<12>::dot` - deliberately *not* the decode-once form the other ten specialisations use, so that it is
+**correct and byte-identical by construction** and can answer the compile-and-parity question without a
+hand-derived decode that might be subtly wrong.  Its comment says so, and says not to read a timing from it.
+Then `|| defined(STRATA_WMMA_GFX11)` on the `STRATA_EXP_LAYOUTS` condition.
+
+**The results, in order:**
+
+| step | outcome |
+| --- | --- |
+| `Split<12>` alone, condition unchanged | **compiles** - the `Split<12> is undefined` error that stopped 8cc is gone |
+| condition including gfx11 | **compiles** - the whole AMD family builds for gfx1151 **for the first time**, and `strings` finds the new diagnostic in the binary |
+| `native_grouped_parity`, default | **0 failures** |
+| `native_grouped_parity`, `STRATA_EXP_MODE=2` | **0 failures** - `Q4_K/IQ4_NL`, `/IQ4_XS`, `/Q2_0`, `/Q5_1`, `/Q8_0` all **bitwise equal to v1** |
+| `native_grouped_parity`, `STRATA_EXP_MODE=4` | **0 failures**, same five pairs bitwise equal |
+| **`native_grouped_parity`, `STRATA_EXP_MODE=1`** | **2592 failures** - `Q4_K/IQ4_NL`, `/IQ4_XS`, `/Q2_0` **FAIL**, `/Q5_1` and `/Q8_0` pass |
+
+**So the hypothesis that 8ca could not test is answered: the family does compile for this card, and for two of
+its three modes it reproduces v1 bit for bit.**  And mode 1's failure is exactly what 8ce predicted - the
+delegating `apply` hands `iqs` to `vec_dot` unchanged, which only aligns where the two conventions coincide -
+so **the failure is evidence the derivation in 8ce is right, not that the port is wrong.**
+
+**And then the gate said no.**  With the condition *reverted* to its original form - so `Split<12>` should be
+inert - the 8,191-token greedy check no longer reproduces the recorded stream:
+
+    with Split<12>:  8 694 4021 958 1070 1973 11807 55 12 20 16 17 318 1719 1788 10885 553 198 220 1510 ...
+    the record:      8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 16 28 16 63 6486 35494 ...
+
+**A specialisation that changes the default path while the region that uses it is switched off is not something
+to ship, and its cause is not yet understood.**  Both edits were reverted; the rebuild returns to
+`fef18e6f3723` and the token stream to the record, verified.
+
+**Which makes this round the clearest illustration of the discipline this document has spent forty sections
+building**: a real advance in *knowledge* (the family is viable here, at two of three modes) and a *refusal* to
+ship it, decided by a gate rather than by the author's judgement - and the same gate that 8bk and 8bl found
+vacuous for four commits.  **The two facts live together: gates are only worth trusting when they have been
+audited, and once audited they are worth obeying.**
+
+**What is left of this lead, precisely**: a **decode-once** `Split<12>` (not the delegate, which re-decodes and
+can only be slower), the cause of the default-path perturbation above, and then the measurement that has never
+been taken on this card - whether any AMD mode beats the CUDA layout for decode.  The parity harness, the
+`Fmt<12>` constants and the `vec_dot_q4_K_q8_1` decode are all in place.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
