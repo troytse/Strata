@@ -1520,5 +1520,34 @@ the port for **20 minutes** rather than 2.  What must not be done is a fresh por
 That 40.1% is stable to 0.5% across four independent server processes, so the target is real and precisely
 sized even though the port that addresses it is not yet measured.
 
+### 8x. The port works: `qsa select` -37.6%, the deep chunk -14.7%
+
+8r's change is measured.  The restart-based A/B could not run (8w), but it does not need to: the two arms are
+the same binary under `STRATA_TOPK_OLD`, and the old arm's numbers were already replicated four times.  Only the
+new arm was missing, and it was measured in **one** server by giving each request a unique *first* line - nothing
+is shared, so every request is fully cold with no restart at all.
+
+Deep chunk, same size both arms:
+
+| | chunk total | `qsa select` | share |
+| --- | --- | --- | --- |
+| **old** (4 independent runs) | 18,663-18,716 ms | 7,486-7,531 ms | 40.1-40.3% |
+| **new** (2 runs) | **15,914 / 15,958 ms** | **4,674 / 4,688 ms** | **29.4%** |
+| | **-14.7%** | **-37.6%** | |
+
+The two arms' own spreads are 0.6% and 0.3%, and their ranges are **2,800 ms apart** - far outside either.  The
+totals differ by 2,750 ms and `qsa select` by 2,800 ms, i.e. **essentially the whole improvement is the phase
+the change targets**, which is the self-consistency check that matters.
+
+So `1aef21ac` is a **measured win**, not the "equivalence only" its commit message says: 8r's diagnosis (the fix
+compiled out on HIP), 8u's correction (HIP ran `qsa_block_topk_ref` at depth), 8s's mechanism (the register
+kernel's `per`-stride over-fetch) and this measurement all agree.
+
+**Scope, stated honestly:** this is the *deep-chunk* phase, not the end-to-end 128K rate.  The shallow chunks
+were already fast (`qsa select` 3.0% at the first chunk of the same request), so the prompt-length-weighted
+gain is smaller than 14.7% - the 128K row of criterion (4) needs its own 3-run median, and only then should the
+criterion be re-scored.  What is established here is that the phase worth 40% of a deep chunk is now worth 29%,
+on a change that is byte-equivalent.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
