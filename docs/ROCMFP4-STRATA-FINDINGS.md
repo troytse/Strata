@@ -465,5 +465,31 @@ has, unlike the ROCmFP4 family) an output element needs the magic-bias subtract,
 "wider" epilogue**; what is left is the tile shape and the number of epilogue passes, which is a different and
 much larger rewrite.
 
+### 8b. `combine` measured two ways: the indirection is not it, and the phase timer is noisy
+
+`combine` is 11.6% of the chunk (998 ms at 9,554 tokens) and is one kernel: `moe_combine4_kernel`
+(`src/prefill/kernels.cu:1596`).  Per output element it reads ten `Dm` rows picked by `slot[t*10+k]`, one
+`shared` element and writes one `bo` element.  With `Dm` at `T*10*N` floats the traffic is **1.21 GB per
+layer, 58 GB per chunk**, which reads as 58 GB/s against the 236 GB/s the same box measures - so either the
+slot indirection (rows scattered through a 1 GB buffer per layer) or the traffic model is wrong.
+
+**Ablation: the indirection costs nothing.**  Replacing `r = slot[t*10+k]` with the linear `r = t*10+k` - wrong
+results, timing only - gives **832 ms** (9,846 tokens) and **1,213 ms** (9,959 tokens) against the baseline's
+998 ms (9,554): no improvement, and the two ablation runs differ from *each other* by 46%.
+
+**Which is the real finding: the per-phase timer is noisy.**  The same phase, same kernel, same shapes
+±2% in tokens, reads **832 / 998 / 1,213 ms**.  The chunk total is stable to ±3% over the same runs, so this is
+not the machine - it is the event bracket: a phase's `ms` includes whatever wait lands between its two events,
+and on a phase that is a tenth of the chunk that wait can be a fifth of the number.  **A phase below about 15%
+of the chunk is not a target until it has been measured several times, and the 4x-off-the-wall reading of
+`combine` above is not established.**  Per-kernel GPU durations from `rocprofv3 --kernel-trace` (1.3.5 is in
+the image at `/usr/bin/rocprofv3`) are the instrument for that, not the phase brackets.
+
+**A build-hash note, because it makes the next A/B cheap.**  The build is deterministic for a given source:
+the committed source gives `strata` = `8f0cb2938c155dc5d23cdf99d3d16fe6`, the `combine` ablation gives
+`a4c90a9d70c9c2bbe8f3ac73703ec310`, and reverting the ablation reproduces `8f0cb293...` exactly.  A single
+kernel edit is one `ninja strata`, about a minute.  So "did the change enter the binary" is a two-command
+check, and a one-line ablation is a four-minute experiment: use it before designing anything.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
