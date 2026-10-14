@@ -1114,5 +1114,33 @@ decode one 64-value stage's A and B fragments from the real layouts into FP16 re
 them, timed against the existing int8 kernel's 72 cycles per WMMA.  It is the only instrument that contains the
 actual cost, and it is a day's work rather than a rewrite.
 
+### 8o. The bound 8n refused to give, read out of 8n's own table
+
+8n concluded that a streaming harness cannot price a register-level dequantise because it writes 42 MB a call.
+That is true of the *rate*, and it is not true of the **bound**, which 8n's table already contains - because a
+kernel that runs at 85% of the machine's measured bandwidth has its arithmetic almost entirely hidden, so its
+ALU cost can only be *at most* its total time.
+
+21 M values a call, 2.9 GHz, and the block sizes: `Q4_K` reads 21M/256 x 144 B = 11.8 MB and writes 42 MB;
+`ROCMFP4_FAST` reads 21M/32 x 17 B = 11.2 MB and writes 42 MB.
+
+| type | ms | traffic | of the ~236 GB/s peak | so the decode ALU is | per 512 values |
+| --- | --- | --- | --- | --- | --- |
+| `Q4_K` (12) - gate/up | 0.27 | 54 MB | 200 GB/s, **85%** | mostly hidden | **<= 19 cycles** |
+| `ROCMFP4_FAST` (101) - down | 0.47 | 53 MB | 113 GB/s, 48% | ~half exposed | **~33 cycles** |
+| `Q6_K` (14) - the *dense* type, not an expert type | 1.74 | 59 MB | 34 GB/s, 14% | almost all exposed | ~102 cycles |
+
+**Against 8m's budget, that is a real answer for the gate/up half.** An FP16 expert kernel wins iff the
+fragment decode costs less than the ~36-cycle epilogue it deletes. `Q4_K`'s decode is **bounded at 19 cycles**
+per 512 values - and that is an upper bound taken from a streaming kernel that also pays the store; a
+register-level decode pays neither - so **the gate/up half (21.6% of the chunk) can afford the FP16 route and
+probably has margin**. `ROCMFP4_FAST`'s is **~33 cycles**, right at the line: the down half (11.9%) is a coin
+flip and might not be worth converting.
+
+**So the route is worth prototyping, for the gate/up half only, and this is the first time in five attempts that
+the question has an answer rather than a caveat.**  The prototype 8n asked for is still the right next step -
+it converts a bound into the number - but it now has a target: beat 36 cycles per WMMA of fragment decode from
+`Q4_K`, and leave the down projection on int8 unless it beats it by a clear margin.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
