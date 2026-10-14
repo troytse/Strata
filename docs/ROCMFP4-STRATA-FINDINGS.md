@@ -3413,5 +3413,49 @@ timed directly** - a clock around the two lines - and that number decides whethe
 is the larger half of the 299 ms.  **The phase table cannot tell them apart, and nothing else in this document
 has ever tried.**
 
+### 8bw. `combine` decomposed and closed: the join is 0 ms, the reduction 88, the rest is a residual write
+
+8bv named three components in the `combine` window and left the largest unidentified.  Both remaining questions
+were then measured - one with a new instrument, one with a switch that already existed - and `combine` is closed.
+
+**The join is zero.**  8bv added a clock around `issuer.join()` (`PrefillStats::ms_issuer_join`, reset with the
+struct, printed on the timing line next to `host staging`).  On a 46,355-token prompt:
+
+    tokens 13580 | timeline 13055 | wall 13148 | host 36719 | join 0
+    tokens 16384 | timeline 13959 | wall 14004 | host 48868 | join 0
+    tokens 16384 | timeline 15276 | wall 15416 | host 62234 | join 0
+    tokens 13580 | timeline 13150 | wall 13243 | host 73745 | join 0
+
+**`join 0` on every chunk** - the issuer thread is never behind, and the one component of this window that could
+serialise does not.  (`host staging`'s climb 36,719 -> 73,745 is 8ba's accumulator behaviour again, now visible
+beside a per-request number that does not move.)
+
+**And the alternative residual implementation costs the same.**  `gr_write` dispatches to `gr_write_kernel` or,
+with `--gr-native-mmvf`, to `native_gr_post` (`gr.cu:460-470`).  Same prompt, one flag apart:
+
+| arm | prefill tok/s | `combine`, its two chunks | `gemm gate/up` |
+| --- | --- | --- | --- |
+| default (`gr_write_kernel`) | **1,068.4** | 1,330 / 1,110 | 3,872 |
+| `--gr-native-mmvf` (`native_gr_post`) | **1,063.9** | 1,324 / 1,124 | 3,849 |
+
+**Equal within noise, and `combine` does not move.**  So the phase's remaining ~830-1,000 ms is the gated-residual
+write - `R[i] + block_out[d] * w[c]` over `hc * n_embd`, fused with the next layer's norm through
+`gr_write_norm_rs` - and it is **memory-bound with two implementations that are equally near its bound**: at
+`hc = 4`, `n_embd = 2560`, 16,384 tokens and 96 calls a chunk that is **129 GB, 546 ms at 236 GB/s**, against
+~830-1,000 measured, i.e. **55-65% of the bound**.
+
+**So the phase named `combine` is not the combine at all**, and its three components are now all accounted for:
+
+| component | size | verdict |
+| --- | --- | --- |
+| the ten-expert reduction | **88 ms** (8az, by ablation) | closed |
+| `issuer.join()` | **0 ms** (here, timed directly) | closed - the host is not behind |
+| the gated-residual write + next-layer norm | **~830-1,000 ms** | closed - memory-bound, two implementations equal |
+
+**Which leaves the document with no phase whose contents are unknown**: `qsa select` (8am/8bi/8bj), `gemm
+gate/up` (8av/8br/8bt/8bu), `qsa attn` (8aw), `dequant` (8ay), `combine` (8az/8bv/here), and the host side
+(8ba/here).  **Every one is either at parity with a reference, at its bandwidth bound, or opt-in with a measured
+mechanism.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

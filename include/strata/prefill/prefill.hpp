@@ -32,6 +32,7 @@ struct PrefillStats {
     int64_t chunks = 0;
     double ms_total = 0;
     double ms_experts_host = 0;     ///< host time staging non-resident experts
+    double ms_issuer_join = 0;      ///< ...and how much of the chunk the issuer thread's join cost (findings 8bv)
     int64_t experts_streamed = 0;   ///< expert blobs copied host -> device
     int64_t experts_dma = 0;        ///< ...of which straight from the pinned arena (no CPU copy)
     int64_t experts_resident = 0;   ///< expert-layer groups served from the VRAM tier
