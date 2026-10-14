@@ -2093,5 +2093,59 @@ twice (`e814f555...` -> `09514f1b...` for the port, `d0e36ec6...` -> `ebd13dc5..
 8,191-token greedy check still reproduces round 18's exact token ids when the full switch set is used - which is
 also the correction to 8y, where five switches had been dropped and the mismatch was misread.
 
+### 8ap. Which expert path actually runs: three gates, one of them shut, and the measurement that did not move
+
+The `gemm gate/up` phase is 21.4-29.3% of a deep chunk, so it matters which kernel is behind it.  Reading the
+dispatch settles three gates, two of which are shut in this build:
+
+**Gate 1 - the layer's plan.**  `mmq_plan()` (`prefill.cpp:1012`):
+
+    const int gt = lay.native ? lay.fmt[l].gu_type : 42, dt = lay.native ? lay.fmt[l].d_type : 42;
+    if (!mmq::fits(gt, 1280) || !mmq::fits(dt, N)) { ... p.fo[l] = 1; p.any = true; continue; }
+    p.layer[l] = 1;
+
+and `use_mmq = mmq_plan().any && mmq_plan().layer[l]`.  **If either the gate/up or the down type is unsupported,
+the whole layer loses MMQ** - one bad type takes the standard one with it.  For this pack that is `gt = 12`
+(Q4_K) and `dt = 101` (`Q4_0_ROCMFP4_FAST`).
+
+**Gate 2 - the types.**  `mmq::supported()` lists `Q4_K` only `#ifdef STRATA_MMQ_KQUANTS`, and `Q4_0_ROCMFP4_FAST`
+only `#ifdef STRATA_MMQ_ROCMFP4`.  The CMake cache says `STRATA_MMQ_KQUANTS:BOOL=ON` and
+`STRATA_NATIVE_EXPERTS:BOOL=ON`, so the kernels are built.
+
+**Gate 3 - and this one is shut: `kq_ok()`.**
+
+    bool kq_ok() {
+    #if defined(STRATA_KQ_DSO)
+        return kq::available();
+    #else
+        static const bool on = [] { const char* v = std::getenv("STRATA_MMQ_KQ");
+                                    return v != nullptr && v[0] == '1'; }();
+        return on;
+    #endif
+    }
+
+`STRATA_KQ_DSO` is **not** defined in this build (0 occurrences in `build.ninja`), so `supported(Q4_K)` is true
+**only with `STRATA_MMQ_KQ=1`** - and no config this document has used sets it.  By the code alone, this pack's
+expert layers should be taking the `else` branch at `prefill.cpp:3940`: `iq_dequant_gu_f16` into the
+dequantised-expert ring, then `m.gemm.f16(...)` - the FP16 route, at 2 bytes a weight read.
+
+**And the measurement did not move.**  One cold 46,355-token prefill with `STRATA_MMQ_KQ=1` set in the config's
+env:
+
+| | prefill | deepest chunk | `gemm gate/up` | `dequant` |
+| --- | --- | --- | --- | --- |
+| without `STRATA_MMQ_KQ` (the 8ao run) | 1067.9 | 13,581 tok | 3,859 ms | 0 |
+| **with `STRATA_MMQ_KQ=1`** | **1075.6** | 13,580 tok | **3,829 ms** | 0 |
+
+**Indistinguishable.**  So one of two things is true, and they are cheap to separate: either the env did not
+reach the engine through the config's `env` block, or the layer was already on MMQ and Gate 3 is not what was
+shutting it.  **`dequant` reading 0 in both** is the clue - the FP16 branch's `iq_dequant_gu_f16` calls are made
+*after* the previous phase's mark and *before* `kPfGemmGU`, so if that branch were running the dequantise would
+have to appear somewhere, and it does not appear at all.
+
+**The next step is therefore a one-line probe, not a guess**: print `mmq_plan().layer[l]`, `fits(gt,1280)`,
+`fits(dt,N)` and `kq_ok()` once, from `prefill.cpp` (which rebuilds normally), and the question is answered
+without another model run.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
