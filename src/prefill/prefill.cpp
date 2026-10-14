@@ -3049,6 +3049,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool fused_only = mmq_plan().any && mmq_plan().fo[(size_t) l];
                     const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native && fused::native_supported(mmq_gt, mmq_dt);
                     const bool fused_l = (use_mmq && stream_all && no_peer && !lay.native && fused::enabled()) || fused_nat;
+                    // STRATA_DISPATCH_DEBUG=1 (findings 8aq): which of the three expert branches actually runs.
+                    // fused_l is tested first (below), so an MMQ plan that flips does not change the branch.
+                    if (l == 0 && std::getenv("STRATA_DISPATCH_DEBUG")) {
+                        std::fprintf(stderr, "dispatch L0: stream_all=%d no_peer=%d native=%d nat_supported=%d use_mmq=%d fused_only=%d fused_nat=%d fused_l=%d\n",
+                                     (int) stream_all, (int) no_peer, (int) lay.native,
+                                     (int) fused::native_supported(mmq_gt, mmq_dt), (int) use_mmq, (int) fused_only,
+                                     (int) fused_nat, (int) fused_l);
+                    }
                     // #583 / #954: the fused layout's GU/H/Xq hold the grouping tables and the int8 rows, sized for
                     // stream_all_min() - 1 tokens of MMQ's rows, so a layer that takes MMQ or the FP16 path at the FULL
                     // chunk would write T*K rows into a (stream_all_min() - 1)*K-row buffer: an illegal access, or a kernel

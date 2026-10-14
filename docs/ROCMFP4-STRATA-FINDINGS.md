@@ -2195,5 +2195,35 @@ is the question the next probe should answer rather than assume.
 three-gate question into one run, and the same trick applies to any other dispatch this document has to reason
 about.
 
+### 8ar. Resolved: the fused native kernel runs either way, and the MMQ plan cannot move it
+
+8aq's last question answered by a second probe, `STRATA_DISPATCH_DEBUG=1`, which prints the four booleans that
+choose the branch:
+
+| | stream_all | no_peer | native | nat_supported | `use_mmq` | `fused_only` | `fused_nat` | **`fused_l`** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `STRATA_MMQ_KQ` unset | 1 | 1 | 1 | 1 | **0** | 1 | 1 | **1** |
+| `STRATA_MMQ_KQ=1` | 1 | 1 | 1 | 1 | **1** | 0 | **1** | **1** |
+
+**`fused_l` is 1 in both**, and it is tested at `:3077` - **before** `if (use_mmq)` at `:3461`.  So
+`STRATA_MMQ_KQ` flips `use_mmq` 0 -> 1 and `fused_only` 1 -> 0, `fused_nat` stays 1, and the fused branch wins
+regardless.  That is the whole explanation for 8aq's identical phase tables, and it needed no model run to
+reach once the right booleans were printed.
+
+**It also settles which kernel this document has been measuring.**  The fused native path is `moe_fused_iq.cu`'s
+int8 WMMA expert kernel, so:
+
+- 8d/8e's **8.08 TMAC/s is that kernel**, not a fallback - the epilogue analysis (8a), the VALU/WMMA
+  serialisation ceiling (~14.6, 8d) and 8p's fragment-decode budget (5-16 cycles against 36) all apply to the
+  kernel that actually runs;
+- the MMQ plan, its three gates (8ap) and the `STRATA_MMQ_KQ` default are **irrelevant to the expert product's
+  cost** on this pack - not because MMQ is as fast, but because MMQ is never reached;
+- and 8p's algorithmic route is therefore the only remaining item on this line, with 8ao's caveat attached: the
+  stage-loop constant cannot move it, so the change has to be structural.
+
+**Two probes now exist for dispatch questions** (`STRATA_MMQ_PLAN_DEBUG`, `STRATA_DISPATCH_DEBUG`), both
+env-gated, both one line, both costing nothing when unset.  They turned three rounds of inference about which
+expert path runs into two runs - which is the lesson worth carrying from 8ap-8ar.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
