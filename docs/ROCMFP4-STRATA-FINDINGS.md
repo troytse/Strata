@@ -1894,5 +1894,19 @@ mechanism predicts and nowhere else:
 published 1,159 at 8K, i.e. **95-100% of the published rate at the depth it was published for**, and the one row
 that is short - 128K - is short for a reason that is now measured, attributed and partly fixed.
 
+**And the CLI's bound is not `--max-context` at all.**  8z left the bound "somewhere between 8,191 and
+64,000"; a 32,000-token attempt is refused with the same message, so the range is 8,191 .. 32,000 - and the
+explanation that fits all four refusals (32,000, 64,000, 96,000, and the working 8,191) is that **the check does
+not read `--max-context`**: the runs passed `--max-context 262144` and still failed, with 4-8x of headroom.  A
+default context of the usual 16,384 order would produce exactly this pattern.  So the CLI is not a route to a
+deep logit dump in this build **at all**, and the server is the only one.
+
+**That leaves one item genuinely owed, and it is `1aef21ac`'s deep logit dump**, to be taken through the server:
+start with `STRATA_TOPK_OLD=1` and `STRATA_DUMP_FIRST_LOGITS=<path>`, send one deep request, then repeat with
+the switch off - two server starts, which needs the fixed `bench-stop.sh` and the 40-minute port wait of 8w.
+Everything else in the criterion-(5) family is already green on the shipped binary (8y), and the two paths
+already returned byte-identical *generated content* at 128,269 tokens (8u), so this is the stronger form of an
+established statement rather than an open risk.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
