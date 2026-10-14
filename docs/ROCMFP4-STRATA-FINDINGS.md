@@ -2073,10 +2073,20 @@ The build **did** run (`[1/3] Building HIP object CMakeFiles/strata_mmq.dir/src/
 and the object was removed before each build.  So the compiler genuinely emits the same bytes for `ASTAGES = 4`
 and `ASTAGES = 8`.
 
-**That is only possible if the device code that reads `ASTAGES` is not instantiated in this configuration**, and
-it means the stage-loop structure 8d blamed **cannot be tuned through this constant** - it needs the loop bound
+**RESOLVED, and the answer is narrow.**  A control experiment settles whether the file's code generation is
+live at all: changing `THREADS` 512 -> 256 (which drives `__launch_bounds__` and the launch dimensions)
+moves the object `96e18290d668` -> `b5cf21808efa` **and** the executable `ebd13dc5...` -> `ed865e061879...`.
+So this file **is** compiled, instantiated and linked, and the usual signal works for it.  `ASTAGES`
+specifically is folded away in this configuration, which is a fact about that constant and not about the
+file - and it means the stage-loop structure 8d blamed **cannot be tuned through this constant** - it needs the loop bound
 itself, or a different kernel.  It also means any future work on this file must **first confirm a change reaches
 the object hash**, because the usual signal (a changed executable) is absent here.
+
+**So the next step on this line is to instrument the launch site, not the kernel**: add a print in
+`prefill.cpp` inside the `gemm gate/up` phase window (the labels are at `:2009`) naming the kernel it
+calls for a Q4_K gate/up and `Q4_0_ROCMFP4_FAST` down expert.  `prefill.cpp` rebuilds normally, and that
+line will say whether the 40-stage fused kernel, `moe_mmq.cu`'s MMQ path, or something else is being
+launched - which the start-up announcement alone does not establish.
 
 **The instrumentation that does work, verified this session**: edits to `qsa_select.cu` moved the binary
 twice (`e814f555...` -> `09514f1b...` for the port, `d0e36ec6...` -> `ebd13dc5...` for the counter), and the
