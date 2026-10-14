@@ -930,10 +930,28 @@ The three dense phases that carry the dequantise all improve by 5.5-8.8%, and th
 +-0.5% (8i) - while the chunk total is flat only because `combine` is the one phase whose noise (+-20%, 8b)
 is larger than the effect.  **~180 ms of the 10,440 ms chunk, 1.7%, from a switch that is already written.**
 
-**Not yet verified, and it must be before this is a default: bitwise parity on gfx1151.**  The wide kernels
-are claimed to produce the same values and they have a parity test, but that test has never been run for this
-architecture and `dequant_wide_on()` never selects them here.  Until `dequant_wide_parity` passes on gfx1151
-and a greedy token run matches the narrow path byte for byte, this is a timing result only.
+**Verified end to end on gfx1151, both on the same fixed prompt** (`prompt-real-8192.txt`, 8,191 tokens, greedy,
+64 new tokens, one CLI process per arm, identical arguments but for the switch):
+
+    token ids, narrow  and  wide:  8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 ...
+    token ids, wide:              8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 ...
+                                   -> byte-identical
+    prefill, narrow:  8,191 tokens in 7,891.6 ms -> 1,037.94 tok/s
+    prefill, wide:    8,191 tokens in 7,506.2 ms -> 1,091.24 tok/s   (+5.1%)
+
+So the wide path is **byte-identical** here and worth **+5.1% prefill on one CLI pair**, with the phase-level
+evidence behind it being -5.5 to -8.8% on the three dense phases that carry the dequantise (which are stable to
++-0.5%).  The `dequant_wide_parity` binary is not a target in this build configuration, so the per-kernel
+bitwise harness was not the instrument used - the end-to-end token comparison was.
+
+**What is still missing before this is a default.**  One prompt and one 64-token run is the weakest form of the
+evidence this project accepts; section 3d's rule is that a gfx1151 default entry must pass a logit-for-logit
+test, and section 5's rule is that greedy token equality catches nothing at the small/medium/large tile
+boundaries.  The switch is also still an env var, not a default: `dequant_wide_on()` selects by part number
+(`major == 6 && minor == 1`) rather than by capability, so no gfx1151 run gets it without the env.  Promoting it
+means either an entry in `arch_defaults.cpp`'s gfx1151 table (the established pattern) or fixing the capability
+test - and either way, a wider correctness sweep first: `STRATA_DUMP_FIRST_LOGITS` on a long prompt, plus the
+two parity binaries and a second prompt length.
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
