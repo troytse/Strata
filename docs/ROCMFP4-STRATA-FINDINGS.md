@@ -1908,5 +1908,51 @@ Everything else in the criterion-(5) family is already green on the shipped bina
 already returned byte-identical *generated content* at 128,269 tokens (8u), so this is the stronger form of an
 established statement rather than an open risk.
 
+### 8al. External intelligence: three same-hardware / same-model projects, and what they change
+
+**This document was written for ~55 sections without ever looking outside the tree.**  A search changes the
+picture, and this section records what it found and what it costs.  Three sources are directly on point:
+
+**(1) `warpfront/hipfire`, MMQ prefill report, Strix Halo / gfx1151** - `docs/perf-checkpoints/
+2026-04-27-mmq-prefill-experiment-report.md`.  Its conclusion is that *"the low hipfire prefill speed was
+primarily a GEMM algorithm issue"*: moving the hot prefill projections to a llama.cpp-style MMQ tiled algorithm
+(**128 batch columns x 128 output rows a workgroup, Q8_1 activations and weights staged in LDS, RDNA3.5 i8
+WMMA, scale/zero correction during accumulation**) took `pp2048` from **~814 to 1053-1125 tok/s**, a 3.1-3.9x
+prefill step.  It also reports that on gfx1150/gfx1151 **the old WMMA prefill GEMM path was slower** and had to
+be routed away for QKV/gate-up - the same phenomenon as 3d's `STRATA_WMMA_GEMM` measurement here.
+
+**(2) `shisa-ai/hipEngine`, gfx1151 tuning plan** - `docs/TUNING-gfx1151.md`.  *"Lesson 0 - the original gfx1151
+win was shape/chunking"*: profiling first, then **manual 256-row chunks on every prefill surface moved 4K/1 from
+635.9 to 1029.8 prefill tok/s**, with 256 the sweet spot (`all128 = 935.9`, `all64 = 716.4`, and *larger chunks
+were not robust*).  Its stated lesson is careful and this document should keep it: *"not 'always make chunks
+smaller'; gfx1151 needs same-device row-shape profiling"*.  Its own 128K/128 row for llama.cpp HIP is **384.96
+tok/s** and for Vulkan **473.65** - against **this engine's 908-1004 at 128,269 tokens** (8x), i.e. this engine
+is roughly **2x** those references at the same depth.  It also lists the llama.cpp MTP path in detail, including
+backend-side draft sampling and an `accepted/output` density of **0.743** at B4.
+
+**(3) `lightseekorg/tokenspeed`, Gluon QSA indexer for gfx950** - PR #2296.  **This is a production AMD
+implementation of exactly this engine's `qsa select` bottleneck**, and the comparison is uncomfortable:
+
+| | tokenspeed (gfx950) | this engine |
+| --- | --- | --- |
+| scoring | `sum_h relu(q_h . k)` per compressed block | same |
+| selection | four 8-bit radix passes, LDS-atomic histograms | same |
+| row residency | **rows up to 4096 scores stay in registers; wider rows stream in 4096-score chunks** | **every key re-read from memory on every pass** (`:694-697`) |
+| score tiling | `BLOCK_N = 128` blocks a tile, `_SCORE_TARGET_PROGRAMS = 1024` (~4 a CU) | not established here |
+| reuse | backend top-k published and re-published across a draft loop | see 8ah-8aj |
+
+**So the one concrete algorithmic difference is row residency**: their `_load_chunk(..., IN_REGS)` with a
+`resident` row keeps a chunk in registers across all four radix passes, so the row is read **once**; this
+engine's wide kernel reads it **four times**, and 8ab measured that its 4-pass scan runs at an *effective
+696 GB/s*, above this box's 236 GB/s of DRAM - i.e. it is already cache-served and the repeat reads are the
+remaining waste.  A chunked, register-resident radix pass is therefore the next algorithmic change worth making,
+with `qsa_block_topk_ref` (`:1202`) as the exact validator.
+
+**What did NOT transfer, measured:** hipfire's "4096 is a better cap than 8192" is about their *prefill batch
+cap*, and the analogous knob here is `--prefill`.  Tested at 20,000 tokens, three cold runs each: **16384 =
+1154.3, 4096 = 1145.7, 2048 = 1132.9 tok/s** - **this engine's optimum is at the large end**, the opposite, so
+`--prefill 16384` stays.  It is worth recording as a negative rather than skipping, because the external report
+is on the same hardware and reads as authoritative.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
