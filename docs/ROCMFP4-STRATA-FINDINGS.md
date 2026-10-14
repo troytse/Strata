@@ -3959,5 +3959,33 @@ every row of the table except deep prefill.**
 **And it is the owner decision this document has been asking for thirty-five times, now with the other side's
 numbers in hand rather than only this engine's.**
 
+### 8cj. 8p's LDS obstacle is not an obstacle - the kernel is already at one block and occupancy was measured not to help
+
+8ch established the fragment layout.  The first thing that looks fatal about implementing it is shared memory:
+the weights are staged in `wtbuf[2 * NW_ROWS * WLD]` = 20,480 B as **int8**, and an fp16 fragment path needs
+**2 bytes a value**, i.e. 40,960 B - which with `ws` (4,096) and `sgrid` (~16 KB) would take the kernel's
+41,472 B to roughly **61 KB of a 64 KB budget**.
+
+**That is affordable, and the reason is a measurement 8bu already made.**  `STRATA_PF_KERNEL_INFO` says the
+kernel is at **1 resident block a WGP today** - its LDS is already over the half-way mark - and the ALIAS variant,
+which doubles residency to 2 blocks by halving LDS, **measures slower** (2572 against 2481 ms).  So:
+
+| | today | with an fp16 weight buffer |
+| --- | --- | --- |
+| LDS | 41,472 B | ~61 KB |
+| resident blocks a WGP | **1** | **1** |
+| and if it did not fit | - | still 1, since occupancy was never the lever |
+
+**The change therefore costs no occupancy, because there is none to lose** - and the one experiment that could
+have shown otherwise (ALIAS) already ran and came back negative.  **That removes the obstacle that made this look
+like a rewrite with a hardware wall in it, and it is the second time this session that a measurement taken for a
+different reason (8at's ablation, 8bu's occupancy numbers) turned out to be the deciding fact for something
+else.**
+
+**What is left is arithmetic and layout, not capacity**: the decode has to produce `(d*sc)*q - dmin*m` as fp16
+into the fragment the WMMA reads (8ch), the epilogue and its `ws` loads come out (8bx: 8.1% + 13.3% of the
+phase), and the result is opt-in because it is not bitwise (8ch).  **The `LDS` line above is the reason the next
+step is source work rather than a feasibility study.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
