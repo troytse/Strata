@@ -3869,5 +3869,46 @@ whose meaning depends on state that is not visible where it sits: 8bk's runtime 
 type pair, 8ca's type gate inside an uncompiled region, and now a brace that is correct until the `#if` above it
 flips.  **Each was found by running something, not by reading it.**
 
+### 8ch. 8p's fragment layout, established - so the change is a known shape rather than an open question
+
+8by wrote the spec and named the risk; this settles the one technical fact it was missing, and it turns out to
+make the change *simpler* than the int8 path it replaces.
+
+**The fp16 WMMA's A fragment, from the engine's own FP16 GEMM** (`src/prefill/wmma_gemm.cu:11, :114-130, :213-224`):
+
+    * v_wmma_f32_16x16x16_f16_w32 intrinsic (__builtin_amdgcn_wmma_f32_16x16x16_f16_w32)
+    * Wave32 doubled input fragment: lane t (lane_lo = t & 15) holds row lane_lo of A (16 elements along K)
+    ...
+    vec_t a_frag;  __builtin_memcpy(&a_frag, X + m_row * K + k_tile, sizeof(a_frag));   // 16 halves
+
+**So lane `t` holds one whole row of A - 16 halves, 32 bytes - and the decode is per lane and local.**  Compare the
+int8 path this would replace (`moe_fused_iq.cu:872-886`): the weights are decoded to int8 into `wt[]` in shared
+memory, and each lane then reads a `uint4` (the fragment) back out, leaving the scales in `ws` for the epilogue
+to apply afterwards.
+
+**Which makes 8p's arithmetic concrete for the first time:**
+
+| per lane, per WMMA | the int8 path | 8p's fp16 path |
+| --- | --- | --- |
+| the weight decode | decode to int8 into LDS, one lane's share | **16 fma** - `(d*sc)*q - (dmin*m)`, the value the fragment needs anyway |
+| the fragment fetch | a `uint4` read back from LDS | none - the decode produced it in registers |
+| the epilogue | **40 ops** (8 outputs x 5: `w0*dx`, `dotf`, fma, `w1*dx`, fma) | **none** - the scales are already in the fragment |
+| the `ws` load | 8 `float2` a half-step, the 8.1% 8bx measured | none |
+
+**So the trade is 16 decode-fmas for 40 epilogue ops plus the operand traffic**, which is the ~24 ops a lane per
+WMMA that 8bx's decomposition implies - and 8bx is what makes it credible rather than hoped for: the epilogue was
+measured at 8.1% loads + 13.3% arithmetic, and a fragment decode removes both.
+
+**Three things about the change are now known rather than assumed**: the fragment is 16 halves a lane, the decode
+arithmetic per element is one fma, and the destination register file is the same one the WMMA reads, so nothing
+has to go through LDS.  **What is still not known is whether the result is byte-identical** - it will not be, by
+construction, because a `(d*sc)*q - dmin*m` rounded to fp16 for the fragment is not the same arithmetic as an
+int32 dp4a with the scales applied afterwards - **so this is opt-in, and it is checked by 8bg's recipe, not by
+criterion (5)'s byte-identical rule.**
+
+**And the honest note on scope, unchanged from 8by**: this is a kernel rewrite of `native_w11_kernel`'s gate/up
+inner loop, and the payoff ceiling is the 21.4% of that phase (8bs: 6.45% in phase, ~6.2% of a deep chunk) minus
+the new decode.  **The layout being known makes it a known shape; it does not make it small.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
