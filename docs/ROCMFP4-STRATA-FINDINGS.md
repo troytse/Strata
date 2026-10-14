@@ -794,9 +794,13 @@ So the confound is small and the conclusion holds: on the engine's real configur
 a **~600 ms** gap, of which round 11 measured the dequantise at ~200.  **~400 ms is neither the kernel nor the
 dequantise.**
 
-**One small, real win fell out of it.**  `ssm_out` is the one shape where padding X is worth anything:
-**21.7 -> 25.6 TMAC/s, +18%**.  The engine already carries the machinery (`ldx`); `native_proj` just never
-passes a padded activation.  On its own that is ~80 ms, ~0.9% of the chunk - worth taking, not worth a round.
+**The `ssm_out` X-padding win is already taken - withdrawn as an opportunity.**  The +18% (`ssm_out` 21.7 with
+X at K against 25.6 padded) looked like an easy point because `native_proj` passes `ldx = 0` for the GDN
+projections.  It does not for this one: `m.y_h` is allocated as `T * (ZV + (pf_pad() ? ZV_PAD : 0))`
+(`prefill.cpp:1277`) and the `ssm_out` call passes `ldx = ld_y` (`:2706`, `:2710`), so that shape already runs
+padded.  The two that do not - `attn_qkv` and `attn_gate`, whose X is `m.mixed_h = T * N` (`:1254`) with
+`ldx = 0` - are exactly the two where the harness says padding X is **neutral or worse** (24.2 -> 23.7 and
+23.2 -> 23.9).  So there is nothing here: the engine pads X where it pays and not where it does not.
 
 ### 8i. There is ~700 ms of per-chunk fixed cost, and every phase is sub-proportional in T
 
