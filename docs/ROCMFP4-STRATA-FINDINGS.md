@@ -3332,5 +3332,51 @@ stride from 4 to 5 floats) was the next experiment queued, it looked plausible f
 (`float ws[2][128][4]`, float2 reads at a 4-float stride), and **reading the indices before writing the padding
 is what stopped it.**  That is the cheapest kind of negative this document has.
 
+### 8bu. The mechanism is latency, not registers - and an occupancy experiment already in the source proves it
+
+8bt narrowed 8at's in-phase 849 ms to "register pressure / the dependent chain".  `STRATA_PF_KERNEL_INFO=1` - a
+diagnostic that was already in the source and had never been run - separates them, and the source had already
+run the experiment that decides it.
+
+**The numbers** (`STRATA_PF_KERNEL_INFO=1`, on the pack's own types):
+
+| kernel | VGPRs | LDS | resident blocks a WGP |
+| --- | --- | --- | --- |
+| **Q4_K gate/up** | **256** | **41,472 B** | **1** |
+| Q4_K gate/up, **ALIAS** | **256** | **24,832 B** | **2** |
+| ROCmFP4 down | 240 | 24,832 B | 2 |
+
+**The ALIAS variant doubles the occupancy without touching the register count** - it halves the LDS by aliasing
+the H tile onto the weight buffers - **and `moe_fused_iq.cu:1266-1269` records that it is slower anyway**:
+*"the extra barrier costs more than the occupancy returns (gate/up 2572 ms against 2481 ms at 8192 tokens)"*.
+
+**So occupancy is not what this kernel is short of, and the register hypothesis dies with it**: freeing sixteen
+of 256 VGPRs cannot matter when *doubling the resident blocks* measures slower.  What is left, and what the
+source has said all along, is latency:
+
+> *"gate/up is the largest single item of the prompt chunk and **is latency-bound (waves_per_eu(1))**, so its
+> VGPR count and resident-wave number are what a tile/pipeline change moves."* - `moe_fused_iq.cu:1112-1116`
+
+**Three readings of one ablation, and the mechanism is finally named:**
+
+| candidate | how it was excluded |
+| --- | --- |
+| the epilogue's instruction count | 8br - 5 ops written as 3 measures **2% slower** |
+| an LDS bank conflict on `ws` | 8bt - a warp touches **two broadcast addresses**, and broadcasts never conflict |
+| register pressure / occupancy | **here** - the ALIAS variant **doubles occupancy and loses** |
+| **dependency-chain latency** | **what remains, and what the kernel's own comment asserts** |
+
+**Which is what 8p needed and did not have.**  Its premise was arithmetic (8br killed it) and then operands
+(8bt killed the cheap version of it); **the surviving statement is that the epilogue puts a shared-memory load
+and two FMAs on the path between each WMMA and its accumulator, in a kernel with one wave an EU and no
+occupancy to hide it.**  A fragment decode removes exactly that path.  **So the direction is alive and the
+reason is now measured rather than argued - while the size stays what 8bs fixed it at: 6.45% of a deep chunk,
+in phase.**
+
+**And the tool that settled it had been in the tree since long before this session**, documented in its own
+comment as *"so a kernel change has a measured starting point"*, with no number from it anywhere in this
+document.  **That is 8bq's defect class again - a right conclusion whose evidence was in the repository and not
+in the record - and this time the evidence was a single environment variable away.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
