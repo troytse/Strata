@@ -1190,5 +1190,14 @@ right at the line.  It is a new kernel and it changes the numerics (the int8 pat
 Q8_1), so it is opt-in, and it is the first item in this document whose case rests on a measurement of the
 thing itself rather than on an estimate of it.
 
+**One more `dequant_wide`-class candidate, tested and closed.**  `Gemm::native_mmq` (`gemm.cu:813-821`) is an
+already-written int8 MMQ path for the dense projections - it quantises the activations to q8_1 and does the
+product without dequantising the weights at all - and it is off unless `STRATA_DENSE_MMQ=1`.  The GDN shapes
+look like they should qualify (`K` 2560 and 6144 are both multiples of 256, the guard at `:824`), so it was
+worth one run.  **It never engages**: with the switch set, no `dense MMQ on` line appears and every phase is
+unchanged, because `mmq::fits(type, w_rows)` (`moe_mmq.cu:229`) picks its tile config from the card's compute
+capability against CUDA-arch-indexed tables and finds none for gfx1151 - the same class as the CUDA-only gates
+of 8l, not a shared default like `dequant_wide_on()`.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
