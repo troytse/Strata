@@ -1392,5 +1392,46 @@ The change itself remains the smallest-to-value item in this document: **~29% of
 criterion (4)'s unmet 128K row and the depth-decay shape of criterion (3), from a kernel that already exists
 and is already measured at 1.03 -> 0.75 ms on the architecture it was written for.
 
+### 8u. Correction: at depth HIP runs the *reference* kernel, and the patch is three lines
+
+**8r was wrong about what HIP does at depth**, and reading the branch in full (`:1298`-`:1366`) shows it:
+
+    #if defined(__HIPCC__)                                       // :1332
+        constexpr int64_t kRegMinBlocks = 7168;
+        const bool too_small = counted && reach < kRegMinBlocks;
+        if (old || too_small || reach > fit) {                   // :1335
+            qsa_block_topk_ref(scores, steps, nq, max_blocks, cap, s, ids, stream);
+            return;                                              // :1342
+        }
+    #else
+        constexpr int64_t kWideMinBlocks = 4608;
+        const bool too_small = reach > fit && active_blocks > 0 && active_blocks < kWideMinBlocks;
+        if (old || too_small) {                                  // :1339 - note: no `reach > fit`
+    #endif
+
+8r said the deep case "falls through to `block_topk_reg_kernel<TK_PER_MAX>`".  It does not.  **On HIP,
+`reach > fit` calls `qsa_block_topk_ref` - the reference implementation - and returns**, so the register
+kernels are never reached at depth at all; and on CUDA the same `reach > fit` is deliberately *absent* from that
+early-out precisely so that the wide kernel at `:1357` can take it.  Both architectures agree on the trigger and
+only CUDA has a fast kernel behind it.  That is the real shape of the 29% and the -19.7%, and it is a stronger
+version of 8r's conclusion, not a weaker one.
+
+**And it makes the patch smaller than 8r thought - three edits, each understood:**
+
+1. `:693` / `:810` - drop the `#if !defined(__HIPCC__)` / `#endif` around `block_topk_wide_kernel`; its body is
+   already HIP-portable on every construct it uses (8t).
+2. `:1335` - remove `|| reach > fit` from the HIP early-out, so HIP stops falling to the reference kernel.
+3. `:1348`-`:1359` - let HIP reach the wide dispatch.  The `turing_wide && reach > 22528` clause is a Turing
+   measurement and should stay CUDA-only; the HIP condition is simply `reach > fit`.
+
+`kRegMinBlocks = 7168` stays as it is - it is a *lower* bound ("below ~28K cells the 1,024-thread kernel's fixed
+cost loses to the ref") and is orthogonal to this.
+
+**Validate against `qsa_block_topk_ref`** (`:1202`) - the same function the current HIP path already runs, so the
+equivalence check is exact rather than approximate, and `STRATA_TOPK_OLD=1` gives a second control.  Expected
+size: PR #743 measured the wide kernel at **1.03 -> 0.75 ms (27%)** at 131K on the architecture it was written
+for, and `qsa select` is 29% of a deep chunk here - but that 27% is on a different part and **must not be
+quoted as this one's number**; measure it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
