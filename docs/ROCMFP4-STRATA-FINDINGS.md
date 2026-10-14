@@ -3172,5 +3172,38 @@ number in it is right, and what is wrong is the pointers between them.
 (+0.6%, the served 21.4K point) is the one closest to what the criteria ask for.  **A summary that quotes only
 the largest would be wrong in the same way as one that quotes only the smallest.**
 
+### 8bq. Auditing the closures: the expert kernel's occupancy axes were measured - in a source comment
+
+Round 89 asked of every "closed" conclusion what 8bo/8bp asked of every number: **is the evidence traceable?**
+The answer for the expert kernel's occupancy axes is that **they are measured, and the measurements never
+reached this document.**
+
+**Two switches are documented and have zero mentions here** - `STRATA_W_NO_OCC` and `STRATA_PF_XMX` - and
+neither is a missed lever:
+
+- **`STRATA_PF_XMX` / `iq_xmx_grouped`** is *"an A770 port ... up to kXmxGroupMax experts' products in one XMX
+  launch"* (`iq_kernels.hpp:60`).  Intel XMX, not gfx1151.  **Not applicable, not a gap.**
+- **`STRATA_W_NO_OCC`** sets `occ_gu = occ_d = false`, i.e. it turns **off** the occupancy variant for every
+  type.  But the type table at `moe_fused_iq.cu:1270-1272` **already excludes our gate/up type** (Q4_K is not
+  in the `T_IQ2_* / T_IQ3_* / T_IQ4_XS` list), so for this pack the switch is **redundant, not untested**.
+
+**And the numbers behind that exclusion are in the source, not here** (`moe_fused_iq.cu:1260-1269`):
+
+| what was measured | figure |
+| --- | --- |
+| registers spilled under the cap, by type | gate/up `IQ2_*`/`IQ3_*`/`IQ4_XS` **0-5**; down `IQ4_NL` 11, `Q8_0`/`Q2_0` **0**; **Q4_K / Q5_K gate/up and Q5_1 down spill 100+** |
+| ALIAS on against off, gate/up, 8192 tokens | **2572 ms against 2481 ms** - the extra barrier costs more than LDS 41472 -> 24832 B returns |
+| ALIAS with `-DSTRATA_W_LB=8` | **2749-2802 ms** - *"that cap, not ALIAS, is what spills"* |
+
+**So 8b's "`waves_per_eu` spills" and 8as's "`NW_ROWS` is pinned, `NW_LB` spills" are correct and were
+under-cited**: the register counts by type, the 2572/2481 barrier result and the 2749-2802 LB result all exist,
+in the file rather than in the record.  They are reproduced above so the closure can be checked without reading
+CUDA source.
+
+**Which is the same defect class as 8bp, one level up**: not a wrong pointer, but **a right conclusion whose
+evidence lives somewhere else in the repository**.  The audit's outcome for this round is negative on
+opportunity - **no untested lever was found, and the two candidates are an Intel-only port and a redundant
+switch** - and positive on traceability.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
