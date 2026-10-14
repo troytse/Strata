@@ -944,14 +944,24 @@ evidence behind it being -5.5 to -8.8% on the three dense phases that carry the 
 +-0.5%).  The `dequant_wide_parity` binary is not a target in this build configuration, so the per-kernel
 bitwise harness was not the instrument used - the end-to-end token comparison was.
 
-**What is still missing before this is a default.**  One prompt and one 64-token run is the weakest form of the
-evidence this project accepts; section 3d's rule is that a gfx1151 default entry must pass a logit-for-logit
-test, and section 5's rule is that greedy token equality catches nothing at the small/medium/large tile
-boundaries.  The switch is also still an env var, not a default: `dequant_wide_on()` selects by part number
-(`major == 6 && minor == 1`) rather than by capability, so no gfx1151 run gets it without the env.  Promoting it
-means either an entry in `arch_defaults.cpp`'s gfx1151 table (the established pattern) or fixing the capability
-test - and either way, a wider correctness sweep first: `STRATA_DUMP_FIRST_LOGITS` on a long prompt, plus the
-two parity binaries and a second prompt length.
+**It is in the gfx1151 table, and it passes section 3d's own bar.**  `{"STRATA_DEQUANT_WIDE", "1"}` now sits in
+`src/core/arch_defaults.cpp`'s gfx1151 list; the start-up line counts **19 exact speed switches** instead of 18,
+the binary hash moves (`8f0cb293...` -> `e814f555...`), and with **no environment variable set** the same
+8,191-token prompt reads **1,074.51 / 1,066.43 tok/s** against the narrow default's 1,037.94 - **+3.1%**, both
+runs above the old baseline and between the two estimates the evidence allowed (+5.1% from the single pair, and
+a ~1.7% floor from the phase deltas).
+
+Correctness, in the form this table actually requires:
+
+| check | result |
+| --- | --- |
+| `STRATA_DUMP_FIRST_LOGITS` on the 8,192-token prompt, wide against narrow | **993,280 bytes identical byte for byte** (the same 248,320-logit dump section 3d uses as its control) |
+| 64 greedy tokens, wide against narrow | byte-identical |
+| `native_expert_parity` | 0 failures |
+| `hip_prefill_mmq_parity` | screen passed |
+
+`dequant_wide_parity` is still not a target in this build configuration, so the per-kernel bitwise harness was
+not the instrument - the logit dump was, which is the stronger of the two by this document's own rules.
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
