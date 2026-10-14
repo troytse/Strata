@@ -1083,5 +1083,36 @@ the kind of inference that has failed twice in this document (8a's epilogue, 8e'
 FP16 fragments at the expert kernel's shapes and rates, in `bench/micro/`, and measure values a second against
 the same 26.4 TMAC/s WMMA ceiling.  That number decides the rewrite.
 
+### 8n. Four attempts to cost the FP16 route without building it, and all four failed the same way
+
+8e said ~16 ops per WMMA. 8m costed it against the kernel's own op mix and found 0.85x to 1.15x depending on
+whether the per-group scale lands once per value or once per output. 8n's first attempt read ops-per-value off
+`dequant_wide_kernel<TYPE=12>` and found 289 instructions for 8 values - of which the largest items were
+`__delay_alu` and the integer division from `g / groups_per_row`, i.e. per-thread setup, not decode.  This
+round built `bench/micro/dequant_f16_rate.cu`, which times the real block layouts through the public
+`dequant_f16` at a 21-million-value problem (the first run used 0.65 M values and measured launch latency
+instead - 0.4 ms a call - which is worth knowing on its own):
+
+| type | Mval/s | implied traffic | |
+| --- | --- | --- | --- |
+| `Q4_K` (12) | **76,606** | ~200 GB/s | bandwidth-bound, a sensible number |
+| `Q6_K` (14) | 12,061 | ~34 GB/s | far off bandwidth: latency- or ALU-bound |
+| `ROCMFP4_FAST` (101) | 44,356 | - | |
+| `Q8_0` (8) | 72,926 | - | |
+
+**And it still does not answer the question, for a structural reason worth stating.**  This is a *streaming*
+kernel: it reads the quantised blocks and **writes 42 MB of FP16 to memory per call**, plus it carries the same
+per-thread integer division.  The expert kernel would do the opposite - decode straight into **registers**, in
+the fragment layout the WMMA consumes, with no store and no division.  So the harness measures a cost the real
+kernel does not pay, and the numbers above bound the wrong thing in both directions.
+
+**The conclusion after four failures is the useful part: this question cannot be settled by estimation.**  Every
+cheap route - op-count algebra (8e), costing against the kernel's mix (8m), disassembly (8n), and a streaming
+harness (this round) - either mixes setup with work, measures memory traffic the kernel would not have, or
+assumes away the very term that decides it.  **The next step is a prototype fragment-level dequant kernel**:
+decode one 64-value stage's A and B fragments from the real layouts into FP16 registers and run one WMMA on
+them, timed against the existing int8 kernel's 72 cycles per WMMA.  It is the only instrument that contains the
+actual cost, and it is a day's work rather than a rewrite.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
