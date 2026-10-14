@@ -2362,5 +2362,39 @@ is almost certainly already done by the compiler, since both are loop-invariant 
 budget now written down: 76 cycles a WMMA, of which 40 are the epilogue, and an FP16-fragment design that trades
 them for a measured 5-16.
 
+### 8av. The epilogue reduction is real, and criterion (5) forbids it from the default path
+
+8au left one thing unmeasured: whether the 5-op epilogue could be written as 3.  The build answers it.
+
+`CMakeLists.txt:453` sets **`-ffp-contract=off`**, and `build.ninja`'s only math-affecting flag anywhere is
+`-ffp-contract`; there is **no `-ffast-math`, no `-funsafe-math-optimizations`, no `-fassociative-math`** (the
+`FLAGS` line is `-O3 -fPIE` plus the usual).  Reassociating floating-point multiplies requires the latter group,
+so the compiler **cannot** turn `(w0[i] * dx) * dotf(d)` into `w0[i] * (dx * dotf(d))`, and the reduction is
+available to write by hand:
+
+    acc[mt][nt][i] = fmaf(w0[i], dx * dotf(d[i]), fmaf(w1[i], dx * bsum, acc[mt][nt][i]));   // 3 ops, not 5
+
+**and it is a numerics change.**  `fl(fl(w0*dx) * X + acc)` is not `fl(w0 * fl(dx*X) + acc)` unless `dx` is a
+power of two, and `dx` is the q8_1 activation scale, an arbitrary float.  So it cannot go into the gfx1151
+default table, whose entries are byte-identical by construction (3d) - **criterion (5) rules it out of the
+default path, not lack of speed.**
+
+**That closes the expert line, and it is worth stating as the final position rather than as a to-do:**
+
+| lever | status |
+| --- | --- |
+| format (8e) | closed - int8 WMMA and FP16 WMMA are the same speed here |
+| epilogue, per-output (8a, 8at, 8au) | **opt-in only** - 5 ops an output is real, the 3-op rewrite changes rounding |
+| residency / `waves_per_eu` (8b) | closed - spills |
+| dispatching (8ap-8ar) | closed - the fused native kernel runs and MMQ cannot reach it |
+| shape, `NW_ROWS` / `NW_THREADS` (8as) | closed - pinned by a `static_assert` and the warp layout |
+| **the epilogue itself (8p)** | **open, opt-in, and quantified**: 40 of 76 cycles a WMMA are epilogue; an FP16-fragment
+decode trades them for a measured 5-16, i.e. **1.5-1.9x on the expert product**, against an ablation that
+showed 849 ms in-phase and 1,584 ms end to end are there to be had |
+
+**There is no byte-identical lever left on the expert kernel.**  Both remaining options change the numbers, so
+both are opt-ins; the byte-identical space is exhausted, and that is a measured conclusion rather than an
+assumption.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
