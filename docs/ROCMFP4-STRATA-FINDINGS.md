@@ -963,5 +963,30 @@ Correctness, in the form this table actually requires:
 `dequant_wide_parity` is still not a target in this build configuration, so the per-kernel bitwise harness was
 not the instrument - the logit dump was, which is the stronger of the two by this document's own rules.
 
+### 8l. The `dequant_wide` pattern is a one-off: the arch-gate sweep found no second one
+
+`dequant_wide_on()` picking between two implementations **by part number** was worth 3%, so the rest of the tree
+was swept for the same shape - a runtime gate that chooses between two kernels for the same work.  Every
+`major ==` / `minor ==` / `per_dev[]` / compute-capability check in `src/`:
+
+| gate | file | what gfx1151 gets |
+| --- | --- | --- |
+| `dequant_wide_on()` | `dequant_bf16.cu:291` | the narrow kernel - **fixed, section 8k** |
+| `cur_dev_volta()` | `fused_gr.cu:885` | `#if defined(__HIPCC__) return false` - CUDA-only |
+| `norm_fast_on()` | `fused_gr.cu:1010` | `gr_norm_split_kernel`; the `_fast` variant is **gfx12 only, "until another arch is measured"** - and `STRATA_GR_NORM_FAST` was already in section 5's 32-variable sweep (7,502 ms against a 7,527 ms baseline: neutral) |
+| `topk_active_turing_device()` | `qsa_select.cu:1217` | unreachable - `qsa_block_topk_cluster` returns false under `__HIPCC__` |
+| `argmax_rows_wanted()` | `verify_kernels.cu:936` | `#if defined(__HIPCC__) return false` - CUDA-only |
+| expert mode `per_dev[]` | `iq_kernels.cu:3726` | `kExpModeDefault`; modes 8 are the sm_60/sm_61/sm_70 workarounds |
+
+**So there is no second `dequant_wide`-class gate on this tree's prompt or decode path.**  Five of the six are
+CUDA-only code that HIP cannot reach at all, and the one HIP-reachable variant (`GR_NORM_FAST`) has been
+measured.  That is worth writing down precisely because it closes a search that was cheap to run and looked
+promising after 8k - and because the one that *did* matter was invisible until a default in a shared file was
+read line by line.
+
+Two caveats on the sweep's reach: it covered **runtime** gates, not build-time ones (`#if defined(...)`,
+`STRATA_*_BUILD`, per-arch CMake), and not the per-arch default tables themselves (`arch_defaults.cpp`, whose
+gfx11 and gfx12 lists differ).  Those are where the next look should go if this line is resumed.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
