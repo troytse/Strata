@@ -1309,5 +1309,38 @@ precisely on criterion (4)'s unmet 128K row (8q) and on the depth-decay shape of
    `__HIPCC__`-visible dependencies need, and validate it against `qsa_block_topk_ref` (:1202) - the reference
    implementation is already there and is what an equivalence check should use.
 
+**Confirmed as a trend, chunk by chunk within one request.**  8r's step 1.  A prefill is processed in 16,384-token
+chunks, and the phase the engine logs carries the running KV history, so one 128K request is its own depth
+ladder.  `qsa select` through a single request:
+
+| KV history at that chunk | `qsa select` | share of the chunk |
+| --- | --- | --- |
+| first | 106 ms | **1.5%** |
+| - | 388 | 2.9% |
+| - | 1,365 | 9.4% |
+| - | 1,938 | 12.8% |
+| - | 2,650 | 16.7% |
+| - | 3,388 | 20.3% |
+| - | 4,117 | 23.6% |
+| - | 4,885 | **26.8%** |
+| deepest | 4,641 | **29.3%** |
+
+**Monotonic, 1.5% -> 29.3%, with nothing else in the chunk moving** (8q).  It is not one chunk's artefact.
+
+Cold prefill, first request at each depth only (the second and third are prompt-cache hits at ~105 tok/s, so
+this is a single-run ladder and carries the ~10% spread of 8q):
+
+| prompt tokens | prefill |
+| --- | --- |
+| 8,450 | **1,131.6** |
+| 33,732 | 1,104.0 |
+| 67,376 | 1,019.6 |
+| 128,269 | **908.3** |
+
+**-19.7% from 8K to 128K, and `qsa select` growing from 1.5% to 29% of the chunk is the whole of it** - the
+predicted 1/(1-0.278) = 1.39x against a measured 1.25x, the gap being that the shallow chunks also grew a
+little.  Between 8q and this, the deep-context deficit is now located, sized, explained, and traced to a kernel
+that HIP does not build (8r).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
