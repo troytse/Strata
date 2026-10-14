@@ -1216,5 +1216,26 @@ claim being about a much longer drag.
 is 36,901 tokens and not the ~126K intended. A 128K prompt needs roughly **122,000 words** (section 8j's 1,299
 row at 128K is therefore still unmeasured here).
 
+**And at 128K the prefill rate is not there, which reverses this section's own "met".**  With the word count
+corrected (about one token a word, so 65,000 and 122,000 words):
+
+| prompt tokens | prefill | against the published rows |
+| --- | --- | --- |
+| 8,450 | **1,159.6** | maintainers 8K = 1,159 -> **level** |
+| 36,901 | 1,131.4 | community 32,768 = 1,165.4 -> 97% |
+| 68,431 | 1,079.7 | -6.9% from 8K |
+| **128,269** | **910.9** | maintainers 128K = **1,299** -> **70%**; community 128,000 = 1,108.6 -> **82%** |
+
+**-21.4% from 8K to 128K**, where halogen-flash-server reports its own 131,072 row at **96% of its 32,768
+rate**, and where the maintainers' published row is *higher* at 128K (1,299) than at 8K (1,159).  This is the
+first criterion in this document that is **not** met on measurement, and it is the prefill half of criterion
+(4) specifically - the half that 8j and this section's opening had both reported as "there".
+
+It is also a different target from everything sections 8a-8p chased.  All of those were *per-chunk* costs
+(the expert kernel, the dense GEMMs, the dequantise, the fixed launch cost); this one **grows with the prompt
+length** and is worth nothing at 8K.  Whoever takes it should start from the phase ladder at two depths rather
+than from any of the kernel findings above - and should expect it to be attention-side, since that is the only
+phase whose cost is super-linear in T (8i's `qsa attn` fit, the one negative intercept).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
