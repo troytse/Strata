@@ -3378,5 +3378,40 @@ comment as *"so a kernel change has a measured starting point"*, with no number 
 document.  **That is 8bq's defect class again - a right conclusion whose evidence was in the repository and not
 in the record - and this time the evidence was a single environment variable away.**
 
+### 8bv. What the other 299 ms of `combine` is: the residual write, and a host thread join
+
+8az measured `combine`'s reduction at 88 ms by ablation and attributed the remaining ~299 ms to *"the span from
+the combine's mark to the next layer's, which includes whatever host or staging work sits between them"*.
+That was a description, not a finding.  Reading the marks says what it is.
+
+**There are exactly two marks between `pt.mark(kPfCombine)` (4038) and the next one** - and the next one is
+`pt.mark(kPfStart)` at **4177**, 139 lines later.  What runs in between:
+
+| what | kind |
+| --- | --- |
+| `moe_combine(...)` | the kernel 8az ablated - **88 ms** |
+| the `STRATA_DBG_NAN` block | debug only, off |
+| **`gr_write(m.R, m.bo, m.inj, HC, T, m.cs)`** | **the group-residual / hc write** - a GPU kernel |
+| **`ple_land()`** | the PLE rows' landing check |
+| **`issuer.join()` and its `stats_` bookkeeping** | **a HOST thread join** - the expert-streaming issuer |
+| `core::progress_at(...)` | progress reporting |
+
+**So `combine` is at least three things and its name fits none of them**: the reduction (88 ms), the residual
+write, and **a host-side join of the streaming thread**.  That also explains 8az's own confusion - the ablation
+could only ever have removed the first, and it did, by exactly the amount the phase showed.
+
+**And the join is the interesting one, because it is the one component that can serialise.**  Everything else in
+the window is GPU work enqueued on the stream; `issuer.join()` is the chunk's CPU work blocking on a thread that
+exists to keep the expert stream ahead of the GPU.  **If that thread is ever behind, the GPU waits - and the
+wait is charged to a phase named after a kernel that finished long before it.**  8ba found the host fully hidden
+in *decode* (per-layer host 0.00); this is prefill, where the issuer does the work and the join is where its
+cost surfaces.
+
+**Which is a target that has never been stated as one**, and the next measurement is cheap: `STRATA_PREFILL_TIMING`
+already reports `stats_.ms_experts_host` and `experts_streamed` next to it, so **the join's own duration can be
+timed directly** - a clock around the two lines - and that number decides whether the residual write or the join
+is the larger half of the 299 ms.  **The phase table cannot tell them apart, and nothing else in this document
+has ever tried.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
