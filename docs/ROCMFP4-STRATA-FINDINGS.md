@@ -2082,7 +2082,15 @@ file - and it means the stage-loop structure 8d blamed **cannot be tuned through
 itself, or a different kernel.  It also means any future work on this file must **first confirm a change reaches
 the object hash**, because the usual signal (a changed executable) is absent here.
 
-**So the next step on this line is to instrument the launch site, not the kernel**: add a print in
+**RESOLVED for good (8as), and the last piece is preprocessor-only edits.**  `native_kernel` is the *other*
+kernel - our pack dispatches to `native_w11_kernel` - so **its template is never instantiated in this
+configuration and its body is never compiled**, which is why `ASTAGES` cannot change the object while
+`THREADS` (used by both kernels) does.  And a pure preprocessor edit (adding the `#ifndef` itself) *does*
+change the hash - `ebd13dc5...` became `b37357ec...` - so the artifact carries more than machine code
+(debug info or a build id), which is the second half of 8an's confusion.  Nothing about the build is
+broken; it was measuring a dead template and reading a hash that is not a pure code digest.
+
+**The next step on this line is to instrument the launch site, not the kernel**: add a print in
 `prefill.cpp` inside the `gemm gate/up` phase window (the labels are at `:2009`) naming the kernel it
 calls for a Q4_K gate/up and `Q4_0_ROCMFP4_FAST` down expert.  `prefill.cpp` rebuilds normally, and that
 line will say whether the 40-stage fused kernel, `moe_mmq.cu`'s MMQ path, or something else is being
