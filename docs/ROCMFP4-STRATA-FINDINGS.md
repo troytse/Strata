@@ -1433,5 +1433,31 @@ size: PR #743 measured the wide kernel at **1.03 -> 0.75 ms (27%)** at 131K on t
 for, and `qsa select` is 29% of a deep chunk here - but that 27% is on a different part and **must not be
 quoted as this one's number**; measure it.
 
+**The port is in, it is byte-equivalent, and its speed is still unmeasured - plus one number that got worse.**
+The three edits of 8u are applied (`1aef21ac`), the build is clean (`e814f555...` -> `09514f1b...`), and a
+same-binary A/B at 128,269 tokens with `STRATA_TOPK_OLD=1` produced **byte-identical generated content**.
+
+The deciding measurement failed twice, and both failures are worth recording:
+
+1. **A stale server can answer the second arm.**  `bench-stop.sh` then `bench-start.sh` then a health poll is not
+   enough: if the old process is still listening, the poll passes on *it* and the request is served from its warm
+   prefix cache.  Symptom: 102.2 tok/s where the cold rate is ~910, and content identical because it *is* the
+   same server.  The clean rerun confirms the signature - `cache_n=128262` at 104.5 tok/s.
+2. **`long_prompt(n)` variants of different length are not different prompts.**  `long_prompt(122000)`,
+   `(122007)` and `(122013)` were used to dodge the cache; all three returned **`cache_n=114688`**, because the
+   generator shares a long common prefix and length is not content.  The new arm therefore produced three cache
+   hits and **no deep chunk was logged at all**.  A cold deep prompt needs different *content* (a rotated or
+   reseeded word list), or the prompt cache disabled.
+
+**And the old arm's own ladder got worse, which makes the target larger.**  The same run that failed to measure
+the new path measured the old one at **`qsa select` 7,487-7,530 ms = 40.1-40.2% of the 13,574-token chunk**,
+against round 36's 29.3% at the same chunk size.  So the share is not a constant: it is somewhere in **29-40%**
+of a deep chunk depending on the run, which is a wider spread than the ~10% the end-to-end rate showed and makes
+the phase timer - not tok/s - the only usable instrument here.
+
+**What the next session must do, precisely:** serve the two arms as *separate processes with a guaranteed-dead
+predecessor* (check `pgrep -x strata` is 0 before starting, and confirm `cache_n=0` on every timed request), and
+use prompts of genuinely different content.  Then compare the **`qsa select` phase**, not the prefill rate.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
