@@ -835,5 +835,36 @@ launch latency or a wait.
 prompt length.**  The section 8 baseline (1,037-1,124 tok/s) is at 9-10K tokens; a 2K-token prompt reads 979 on
 the same build and a 12K one 1,136.
 
+### 8j. The official instrument, on the merged tree: prefill is there, decode is 84%
+
+Everything in section 8 was measured with this branch's own harness.  The maintainers' instrument is
+`tools/strata_bench.py`, and it had never been run on the merged tree.  Run against the same unsloth
+`UD-IQ4_XS` the published numbers use, the production configuration, thinking off (the suite's default),
+`--runs 3`:
+
+| | this build, official harness | published, `UD-IQ4_XS`, merged 0.1.40 |
+| --- | --- | --- |
+| prompt, 4K | **1,108.4 tok/s** (1,097.0 - 1,109.6) | (8K) 1,159 |
+| prompt, 16K | **1,157.9 tok/s** (1,137.7 - 1,158.4) | - |
+| decode, chat | **44.40 tok/s** (41.90 - 60.10, n=9) | 53.14 |
+| decode, agent turn | 48.40 tok/s (39.50 - 57.90, n=15) | - |
+| agent cache hit | 68.78% | - |
+| agent turn, first token | 3.11 s | - |
+
+**Prefill is there**: 1,108 at 4K and 1,158 at 16K against a published 1,159 at 8K - inside 4% at the
+shorter depth and level at the longer one, on the instrument the published number came from.  **Decode is
+not**: 44.4 against 53.14, i.e. **84%**.
+
+Two caveats that matter before either is treated as a verdict.  The published rows do not say which prompt
+their 8K/53.14 came from, and this instrument's chat decode uses three short questions while its 4K/16K rows
+use the synthetic word list; on this same build the real-text harness (section 8) reads 65.8 tok/s on a short
+code prompt and 44-48 here, so **decode on this engine swings by 40% with the prompt alone** and a single
+number cannot be compared across suites.  And the published 8K row is at 8K while this instrument measures
+4K and 16K, so the prefill agreement is a band, not an equality.
+
+**What it does settle: the branch is not behind on prefill by the official measure, and the one place it is
+measurably behind the published figure is decode.**  That is a different target from everything sections 8a-8i
+chased, and it is the first time this document has pointed at decode.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
