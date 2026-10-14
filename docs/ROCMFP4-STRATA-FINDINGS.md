@@ -1491,5 +1491,34 @@ has not located, and the CLI cannot be used for a deep A/B until it is.
 engine child as well as the Python parent (by literal PID from `pgrep -x strata`, filtering `state: Z`), and
 assert the *port* is free before starting the next arm.
 
+**8v is fixed, and the restart protocol still fails - because the engine will not exit after a deep
+request.**  `bench-stop.sh` now kills the Python parent *and* the engine child (literal PIDs from
+`pgrep -x strata`, skipping `state: Z`) and verifies the port.  End to end, **idle**: start -> `/health` 200 ->
+stop -> parent gone, no live engine, no zombies, **port 000**.  Correct.
+
+But the same script, run after the server has served a **128K** request, leaves the port bound for **more than
+120 s**, so a restart-based A/B still cannot start its second arm.  The most likely explanation is a long
+uninterruptible teardown (a `D`-state process ignores `SIGKILL` until it leaves the kernel call, so the kill is
+pending rather than lost), which also explains the earlier `state: Z` sighting: the process passes through
+`D` and only then becomes a zombie.
+
+**That is a finding about the engine, not only about the harness**: a production server stopped after a
+long-context request would hold its port for minutes.  It has not been timed properly and should be.
+
+**The protocol that will work, and it does not need the restart at all.**  Both arms live in the *same binary*
+(`STRATA_TOPK_OLD=1` selects the old path), so they can be measured in **two separate script runs** - `old` x3
+now, then `new` x3 after the predecessor has definitely gone - instead of alternating.  Alternatively, wait on
+the port for **20 minutes** rather than 2.  What must not be done is a fresh port per arm: six lingering
+128K-context engines would break this project's own resource rule about never running two model-loading jobs.
+
+**And the old path's deep numbers are now confirmed four times**, all cold, all `cache_n=0`:
+
+| run | prefill | deepest chunk | `qsa select` |
+| --- | --- | --- | --- |
+| 1-4 | 906.0 / 908.7 / 908.9 / **910.2** | 13,574 tok, 18,668-18,716 ms | 7,486 / 7,489 / 7,491 / 7,513 / 7,531 ms = **40.1-40.3%** |
+
+That 40.1% is stable to 0.5% across four independent server processes, so the target is real and precisely
+sized even though the port that addresses it is not yet measured.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
