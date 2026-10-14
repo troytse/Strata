@@ -3694,5 +3694,45 @@ criterion (2) needs and 8bd already localised the item to 38% of a window.
 measurement on this card, whose payoff would land on the criterion with the largest gap.**  That is a better
 position than a 1.5-1.9x hope, and a worse one than a measured 6.2% - and it is the honest description.
 
+### 8cd. The port reduced to one specialization and one unknown - which is where it stops for now
+
+8cc sized the port at ~30 lines.  Working it out reduces that further, and then stops at a single convention that
+cannot be guessed safely.
+
+**Everything else is already in place.**  The framework was built expecting Q4_K:
+
+    Fmt<12>::qk = 256, ipb = QI4_K / VDR_Q4_K, step = VDR_Q4_K   // VDR_Q4_K = 2, :317
+    Fmt<12>::dot(...) { return vec_dot_q4_K_q8_1(v, y, kbx, iqs); }   // :672
+    Fmt<13> (Q5_K) and Fmt<14> (Q6_K) likewise, each pointing at its own vec_dot
+
+and the decode itself is already written and in use by the CUDA layout (`:319-394`): `k_scale_min` for the packed
+six-bit scale and min, `bq4_K->qs` for the nibbles, `bq4_K->dm` for the two fp16 super-scales, and an
+`impl_vmmq` that computes `d*sum(d8*dot*sc) - dmin*sum(d8*dot2*m)`.  **The only missing piece is `Split<12>`, the
+"decode once, apply many" form of exactly that.**
+
+**And the one thing I cannot derive from this repository is what `iqs` means on the `Split<T>` side.**
+
+| source | what it says about `iqs` |
+| --- | --- |
+| the `Split<T>` call site (`:1111, :1129`) | `S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs)` - `iqs` indexes `bq8_1` directly |
+| `Split<42>` (Q2_0, `qk=64, ipb=2, step=1`) | `apply` uses `bq8_1 + iqs` and consumes **32 values**, so one `iqs` step is one q8_1 block |
+| `vec_dot_q4_K_q8_1` (`:370-394`) | `bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2))`, then `bq8_1 + bq8_offset + i` - **a different formula** |
+| `QR4_K`, `QI8_1`, `QI4_K` | used at `:317` and `:672`, **defined in a vendored ggml header, not in `src/` or `include/`** |
+
+**So there are two candidate conventions and a set of constants I cannot read from this tree**, and a
+`Split<12>` written against the wrong one **compiles, runs, and returns wrong numbers** - the failure mode this
+session has spent several rounds documenting (8bk, 8bl, 8ca).  Shipping a guess would be worse than shipping
+nothing.
+
+**How to settle it, cheaply and next**: `Split<23>` (IQ4_XS, `qk=256, ipb=8, step=4`) and `Split<42>` are worked
+examples whose `Fmt` constants *are* in the tree, so the `iqs` convention can be read off them by matching a
+`vec_dot_*_q8_1` against its `Split` counterpart - and the result checked with `native_grouped_parity`, which
+`iq_kernels.hpp:80` says exists exactly to check this family ("Bitwise the same results (native_grouped_parity
+checks it)").
+
+**And the state of the lead is unchanged from 8cc**: a bounded port, on a hypothesis with no measurement on this
+card, whose payoff would land on criterion (2)'s 38% - **now with the remaining work named as one convention
+rather than one specialization.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
