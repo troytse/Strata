@@ -1154,5 +1154,41 @@ default wrong for this part rather than an arch gate at all.  Three sweeps (runt
 build-time guards) found nothing else, which is the useful form of a negative result: it is now known, cheaply,
 that the remaining headroom is in the kernels rather than in configuration.
 
+### 8p. The register-resident decode, measured: the FP16 route fits for gate/up
+
+`bench/micro/q4k_decode_cycles.cu` is the prototype 8n asked for, narrowed to the part that decides it.  It
+decodes real `Q4_K` blocks **into registers** - ggml's own `get_scale_min_k4` and the 144-byte block layout
+(`d`, `dmin`, `scales[12]`, `qs[128]`), one 32-value sub-block at a time, the arithmetic
+`acc += d*q - dm` - and writes one value a thread.  That is the instruction mix an in-kernel fragment dequant
+would have, without the two things that made 8n's harness measure the wrong cost: **no 42 MB store, and no
+per-thread integer division**.
+
+1,024 blocks x 256 threads x 64 iterations, 144 MB of blocks:
+
+| | |
+| --- | --- |
+| rate | **298,287 Mval/s**, 167.8 GB/s of source read |
+| **register-resident decode** | **5.0 SIMD cycles per 512 values** |
+| the budget (8m: the epilogue an FP16 kernel deletes) | 36 cycles |
+| verdict for gate/up | **FITS, with a large margin** |
+
+**One caveat, recorded rather than buried.**  At 168 GB/s the kernel is at ~71% of this box's measured
+bandwidth, so it is partly memory-bound and the figure understates the ALU cost; and the naive ALU floor - 512
+values at one op a value over 32 lanes, 16 cycles - is *above* the measured 5, which means the compiler removed
+part of the arithmetic (the values are a constant 0x37 fill and the accumulator only feeds an untaken branch).
+So 5.0 is a **lower bound**.  The honest range is **5 to 16 cycles**, and both ends are under 36.
+
+**That is the answer, and it took five attempts because the first four measured something else** - op-count
+algebra (8e), costing against the kernel's mix (8m), a disassembly full of per-thread setup (8n), and a
+streaming harness that paid a store the kernel would not (8n).  Each failure is recorded above so the next
+person starts here.
+
+**What is now worth building, and its size.**  An FP16 expert kernel for the gate/up half only: 21.6% of the
+prompt chunk, at 8.08 TMAC/s today against a mix-limited ceiling of ~14.6 (8d), whose instruction budget the
+decode above fits inside.  The down half stays on int8 - `ROCMFP4_FAST`'s decode was ~33 cycles in 8o's bound,
+right at the line.  It is a new kernel and it changes the numerics (the int8 path also quantises activations to
+Q8_1), so it is opt-in, and it is the first item in this document whose case rests on a measurement of the
+thing itself rather than on an estimate of it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
