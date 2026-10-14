@@ -1370,5 +1370,27 @@ The wide kernel at `:700` is the same selection with the opposite loop structure
 is why PR #743 could price it at 1.03 -> 0.75 ms at 131K.  **The port is therefore a build-guard change plus a
 read pattern, not an algorithm.**
 
+**The port, scoped - and why it was not applied blind.**  8r step 3.  Two things are now established, and one
+is still open.
+
+*Established:* the wide kernel's body is **HIP-portable as written**.  It spans exactly `:693`-`:810` (that
+`#if !defined(__HIPCC__)` pairs with the `#endif` at 810 and wraps nothing else), and its constructs are
+`__shared__` (3), `__syncthreads` (4), `__syncwarp` (1), `atomicAdd` (1), `blockIdx`, `threadIdx` - no
+`asm volatile`, no `__nv*`, no cluster or cooperative groups, no `cudaXxx`.  Its own comment confirms 8s's
+mechanism from the other side: *"on the four radix passes thread t reads blocks t, t + 1024, ...: a warp reads
+32 neighbours at a time"* - lane-contiguous, against the register kernel's `t * per`.
+
+*Open:* **the dispatch is not a guard move.**  `qsa_block_topk` already has an architecture branch at `:1332`
+(`#if defined(__HIPCC__)` / `#else`), with HIP-specific knobs of its own - `kRegMinBlocks = 7168` ("gfx1201:
+below ~28K cells the 1,024-thread kernel's fixed cost loses to the ref"), `too_small`, and `old` - and the
+wide-kernel call at `:1357` sits inside that conditional structure rather than beside it.  `reach > fit` does
+appear on the HIP side, so the hook is there; what has to be understood before editing is **what the HIP branch
+does when `reach > fit` today** and how `old`/`too_small` interact with it.  That is a read, not a guess, and it
+is the first thing the next session should do.
+
+The change itself remains the smallest-to-value item in this document: **~29% of a deep prefill chunk**, on
+criterion (4)'s unmet 128K row and the depth-decay shape of criterion (3), from a kernel that already exists
+and is already measured at 1.03 -> 0.75 ms on the architecture it was written for.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
