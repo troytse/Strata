@@ -2466,5 +2466,51 @@ fix is two different *corpora* of matched length, or accepting a prefix cache in
 published figure, the 8K and 16K rows are at 95-100%, and the cost that keeps the 4K row down is concentrated in
 the first few hundred tokens rather than spread across the prompt.
 
+### 8ay. The fixed cost is real after all, and small chunks take a different path
+
+8ax's withdrawal was too strong, and the design that fixes it also exposes something better.
+
+**The design.**  `ab_engine.long_prompt` uses a fixed seed, so two prompts of equal length could not be had by
+editing text - 8ax's reversal changed the token count 2.4x.  Regenerating the same word list with a **different
+seed** gives equal length, different content and no shared prefix, which is exactly what was needed.  Three
+seeds a size, one warm-up request first, official pack:
+
+| words | tokens | prompt_ms | prefill |
+| --- | --- | --- | --- |
+| 1,000 | 1,097 / 1,093 / 1,085 | 1,327.7 / **2,080.7** / 1,242.4 | 826 / **525** / 873 |
+| 2,000 | 2,146 / 2,142 / 2,142 | 2,070.6 / 2,060.3 / 2,056.0 | 1,036 / 1,040 / 1,042 |
+| 4,000 | 4,252 / 4,229 / 4,248 | 3,782.0 / 3,753.0 / 3,776.0 | 1,124 / 1,127 / 1,125 |
+
+**At 2,000 and 4,000 words the three seeds agree within 1%**, so the design is sound and the measurement is
+tight - and the one wild point (seed 11 at 1,000 words, **+55%**) is a one-time event landing on a single
+request, which is precisely what made 8i's single-rep fits wander.
+
+**The fit.**  From the two tight sizes: slope **0.8146 ms a token**, intercept **315 ms**; from 1,000 and 4,000:
+intercept 424 ms.  So **~315-424 ms a chunk is genuinely fixed**, matching 8i's 326 ms, and at 4,248 tokens that
+is **8.3-11.2%**.  Removing it would put the 4K row near **1,230-1,260 tok/s, above the published 1,159**.  The
+claim 8ax withdrew is supported after all; what 8ax got right is that a *single-rep* estimate cannot show it.
+
+**And the phase table says where it is - and it is not where 1 chose to look.**  The smallest chunk (2,139
+tokens, 1,834 ms of GPU timeline):
+
+    hc read 53 (6.5%)  gdn 67 (8.2%)  qsa proj 24  router+shared 17
+    dequant 194 (23.7%)  gemm gate/up 263 (32.1%)  gemm down 132 (16.1%)
+    combine 12  gdn out proj 18  ...                             sum 816 ms
+
+**`dequant` is 194 ms here and 0 at depth.**  That is not noise: the fused expert path requires
+`T >= stream_all_min()` (the source says so at `:3046-3057`, and 8ar's `fused_l` print agrees), so **a chunk
+below that threshold takes the FP16 route** - dequantise every expert to FP16, then dense GEMMs.  Criterion
+(4)'s 4K row sits exactly in that regime, and its cost is `dequant` + `gemm gate/up` + `gemm down` = **589 ms of
+the 1,834**.
+
+**Two consequences worth more than the fixed-cost number.**  8p's structural change - decode the weights into
+the GEMM's fragments instead of materialising them - attacks **the shallow regime too**, which is where the
+criterion's 4K and 8K rows live; and the document's deep-chunk work (8a-8av, all of it) has been about a path
+that **does not run at all** below `stream_all_min()`.
+
+**One anomaly left for its own look**: summing every phase of that chunk gives 816 ms against a **1,834 ms GPU
+timeline** - **~1,000 ms, 55%, is not in any phase**.  The timer charges the gap between two marks to the first,
+so an unaccounted gap is either work with no mark or a wait charged to a phase that reads zero.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
