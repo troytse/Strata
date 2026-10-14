@@ -3019,5 +3019,29 @@ found by reading the tools' docs; both were found by reading what they actually 
 that was not a build problem, and a blob size that did not match the pack.  **And both verdicts were "passed"
 the entire time.**
 
+### 8bm. Criterion (5) re-run under the corrected checklist, with the hashes and a script
+
+8bk and 8bl found two of the three gates passing without covering what ships, so the "criterion (5) green"
+this document has been reporting rested on them.  Re-run properly, on the committed tree:
+
+    source HEAD : 3932ff05
+    strata      : cbb4b1d79409cb58     mmq parity : 02c3c36e80002ba3     expert parity : 8cf2c88d2724d7b7
+
+| gate | result |
+| --- | --- |
+| greedy tokens | **run 1 == run 2 == the recorded 32-token stream**, token for token |
+| `native_expert_parity`, shipping pair | width invariance 0 rows differ; q4_K gate rows **0 of 36** token-sets differ in any bit; gpu decode-once vs per-entry **bitwise equal**; GPU dequant `rel 0.00e+00`, **0 of 4,915,200** values differ in any bit; blob **2,713,600**; cpu rel 1.33e-02, **gpu rel 1.24e-02**; **0 failures** |
+| `hip_prefill_mmq_parity` with `STRATA_MMQ_KQ=1` | Q4_K `rel_l2 1.98e-3`, Q5_K 2.03e-3, Q6_K 7.64e-4, Q5_1 1.92e-3; **passed**, exit 0 |
+
+**So the criterion does hold - it was the instructions for checking it that were wrong, not the engine.**  Both
+previous gaps were false-green, not false-red, which is the failure mode 8bk named: a gate that skips cases or
+is pointed at the wrong type converts "not checked" into "checked".
+
+**The checklist is now `tools/verify_criterion5.sh`** rather than a paragraph in this document, so the next
+person runs it instead of re-deriving it: it prints the build hashes, runs the greedy stream twice, runs the
+expert parity on the shipping type pair **and checks the blob size** (2,713,600 is the shipping one; 2,304,000
+means a non-shipping down type was named), and runs the MMQ screen with `STRATA_MMQ_KQ=1` **and says what a
+`skipped` line there means**.  Both of the traps it encodes were paid for in this session.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
