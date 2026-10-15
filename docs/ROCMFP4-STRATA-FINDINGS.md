@@ -4631,5 +4631,49 @@ prefill, to see whether the 254/256 figure holds here or is worse at depth - the
 on some other input.  **Until then this document has a number and not a change**, and that distinction is the
 one this session has been wrong about before.
 
+### 8cz. The gate ran: the WMMA scorer is not byte-identical, so it is an opt-in with +19.7% attached
+
+8cy left correctness unverified because the CLI arm never ran.  Re-run with the server stopped and the CLI
+owning the GPU:
+
+    ARM-baseline: output : 8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 16 28 16 63 6486 35494 18 1063
+    ARM-wmma    : output : 26 279 11807 55 17 7346 513 2612 12 1653 908 553 198 12 1510 6457 4337 76465 1352
+    the record  : output : 8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 16 28 16 63 6486 35494
+
+**Two things, and one of them is about the harness.**  The baseline reproduces the recorded stream exactly -
+which also confirms 8cy's suspicion that the earlier CLI arm had not run at all, rather than that it had run and
+agreed.  And **the WMMA path diverges at the first token**, `26` against `8`.
+
+**"254/256 queries the same" does not survive greedy decoding.**  Any difference at all in the selection
+propagates immediately: the first sampled token is a function of the last position's logits, so it is enough for
+the selection to differ at that one position.  Both streams look like ordinary text - no repetition, no
+degeneration - but **that is not a quality measurement and this document will not treat it as one.**
+
+**So the change is an opt-in under criterion (5), exactly as 8p was, with the numbers on both sides now real:**
+
+| | 8p (fp16 fragments) | **the WMMA scorer** |
+| --- | --- | --- |
+| what it is | a rewrite of `native_w11_kernel`'s inner loop | an environment variable selecting an existing kernel |
+| measured value | ~2.5-3% of a deep chunk (8co, derived) | **+19.7% at 111K** (8cy, measured); `qsa select` 2.9x |
+| byte-identical | no, by construction (8ch) | **no - diverges at token 1 (here)** |
+| verification path | `native_expert_parity` (8cn) | a selection-level comparison, not yet built |
+
+**And the interesting asymmetry**: 8cy's 2.9x is on a kernel this document had recorded as at its ceiling
+(8bi: *"parity with production; work inherent"*), and it was reachable only because two things were true at once
+- the tensor-core scorer already existed in the same file, and the guard excluding it was **misnamed rather than
+wrong** (`gfx_arch_is_gfx11_wmma` lists gfx1151).  **The work was inherent; the rate was not, and only a
+re-read of the dispatch found the difference.**
+
+**What is left before this can be adopted, in order**: (a) the *selection* compared against the warp kernel over a
+real deep prefill, to see whether 254/256 holds there or is worse - the comment's figure came from somewhere
+else; (b) the quality check the project uses for numerical tolerance (8bg's recipe); and (c) the owner's decision,
+which is now a decision about +19.7% rather than about 2.5-3%.
+
+**And one more thing the result implies that is not about this kernel at all**: if the scorer was running at 2.9x
+below what the same file already knows how to do, **the same question is worth asking of the other phases 8cw
+itemised** - `gemm gate/up` at 4,483-4,581 ms a chunk is the largest single line in the table, and 8bu/8bx
+established it is latency-bound at one resident block.  **That is the next place to look for a switched-off path
+rather than an optimisation.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
