@@ -7549,5 +7549,34 @@ it and then sat in a 1,800-second silent timeout), and a script that cleans up m
 and `awk '$2=="strata"'` - because `pgrep -f agent_turns_bench` matches the script's own command line and takes the
 whole run with it.
 
+### 8gf. 8g's 31% is not its three candidates - it is the same contention 8fo measured, and its arithmetic closes it
+
+8g left the `gdn` phase losing 31% against a kernel it measured at 85% of ceiling, with three named candidates and
+no way to separate them ("no profiler works").  **The candidates can be sized by arithmetic instead, and they do not
+add up to 31%.**
+
+| candidate | arithmetic | share of the chunk |
+| --- | --- | --- |
+| the per-chunk dequantisation into the FP16 operand | `dequant_bf16` fills a reusable scratch "right before the product" (`prefill/gemm.hpp:5`): ~58M values a layer -> 116 MB written + ~33 MB read = ~150 MB a layer, x48 = **7.2 GB** | **~0.4%** (30 ms) |
+| the f32-to-f16 widening of the activations | 8,191 x 2,560 x 4 B read + 2 B written = 126 MB a layer, x48 = **6 GB** | **~0.35%** (25 ms) |
+| the launch gaps | at the engine's own figure of 2.4 us a dependent node, a few hundred nodes | **~1 ms** |
+
+**And candidate 1 is not merely small, it has already been measured and addressed**: 8k priced the whole
+dequantisation at **+5.1% of prefill** ("the dense prompt phases that carry it -5.5..-8.8%, prefill 1037.94 ->
+1091.24"), and `DEQUANT_WIDE` - the 4x-thread, 16-byte-store form - **is already in the gfx1151 arch table**, so
+what is left of it is a fraction of that 5.1%.
+
+**So the three candidates together are about 1%, and the missing 30% has to be the memory system.**  Which is the
+second time this session has found the same shape: **8fo measured the hyper-connection at 110 GB/s in the engine
+against 240 in its own isolated instrument**, and 8fp then showed the phase is bandwidth-bound (halving its bytes
+halved its time).  **A dense kernel that reaches 85% of ceiling alone and 31% less in a prompt chunk that is
+simultaneously streaming experts is reading through a contended memory system, not through a slow kernel.**
+
+**And that closes 8g's question with the answer the document already has for this class**: the note against
+scheduling experiments - *"degradation is proportional to the total prefill, the server has no 'not making way'
+problem, and reordering does not reduce total GPU time"* - is the same conclusion, reached from the client side.
+**The 31% is shared-resource competition between the expert stream and everything else, and the engine's own
+scheduling knobs were already measured not to move it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
