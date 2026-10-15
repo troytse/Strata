@@ -23,6 +23,7 @@ typedef int nw_i8 __attribute__((ext_vector_type(8)));
 __device__ __forceinline__ nw_i8 wmma_iu8(nw_ab a, nw_ab b, nw_i8 c) {
     return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
 }
+__device__ __forceinline__ nw_ab nw_v_(uint4 v) { return nw_ab{(int) v.x, (int) v.y, (int) v.z, (int) v.w}; }
 __device__ __forceinline__ nw_ab seed_ab(int s) { return nw_ab{s, s + 1, s + 2, s + 3}; }
 __device__ __forceinline__ nw_i8 seed_i8(int s) { return nw_i8{s, s + 1, s + 2, s + 3, s + 4, s + 5, s + 6, s + 7}; }
 
@@ -159,6 +160,117 @@ static void run_fma(int blocks, int iters, int reps) {
     hipFree(out);
 }
 
+// ---- findings 8p: the two expert inner loops, side by side -----------------------------------------
+//
+// Arm A is what native_w11_kernel does now, per (h, mt) - i.e. per WMMA: fetch the A fragment with one LDS
+// uint4 read, issue the int8 WMMA, then the epilogue's eight outputs at five ops each (w0*dx, cvt, fma,
+// w1*dx, fma) with the two scales read as a float2 from shared memory.  8bx measured that epilogue at 8.1%
+// operand loads + 13.3% arithmetic of the gate/up phase.
+// Arm B is 8p: the A fragment is decoded in registers from the raw weight words (16 nibbles -> 16 halves,
+// one fma each) and the fp16 WMMA accumulates the scales, so there is no epilogue and no ws load.
+// Both arms issue the SAME number of WMMAs at the same shape, so the ratio is the trade and nothing else.
+template <int CHAINS>
+__global__ void loop_i8_epilogue(int iters, float* __restrict__ out) {
+    __shared__ int wt[CHAINS][64];       // the decoded int8 rows (a stand-in for wt[buf][row][WLD])
+    __shared__ float ws[CHAINS][8];      // their (w0, w1) pairs (a stand-in for ws[buf][row][4])
+    for (int i = threadIdx.x; i < CHAINS * 64; i += blockDim.x) ((int*) wt)[i] = i * 7 + (int) threadIdx.x;
+    for (int i = threadIdx.x; i < CHAINS * 8; i += blockDim.x) ((float*) ws)[i] = 0.001f * (i + 1);
+    __syncthreads();
+    const int lane = threadIdx.x & 31;
+    const nw_ab b0 = seed_ab(lane), b1 = seed_ab(lane + 5);
+    const nw_i8 m = seed_i8(1);
+    const float dx = 0.25f, bsum = 3.0f;
+    f8 acc[CHAINS];
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) acc[c][i] = 0.0f;
+    for (int it = 0; it < iters; ++it) {
+#pragma unroll
+        for (int c = 0; c < CHAINS; ++c) {
+            const uint4* ap = reinterpret_cast<const uint4*>(&wt[c][0]);
+            const nw_ab A0 = nw_v_(ap[0]), A1 = nw_v_(ap[1]);
+            const nw_i8 d = wmma_iu8(A1, b1, wmma_iu8(A0, b0, m));
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const float2 sw = *reinterpret_cast<const float2*>(&ws[c][(i + lane) & 3]);
+                acc[c][i] = fmaf(sw.x * dx, (float) d[i] * 1e-6f, acc[c][i]);
+                acc[c][i] = fmaf(sw.y * dx, bsum, acc[c][i]);
+            }
+        }
+    }
+    float s = 0;
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c) s += acc[c][0] + acc[c][7];
+    if (s == 123456.0f) out[threadIdx.x] = s;
+}
+
+template <int CHAINS>
+__global__ void loop_f16_decode(int iters, float* __restrict__ out) {
+    __shared__ unsigned wr[CHAINS][32];  // the raw weight words (the bytes load_unit would have loaded)
+    __shared__ float wsd[CHAINS][2];     // their (s0, s1)
+    for (int i = threadIdx.x; i < CHAINS * 32; i += blockDim.x) ((unsigned*) wr)[i] = (unsigned) (i * 2654435761u);
+    for (int i = threadIdx.x; i < CHAINS * 2; i += blockDim.x) ((float*) wsd)[i] = 0.001f * (i + 1);
+    __syncthreads();
+    const int lane = threadIdx.x & 31;
+    h16 b;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) b[i] = (_Float16) (0.01f * (lane + i));
+    f8 acc[CHAINS];
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) acc[c][i] = 0.0f;
+    for (int it = 0; it < iters; ++it) {
+#pragma unroll
+        for (int c = 0; c < CHAINS; ++c) {
+            const float s0 = wsd[c][0], s1 = wsd[c][1];
+            // TWO fragments and a chained pair, exactly as arm A does two int8 WMMAs - the first version of this
+            // arm issued one and the ratio then credited it with work it had not done.
+            h16 a0, a1;
+#pragma unroll
+            for (int i = 0; i < 16; ++i) {
+                const unsigned v0 = wr[c][(lane + i) & 31], v1 = wr[c][(lane + i + 16) & 31];
+                a0[i] = (_Float16) fmaf(s0, (float) ((v0 >> (8 * (i & 3))) & 0xF), s1);   // d*sc*q - dmin*m
+                a1[i] = (_Float16) fmaf(s1, (float) ((v1 >> (8 * (i & 3))) & 0xF), s0);
+            }
+            acc[c] = wmma_f16(a1, b, wmma_f16(a0, b, acc[c]));
+        }
+    }
+    float s = 0;
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c) s += acc[c][0] + acc[c][7];
+    if (s == 123456.0f) out[threadIdx.x] = s;
+}
+
+template <int CHAINS, int WHICH>
+static void run_loop(int blocks, int iters, int reps, const char* name) {
+    float* out = nullptr;
+    hipMalloc(&out, 256 * sizeof(float));
+    hipEvent_t t0, t1;
+    hipEventCreate(&t0);
+    hipEventCreate(&t1);
+    if (WHICH == 0) loop_i8_epilogue<CHAINS><<<blocks, 256>>>(iters, out);
+    else loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+    hipDeviceSynchronize();
+    hipEventRecord(t0);
+    for (int r = 0; r < reps; ++r) {
+        if (WHICH == 0) loop_i8_epilogue<CHAINS><<<blocks, 256>>>(iters, out);
+        else loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+    }
+    hipEventRecord(t1);
+    hipEventSynchronize(t1);
+    float ms = 0;
+    hipEventElapsedTime(&ms, t0, t1);
+    // A WMMA on this part is per WAVE, not per lane, and `ms` already covers every rep - the first version of
+    // this line got the figure 32x high by counting lanes and a second time by reps.
+    const double waves = (double) blocks * 256.0 / 32.0;
+    const double wmmas = waves * (double) iters * CHAINS * 2.0;          // two a chain, both arms
+    printf("  %-22s chains=%d blocks=%-5d %8.2f ms  %8.1f TMAC/s\n", name, CHAINS, blocks, ms / reps,
+           wmmas * 16.0 * 16.0 * 16.0 / (ms / 1000.0) / 1e12);
+    hipFree(out);
+}
+
 int main(int argc, char** argv) {
     int dev = 0;
     hipGetDevice(&dev);
@@ -183,5 +295,10 @@ int main(int argc, char** argv) {
     printf("--- v_fma_f32 (the epilogue's ceiling) ---\n");
     run_fma<8>(640, iters, reps);
     run_fma<8>(2560, iters, reps);
+    printf("--- findings 8p: the two expert inner loops, same WMMA count each ---\n");
+    run_loop<4, 0>(640, iters, reps, "int8 + epilogue");
+    run_loop<4, 1>(640, iters, reps, "f16 + register decode");
+    run_loop<8, 0>(640, iters, reps, "int8 + epilogue");
+    run_loop<8, 1>(640, iters, reps, "f16 + register decode");
     return 0;
 }

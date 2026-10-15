@@ -5778,5 +5778,36 @@ meaning.**  The metric is now the L1 magnitude of the terms, the rel-L2 style th
 activation quantisation and the epilogue together; this file only says the arithmetic it would introduce is
 acceptable.  The scope note 8by wrote stands.
 
+### 8ec. 8p's inner-loop trade, measured: 1.34-1.50x with the WMMA counts matched
+
+8eb measured what 8p's fp16 fragment would cost numerically and found it acceptable (2.8e-4 worst).  This measures
+what it would buy, at the inner-loop level rather than at the phase level - because 8at's 21.4% is an ablation
+(remove the epilogue's work) and not a loop, and 8br already showed that a rescheduled loop can lose the gain the
+ablation predicted.
+
+`bench/micro/wmma_i8_rate.cu` now carries both arms, each reproducing its loop faithfully and issuing **the same
+two WMMAs a chain**: arm A as `native_w11_kernel` has it (an LDS `uint4` fragment fetch, the int8 WMMA, then the
+epilogue's eight outputs at five ops each with the scales read as a `float2`), arm B as 8p would (16 nibbles
+decoded to 16 halves in registers, one fma each, then the fp16 WMMA).
+
+| chains | int8 + epilogue | f16 + register decode | ratio |
+| --- | --- | --- | --- |
+| 8 | **44.87 / 44.45 ms** | **29.68 / 30.30 ms** | **1.50x** |
+| 4 | 19.04 ms | 14.18 ms | 1.34x |
+
+**And both run at 3.1-4.8 TMAC/s against 8cs's pure-WMMA ceilings of 26.4 (int8) and 25.8 (fp16)** - between 12%
+and 19% of what the instruction alone can do, **which is the epilogue's share stated as a rate rather than as an
+ablation.**
+
+**So the two measurements reconcile.**  If the inner loop is X of the phase, a 1.5x loop is worth `X * (1 - 1/1.5)`
+= `X/3` of it; 8at's 21.4% then implies the loop is about 64% of the phase, and 8p's realistic phase gain lands at
+**~7% - the same order as 8bs's "~6% of a deep chunk"**.  **The rewrite is worth doing and it is not a 3x win.**
+
+**Two more of this file's errors are worth keeping, both of which flattered arm B.**  The first reported GWMAC/s
+per **lane** where a WMMA on this part is per **wave**, and counted `reps` a second time - together 32x and 5x, so
+the first run read "570 TMAC/s" against a 26.4 ceiling.  The second let arm A issue two WMMAs a chain and arm B
+one, so the ratio credited arm B with work it had not done: **2.45-3.22x became 1.34-1.50x once both arms issued
+two.**  Both were found by asking whether a number could be true, which is the only thing that ever finds them.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
