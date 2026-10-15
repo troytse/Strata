@@ -5719,5 +5719,30 @@ scales"), so it can only be opt-in, and **criterion (5) as written admits no opt
 the same question that has been open since 8by - *does criterion (5) admit an opt-in with a bounded numerical
 tolerance?* - and it is now the only thing standing between this engine and the largest single measured lever in it.
 
+### 8ea. OWNER DECISION: criterion (5) admits an opt-in with a bounded numerical tolerance
+
+**Decided by the owner, 2026-10-15.**  Asked since 8by and re-raised at 8dz as the only thing standing between
+this engine and the largest single measured lever in it.  The rule now reads:
+
+> **An accepted change must leave the default path's greedy tokens byte-identical.**  A change that cannot be, by
+> construction, may be adopted **as an opt-in, off by default**, and is then checked by **8bg's protocol** (a
+> bounded numerical tolerance and the harnesses that go with it) rather than by the byte-identical rule.
+
+**Consequences, stated so they are not rediscovered:**
+
+* **criterion (5) still applies in full to the default path** - the greedy stream, `native_expert_parity` and
+  `hip_prefill_mmq_parity` remain the gates for anything that is on by default, and every change 8dt through 8dw
+  made is still held to it (all four pass).
+* **An opt-in must be a switch, not a default**, and its entry must say what it changes and what it is checked by.
+* **The owner also declined, for now, the other two standing questions**: the host-side lever (`amd_iommu=off`,
+  GRUB and a reboot) is **not authorised**, and **criterion (1)'s target stays the single 1,628 tok/s figure**
+  rather than halogen's published rows.  Continue on the current route.
+
+**Which unblocks 8p** - the fp16 WMMA path whose decode produces the fragment in registers and whose epilogue and
+`ws` loads then both disappear (8bx's 21.4% decomposition).  It is a kernel rewrite of `native_w11_kernel`'s
+gate/up inner loop, so 8by's scope note stands: **a known shape is not a small change.**  The ceiling is 8at's
+**+13.2% prefill at 8K** as an unreachable bound and 8bs's **~6% of a deep chunk** realistically, **minus the new
+decode's 16 fma a lane** - and it is now a thing that may be built.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
