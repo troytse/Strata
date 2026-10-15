@@ -6451,5 +6451,47 @@ engine's own documented rate, `gemm gate/up` the only one above its bound and it
 block layout, and `NW_ROWS`'s pin - both of which need the owner, and neither of which this session may take on
 its own.
 
+### 8ex. The expert read is at 94% of the wall - the decode's gap is the non-memory third of a step
+
+8eq's equation treated the decode as one bandwidth term.  **The bench that times the expert kernel separates the two
+variables that were being conflated**, because it takes (groups = distinct experts) x (tokens an expert) and the
+weight blob is read once a group whatever the tokens.  Fixed 64 experts:
+
+| tokens an expert | ms | "GB/s of weights" |
+| --- | --- | --- |
+| **1** | 0.779 | **222.8** |
+| 2 | 0.999 | 173.9 |
+| 4 | 1.525 | 113.9 |
+| 8 | 2.623 | 66.2 |
+| 16 | 5.296 | 32.8 |
+
+and fixed 4 tokens an expert, varying the experts:
+
+| groups | ms | GB/s |
+| --- | --- | --- |
+| 16 | 0.396 | 109.7 |
+| 64 | 1.493 | 116.3 |
+| 256 | 6.265 | 110.9 |
+| 1024 | 25.158 | **110.5** |
+
+**Two things follow, and the second one changes 8eq's shape.**
+
+**First, the gather is not the problem.**  A thousand distinct experts cost what sixteen do, per byte - 109.7 against
+110.5 - so whatever the sparse gather does to locality, **it does not degrade as the number of experts rises**,
+which is the one thing that would have worried the decode's 35-expert steps.
+
+**Second, the cost is per TOKEN, not per expert.**  With the weight bytes fixed, going from one token an expert to
+sixteen multiplies the time by 6.8; fitting `time = G (A + TPG B)` gives **A = 7.46 us an expert and B = 4.71 us a
+token**.  **And production sits at about one token an expert** - 3.52 tokens a step over roughly 35 expert entries -
+which is the top row: **222.8 GB/s, or 94% of the 236 GB/s wall.**  So **the expert read is not what the decode is
+short of**; at the shape it actually runs, its kernel is on the wall.
+
+**Which reshapes 8eq rather than extending it**: the step is a memory term plus a non-memory term, and at 3.52
+tokens a step the memory is 8.97 GB, which is **38 ms at the wall, against 55.9 ms measured - so about 17.9 ms,
+32% of the step, is not memory at all.**  That third is where criterion (2)'s +32% would have to come from, and it
+is the attention, the GDN, the hyper-connection and the router for the window's 4.5 tokens.  **`STRATA_VERIFY_PROFILE`
+would name them, and 8dp established it cannot be used** (six optimisations off at once), so naming them is another
+instrument rather than another reading - which is where this round leaves it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
