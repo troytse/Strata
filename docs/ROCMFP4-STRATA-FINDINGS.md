@@ -7295,5 +7295,40 @@ packs' phase tables differ by the format alone.
 matched by construction but neither is `UD-IQ4_XS`'s own.  That is the right control for a prefill comparison -
 prefill does not read the cache the way decode does - and it is the wrong one for a decode comparison.
 
+### 8fw. The prefill's bottleneck is 5.3 seconds of host expert streaming, and the format is worth 0.1%
+
+8fv reproduced the same-file gap and called the phase table the next measurement.  **Running both packs with
+`STRATA_PREFILL_TIMING=1`, the two phase tables never arrived - but the engine's own summary line did, and it
+carries the number this session has been looking for all along:**
+
+| | canonical ROCmFP4 pack | `UD-IQ4_XS` pack |
+| --- | --- | --- |
+| prefill, CLI line | 7,404.9 ms -> **1,106.16 tok/s** | 7,414.9 ms -> **1,104.66 tok/s** |
+| prefill, engine line | 7,118.2 ms -> 1,150.7 | 7,148.7 ms -> 1,145.8 |
+| **experts streamed** | **1,232, host 5,349.0 ms** | **1,233, host 5,442.6 ms** |
+| resident | 23,344 | 23,343 |
+| PLE | 500.2 ms | 482.0 ms |
+
+**Two things fall out, and the second is the round.**
+
+**The format is worth 0.1%** - 1,106.16 against 1,104.66, where 8fv's three-and-two-rep comparison had suggested 3%.
+**So the ROCmFP4 pack and a 3.4-bpw IQ pack produce the same prefill on this engine**, which is the cleanest
+statement yet that the gap to halogen is not the weights.
+
+**And of a 7,118 ms prefill, 5,349 ms is host-side expert streaming** - *"experts streamed 1232 (0 by DMA, host
+5349.0 ms), resident 23344"*.  **Three quarters of the chunk is PCIe, at the 83.3 GB/s the same run's probe
+reports, and a quarter is GPU work.**  That single line explains everything this session has failed to explain
+about criterion (1):
+
+- **why the format does not matter**: the stage is PCIe, and 18% fewer weight bytes moves it 18% of 75%, not of
+  100% - and not at all if the streamed blobs are whole experts;
+- **why no gate, table entry or build flag found it**: it is a cache and residency configuration, not a kernel
+  variant - the three searches 8l named and the two this session added all look at code paths;
+- **why the phase timer's rows never showed it**: they account for the GPU timeline, and this is not on the GPU.
+
+**23,344 of 24,576 experts are resident and 1,232 are not, and that 5% costs 75% of the chunk.**  The lever is
+therefore the residency configuration - `--expert-cache`, the profile, and whatever sets the cache's size - and it
+is the first time this session has had a bottleneck with a magnitude that matches the criterion.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
