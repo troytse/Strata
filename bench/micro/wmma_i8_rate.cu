@@ -243,6 +243,40 @@ __global__ void loop_f16_decode(int iters, float* __restrict__ out) {
     if (s == 123456.0f) out[threadIdx.x] = s;
 }
 
+// Arm C is the form the kernel could actually take: the scale is folded at STAGING time (once a weight element,
+// and each expert's weights serve ~160 tokens), so shared memory holds the dequantised halves and the inner loop
+// is a 64-byte LDS read and two fp16 WMMAs with no decode and no epilogue.  The price against arm A is that the A
+// fragment's LDS bytes double - which is why it needs measuring rather than reasoning: 8p as written describes a
+// per-lane register decode instead, and that would repeat the decode for every lane and every token.
+template <int CHAINS>
+__global__ void loop_f16_staged(int iters, float* __restrict__ out) {
+    __shared__ _Float16 wt16[CHAINS][64];   // the dequantised halves (a stand-in for a halves wt[][])
+    for (int i = threadIdx.x; i < CHAINS * 64; i += blockDim.x) ((_Float16*) wt16)[i] = (_Float16) (0.001f * (i + 1));
+    __syncthreads();
+    const int lane = threadIdx.x & 31;
+    h16 b;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) b[i] = (_Float16) (0.01f * (lane + i));
+    f8 acc[CHAINS];
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) acc[c][i] = 0.0f;
+    for (int it = 0; it < iters; ++it) {
+#pragma unroll
+        for (int c = 0; c < CHAINS; ++c) {
+            h16 a0, a1;
+            __builtin_memcpy(&a0, &wt16[c][(lane + 0) & 31], 32);    // 32 halves: two fragments, 64 B of LDS
+            __builtin_memcpy(&a1, &wt16[c][(lane + 16) & 31], 32);
+            acc[c] = wmma_f16(a1, b, wmma_f16(a0, b, acc[c]));
+        }
+    }
+    float s = 0;
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c) s += acc[c][0] + acc[c][7];
+    if (s == 123456.0f) out[threadIdx.x] = s;
+}
+
 template <int CHAINS, int WHICH>
 static void run_loop(int blocks, int iters, int reps, const char* name) {
     float* out = nullptr;
@@ -251,12 +285,14 @@ static void run_loop(int blocks, int iters, int reps, const char* name) {
     hipEventCreate(&t0);
     hipEventCreate(&t1);
     if (WHICH == 0) loop_i8_epilogue<CHAINS><<<blocks, 256>>>(iters, out);
-    else loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+    else if (WHICH == 1) loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+    else loop_f16_staged<CHAINS><<<blocks, 256>>>(iters, out);
     hipDeviceSynchronize();
     hipEventRecord(t0);
     for (int r = 0; r < reps; ++r) {
         if (WHICH == 0) loop_i8_epilogue<CHAINS><<<blocks, 256>>>(iters, out);
-        else loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+        else if (WHICH == 1) loop_f16_decode<CHAINS><<<blocks, 256>>>(iters, out);
+        else loop_f16_staged<CHAINS><<<blocks, 256>>>(iters, out);
     }
     hipEventRecord(t1);
     hipEventSynchronize(t1);
@@ -298,7 +334,9 @@ int main(int argc, char** argv) {
     printf("--- findings 8p: the two expert inner loops, same WMMA count each ---\n");
     run_loop<4, 0>(640, iters, reps, "int8 + epilogue");
     run_loop<4, 1>(640, iters, reps, "f16 + register decode");
+    run_loop<4, 2>(640, iters, reps, "f16 + staged halves");
     run_loop<8, 0>(640, iters, reps, "int8 + epilogue");
     run_loop<8, 1>(640, iters, reps, "f16 + register decode");
+    run_loop<8, 2>(640, iters, reps, "f16 + staged halves");
     return 0;
 }

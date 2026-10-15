@@ -5837,5 +5837,36 @@ criterion (5) gate: **the 8,191-token greedy stream is byte-identical to the rec
 its `ws` loads deleted, the launch-side choice of the fp16 surface, and the switch that selects the whole path -
 off by default, entry stating what it changes and that 8bg's protocol is what checks it.
 
+### 8ee. The fp16 form does not need a per-lane decode - staging the halves is equal, and the doubled LDS is free
+
+8ed left 8p as "the A side's per-lane register decode".  That is not the only form, and it is not the best one:
+`put` already decodes **once a weight element** and each expert's weights then serve roughly 160 tokens, so the
+scale can be folded **at staging** and shared memory can hold the dequantised halves.  The inner loop then has no
+decode at all, no `ws`, and no epilogue - and the only price against the int8 form is that the A fragment's LDS
+bytes double (32 int8 to 32 halves).
+
+**Whether that price matters is a measurement, so the microbenchmark now carries three arms** - same two fp16
+WMMAs a chain in all of them, and every arm's A fragment read from shared memory:
+
+| chains | int8 + epilogue | f16 + register decode | **f16 + staged halves** |
+| --- | --- | --- | --- |
+| 8 | **44.71 / 44.87 ms** | 29.41 / 29.58 ms | **28.76 / 28.92 ms** |
+| 4 | 19.04 / 19.45 ms | 14.18 / 14.20 ms | **14.38 / 14.38 ms** |
+
+**Both fp16 forms beat the int8 one by 1.33x (chains=4) to 1.54x (chains=8), and the two fp16 forms are equal
+within noise** - 28.76 against 29.41, and 14.38 against 14.20.  **So the doubled A-fragment LDS traffic costs
+nothing here**, which is consistent with where the epilogue's cost actually is: 8bx put it at 8.1% operand loads
+plus 13.3% arithmetic, and the arithmetic is a dependency chain on the WMMA's accumulator rather than a
+throughput limit.  **A wider LDS read has bandwidth to spare; a chain after every MMA does not.**
+
+**Which makes the kernel change the smaller one**: `put` writes `(half)(s0*q + s1)` instead of the int8 codes,
+`ws` and the epilogue go, `fetch_b` reads the fp16 activation surface 8ed added, and the MMA becomes
+`wmma_f16`.  Nothing in the inner loop decodes anything.
+
+**And the honest caveat this arm does not remove**: all three arms still run at 4.8 TMAC/s against 8cs's 25.8
+fp16 ceiling, because a microbenchmark's loop is not the kernel's.  What it settles is which form to build and
+that the LDS doubling is not a reason not to; what it cannot settle is how much of the phase survives the
+change, and that is what 8at's 21.4% ablation bounds.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
