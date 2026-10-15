@@ -4354,5 +4354,42 @@ fail from this environment).  And the figures are the author's, at a different q
 they bound the comparison rather than settle it.  **What they do settle is that the criteria as written do not
 match the published rows they were presumably taken from: 1,628 is not 1,424, and 83 is not 41.7.**
 
+### 8ct. The pack is 4.165 bpw - so the criteria compare like for like on bits
+
+8cs found halogen's published 1,424 / 41.7 at **5.53 bpw**, while the objective's criteria name **4.16 bpw**.  The
+missing half of that is this engine's own pack, and it is measurable:
+
+| file | size | bpw, against the author's own 179.55B |
+| --- | --- | --- |
+| **`Qwen3.8-Flash-Next-ROCmFP4-FAST-v2-ple16.gguf`** | **87.064 GiB** | **4.165** |
+| `Qwen3.8-Flash-Next-UD-IQ4_XS-0000{2,3}-of-00003.gguf` | 46.413 + 40.826 GiB | 2.220 + 1.953 = 4.173 |
+| `qwen38-ple.gguf` | 20.862 GiB | 0.998 |
+| `mtp-Qwen3.8-Flash-Next-ROCmFP4.gguf` | 1.942 GiB | 0.093 |
+
+**87.064 GiB x 8 / 179.55e9 = 4.165 bpw - the criteria's "4.16" is this pack.**  So the comparison is
+bits-matched: this engine at 4.16 against halogen at 4.16, and 8cs's 1,424 / 41.7 is halogen at **5.53** - a
+checkpoint with 33% more bits, which is why its prefill being 14% *lower* than the 4.16 target is the
+self-consistent direction.
+
+**Which leaves the criteria as the right thing to measure against, and this engine's position against them
+unchanged:**
+
+| row | target (4.16 bpw) | this engine (4.165 bpw) | ratio |
+| --- | --- | --- | --- |
+| 32K prefill | 1,628 | ~1,020 (36.8K 1,017.3) | **63%** |
+| agent decode | 83 | 42.0 | **51%** |
+| 4K prefill (for reference) | - | 1,044.6 | - |
+| decode, short prompt | - | 63.10 | - |
+
+**And it sharpens what 8ci/8cs already showed**: against halogen's *published* 5.53-bpw rows this engine is at
+72-77% of prefill and 101% of decode, while against the 4.16-bpw targets it is at 63% and 51%.  **Both are true
+of the same engine, and which one matters depends on whether the 4.16-bpw halogen figures exist and how they were
+taken - which is the one piece of the comparison still not found.**  The searches for them have returned the
+5.53-bpw material repeatedly and nothing at 4.16, including one attempt that failed on a 503 from the search
+endpoint.
+
+**What this does settle**: the pack is not the difference.  Ours is the same bit budget as the target's, so the
+63% is engine and host, not quantization.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
