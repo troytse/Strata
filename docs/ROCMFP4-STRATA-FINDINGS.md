@@ -4496,5 +4496,45 @@ the depth growth**, and that is why it is worth about what part (a) is worth and
 independent, one a host configuration and one a kernel path.**  That is the clearest statement of what is left
 that this session has produced, and it replaces "1,628 is unreachable" with two named quantities.
 
+### 8cw. The 111K phase table: qsa select is 93% of the depth decay, and still only 87% is reachable by it
+
+8cv decomposed the depth gap from per-chunk times.  The engine's own phase table at 111K gives the same
+decomposition directly, and it is sharper.
+
+**Seven chunks of 16,384 over a 116,713-token prompt, `STRATA_PREFILL_TIMING=1`, production pack:**
+
+| chunk | GPU timeline | **qsa select** | gemm gate/up | qsa attn |
+| --- | --- | --- | --- | --- |
+| 1 | 14,054 | **393 (2.8%)** | 4,483 | 1,549 |
+| 2 | 15,158 | 1,382 (9.1%) | 4,504 | 1,704 |
+| 3 | 15,738 | 1,935 (12.3%) | 4,509 | 1,760 |
+| 4 | 16,537 | 2,649 (16.0%) | 4,532 | 1,809 |
+| 5 | 17,347 | 3,384 (19.5%) | 4,548 | 1,852 |
+| 6 | 18,149 | 4,130 (22.8%) | 4,562 | 1,871 |
+| 7 | **18,845** | **4,861 (25.8%)** | 4,551 | 1,894 |
+
+**So `qsa select` grows linearly, +744 ms a chunk, and it is 93% of the whole depth effect:**
+
+    GPU timeline   14,054 -> 18,845   = +4,791 ms
+    qsa select        393 ->  4,861   = +4,468 ms   (93%)
+    everything else                   =   +323 ms
+
+**And `gemm gate/up` is flat to 1.5% (4,483 -> 4,551) across the whole 111K - the weights do not care about
+depth, which is what 8bd said and what makes this a clean attribution rather than a guess.**
+
+**The part that matters for what is left:** with `qsa select` removed entirely, the deepest chunk would be
+**18,845 - 4,861 = 13,984 ms = 1,172 tok/s**, which is **87% of halogen's 1,350.3** - not parity.  **So closing
+the select completely still leaves the part-(a) baseline deficit that 8cv sized at 14.1% and that `amd_iommu=off`
+is aimed at.**  The two are independent, and this confirms 8cv from a second direction.
+
+**And it makes `qsa select` a real, in-scope target for the first time: 4,861 ms of an 18,845 ms chunk is 25.8%,
+in one kernel, and 8bi's "inherent" was about the WORK rather than the achieved rate.**  The constants say why the
+work is large - `IDX_DIM = 128, IDX_HEADS = 4, R = 4`, with `R` the pool block and therefore
+`n_bid = n_kv / 4 ~= 29,178` blocks at 111K - and the file carries **three** kernels: a per-block scorer (`:32`),
+the top-k (`:61`), and a tiled variant (`:202`) with `TC_ITER` ("tiles per CTA, the query tile is loaded once")
+and `reach` (a causal span limit).  **Which one runs at depth, and what rate it achieves against 8d's ~14.6
+TMAC/s mixed ceiling, is the next thing to read rather than estimate** - the last time this document estimated
+a kernel's overhead from its constants (8ck) the answer was wrong until the code was read.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
