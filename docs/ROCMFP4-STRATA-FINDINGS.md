@@ -6493,5 +6493,49 @@ is the attention, the GDN, the hyper-connection and the router for the window's 
 would name them, and 8dp established it cannot be used** (six optimisations off at once), so naming them is another
 instrument rather than another reading - which is where this round leaves it.
 
+### 8ey. A non-perturbing decode timeline - and the window's first complete decomposition
+
+8ex left the decode's non-memory third unnamed and said naming it needed an instrument, because
+`STRATA_VERIFY_PROFILE` disables six optimisations (8dp).  **It only did so because one flag was doing two jobs.**
+`prof_on_` gates both the per-layer stamps *and* the six `!prof_on_` conditions, so splitting the two gives the
+stamps alone:
+
+    prof_on_  = getenv("STRATA_VERIFY_PROFILE")                    // as before: stamps AND the six disables
+    stamp_on_ = prof_on_ || getenv("STRATA_VERIFY_TIMELINE")       // stamps only
+
+with the allocation, the stamps, `collect_profile` and the report moved to `stamp_on_` and the six disables left
+on `prof_on_`.  **So `STRATA_VERIFY_TIMELINE=1` measures the production engine, not a reduced one - and that was
+checked rather than argued**: same server config, one request each, **decode 66.30 tok/s without it against 65.00
+with it, 2%**, which is inside this workload's spread.
+
+**And the report is the window's first complete decomposition** (57.01 ms a window = verify 51.00 + commit 0.01 +
+draft 6.00, at 3.70 tokens a window):
+
+| GDN layers (36 of 48) | ms | | QSA layers (12 of 48) | ms |
+| --- | --- | --- | --- | --- |
+| **VRAM hits** | **14.36** | | **VRAM hits** | **4.61** |
+| q8+qkv/q-idx gemv | 4.33 | | q+q-idx | 2.08 |
+| head | 3.02 | | out-proj | 0.86 |
+| z | 2.77 | | hc0+hc1 norm/down/up | ~2.6 |
+| out-proj | 2.39 | | router+plan+bell | 0.52 |
+| hc0+hc1 norm/down/up | ~8.4 | | attention | 0.47 |
+| router+plan+bell | 1.52 | | the rest | under 0.4 |
+| rec | 1.08 | | | |
+
+**`VRAM hits` - the resident experts computed on the GPU - is 18.97 ms, 37% of verify**, which is 8bd's "the
+expert phase is 38% of a decode window" measured from the other side.
+
+**And the bytes close it.**  The experts are 3.70 tokens x 1.303 GB = 4.82 GB in those 18.97 ms = **254 GB/s**,
+i.e. the wall - **consistent with 8ex's 94% and with the expert kernel being where it should be.**  The always-
+active trunk's 4.383 GB is read **once a window** and shows up spread across the gemv, hc, out-proj and head rows
+(about 18.6 ms at the wall); **what is left is about 13.7 ms of compute and latency.**  **So the decode window is
+roughly half expert bytes, a third trunk bytes, and a little over a fifth everything else** - and the leverage on
+it is the byte count, not a phase.
+
+**A durable by-product**: `STRATA_VERIFY_TIMELINE` is a switch that profiles the production engine, and it is the
+instrument 8ex asked for.  The remaining caveat is the one 8dp raised about the report itself: its rows are
+charged by consecutive stamps, so a row can absorb a wait - which is why 8el's split was needed for `combine`, and
+why this table is a decomposition to check against rates rather than a list of kernels.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

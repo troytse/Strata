@@ -431,6 +431,11 @@ private:
     static constexpr int kProfPer = 33;              // stamps per layer (32 left the hc-read second
                                       // half's up-stamp at slot 32 = the next layer's slot 0: D8)
     bool prof_on_ = false;
+    // (findings 8ey) prof_on_ does two jobs: it stamps the per-layer GPU timeline, AND it disables six optimisations
+    // (df_branch, fuse_ab, sh_fork, fuse_wait, fuse_rows, fuse_hits - 8dp).  The stamps are worth having without the
+    // disables, so the two are separate now: STRATA_VERIFY_TIMELINE turns on the stamps alone, leaving every
+    // optimisation as the production path has it.  STRATA_VERIFY_PROFILE still does both, so it keeps its meaning.
+    bool stamp_on_ = false;
     unsigned long long* prof_ = nullptr;              // device: n_layers * kProfPer + 4 stamps
     std::vector<unsigned long long> prof_h_;
     double prof_sum_[2][kProfPer] = {};   // [GDN / QSA layers][stage]
