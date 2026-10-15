@@ -6624,5 +6624,35 @@ measured in the regime where the chain is already long: at 2.35 tokens a step th
 marginal token turns negative, which is why the sweep needs to be redone on a long prompt before anything is
 concluded from the short one.**
 
+### 8fc. The draft road is closed too - the acceptance decays with depth, and spec 4 is already the peak there
+
+8fb said criterion (2) is "make the drafter use its window", because four drafts at the short prompt's 94% would
+be 83.5 tok/s.  **Re-run at a 20,000-token prompt - the regime the criterion is actually written about - the
+assumption does not hold:**
+
+| --spec | tok/s | tokens/step | ms a step | drafts a step | **acceptance** |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 39.40 | 1.74 | 44.3 | 0.91 | **81.4%** |
+| **4** | **41.60** | 2.35 | 56.5 | 2.24 | **60.5%** |
+| 6 | 39.50 | 2.81 | 71.1 | 3.67 | **49.3%** |
+| 8 | 36.10 | 2.66 | 73.6 | 3.69 | **45.0%** |
+
+**The acceptance falls with the draft count** - 81.4% at one draft, 60.5% at 2.24, 49.3% at 3.67 - so
+`tokens/step = 1 + a N` has a decaying `a` and saturates near 2.8, **and the rate peaks at spec 4 (41.60) and
+falls either side of it.**  **So the production `--spec 4` is already the long-prompt optimum**, and it is not the
+step cost that sets it.
+
+**Which closes the last engine-side road on criterion (2)**, and does it the same way the others closed: by
+measuring the regime the criterion is written about rather than the one that was convenient.  The decode's rate
+at depth is the **drafter's acceptance**, which is 94% on a short prompt and 60.5% at 20K - a property of the MTP
+head against long context, not of the engine, the window, the pack or the expert read.  **To reach 83 tok/s at
+56.5 ms a step the window would have to yield 4.69 tokens, and 3.67 drafts yield 2.81 because the acceptance has
+halved by then; more drafts lose more than they earn, which is what spec 8 shows.**
+
+**And it agrees with what this project already knew from the other direction** - the pit index's "raising MTP
+acceptance: `p-min`/`n-max` take the acceptance 0.813 -> 0.966 and the throughput falls 9-10%" - with the
+mechanism now named: **the acceptance is not one number, it decays along the chain, so a gate that raises the
+average can lower the yield at the end of it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
