@@ -6131,5 +6131,36 @@ the one 8el and this round have both run into from different sides: marks placed
 them, so a mark inside a loop measures whichever code happens to follow - which is why the interval, and not the
 label, is what a phase name should describe.**
 
+### 8en. `hc read` is not a read - it is 10.3 TFLOP of GEMM at 33% of the ceiling
+
+8em closed the combine window and named `hc read` (606 ms, 8.3%) as the next phase to check for the same two
+reasons.  Its 73 lines (`:2628-2701`) are the norm, the hyper-connection down projection and three `bf16_proj`
+GEMMs - and the arithmetic says the phase is not a read at all.  Per pass:
+
+| GEMM | shape | MACs |
+| --- | --- | --- |
+| `wd` | [T x D] x [D x LR] | T x 10,240 x 320 = **26.8 G** |
+| `wi` | [T x D] x [D x 4] | 0.3 G |
+| `wu` | [T x LR] x [LR x D] | T x 320 x 10,240 = **26.8 G** |
+
+**and it runs once a HALF, so 96 times a chunk: 96 x 53.6 GMAC = 5.1 TMAC = 10.3 TFLOP.**  Measured at 606 ms that
+is **17 TFLOP/s, or a third of 8cs's 25.8 TMAC/s fp16 WMMA ceiling** (51 TFLOP/s).  **So `hc read` is a real GEMM
+cost at 33% of the ceiling**, and the reason it does not look like a read is that it is not: `xn16`'s 168 MB a pass
+is about 200 ms of the 606, and the rest is arithmetic.
+
+**Which makes it the first phase this session has found that is large, real, and demonstrably off its own
+ceiling** - unlike `combine`, whose kernels sit at the memory wall, and unlike the decode's expert read, which
+8dp put at 65% of the wall with nothing left to reclaim.
+
+**And the shapes say why it is at a third**: `wd` is M=8,191, N=320, K=10,240 - a tall skinny GEMM whose N is the
+low rank - and `wu` is M=8,191, N=10,240, **K=320**, a K so thin that the K-loop is two thirds of a WMMA's
+minimum work per output tile.  **Neither is a shape the tensor cores like, and the low rank of the
+hyper-connection is architectural rather than incidental** - so the lever, if there is one, is in how
+`bf16_proj` tiles these two shapes, not in the model.
+
+**One caution on the arithmetic above, given 8ei's 48x**: the "96 passes" is what makes it credible (two halves a
+layer, 48 layers) and it is the term that was missing there.  The FLOPs are the model's, not an estimate of the
+kernel's.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
