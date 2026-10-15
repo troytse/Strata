@@ -5809,5 +5809,33 @@ the first run read "570 TMAC/s" against a 26.4 ceiling.  The second let arm A is
 one, so the ratio credited arm B with work it had not done: **2.45-3.22x became 1.34-1.50x once both arms issued
 two.**  Both were found by asking whether a number could be true, which is the only thing that ever finds them.
 
+### 8ed. 8p, the B side: the fp16 activation surface, and the default path proved untouched
+
+The plan 8ec implied - "change the weight side first" - is not available: **a WMMA takes both operands in one
+type**, so an fp16 A with an int8 B does not compile.  The change is atomic at the MMA, and 8p is therefore a
+parallel kernel selected by a switch rather than a patch.
+
+**Which turns out to be smaller than it looked, because the activations are shared by every expert.**  So one
+extra surface, produced once, serves all of them - and `quant_act_nat_kernel` makes that surface nearly free to
+derive: its codes are `__float2int_rn(v * 127/a)`, so the value each code stands for is `code * (a/127)`, and a
+buffer of exactly those as halves makes the B fragment self-describing.  With `w = s0*q + s1` on the weight side,
+an fp16 MMA over `w * (code * a/127)` sums to `s0*(a/127)*sum(q*code) + s1*(a/127)*sum(code)` - **the int8
+path's `w0*dot + w1*bsum` with the two scales folded into the two operands instead of applied afterwards.**  Same
+structure, no epilogue, and the fragment geometry is unchanged: 16 k-values either way, only the element type
+differs.
+
+`quant_act_nat_f16_kernel` is in, at `AB16 = 128` bytes per 64 values (64 halves) against the codes' `AB = 80` -
+1.6x the activation memory, 21M values at this prompt's length.  **It is not yet read by anything.**
+
+**And that is why the default path was checked rather than assumed.**  The binary's md5 moves
+(`ab21371aafc8` -> `4c3cfe6bb01d`) although nothing calls the new kernel - **a `__global__` is code even when it
+is never launched, so the md5 is not evidence either way** - and the check that does mean something is the
+criterion (5) gate: **the 8,191-token greedy stream is byte-identical to the record.**
+
+**What 8p still needs**: the A side's per-lane register decode inside the expert kernel (16 nibbles to 16 halves,
+`(half)(s0*q + s1)`, whose tolerance 8eb measured), the fp16 MMA in place of the two int8 ones, the epilogue and
+its `ws` loads deleted, the launch-side choice of the fp16 surface, and the switch that selects the whole path -
+off by default, entry stating what it changes and that 8bg's protocol is what checks it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

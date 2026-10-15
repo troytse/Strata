@@ -129,6 +129,41 @@ Tables tables(void* scratch, int n_expert) {
 }
 
 // ---- activations in natural order: one warp per 64 values
+// ---- findings 8p, the B side: the same activations as dequantised fp16 ---------------------------------
+//
+// 8eb established that folding the scales into the fragment is numerically acceptable (2.8e-4 worst) and 8ec
+// that the loop it enables is 1.34-1.50x with the WMMA counts matched.  This is the piece the experts would
+// read: `quant_act_nat_kernel`'s codes are `__float2int_rn(v * 127/a)`, so the value they stand for is
+// `code * (a/127)` - and a buffer of exactly those, as halves, makes the B fragment self-describing.
+//
+// It is the int8 path's arithmetic, not a new one: with `w = s0*q + s1` on the weight side, an fp16 MMA over
+// `w * (code * a/127)` sums to `s0*(a/127)*sum(q*code) + s1*(a/127)*sum(code)` - the int8 path's
+// `w0*dot + w1*bsum` with w0 and w1 folded into the two operands.  Same structure, no epilogue.
+//
+// The stride is 128 bytes for 64 values (64 halves), against AB = 80 for the codes: 1.6x the activation
+// memory, 21M values at this prompt's length.
+constexpr int AB16 = 128;                 // dequantised fp16 activation bytes per 64 values
+
+__global__ void quant_act_nat_f16_kernel(const float* __restrict__ x, int64_t nblk, _Float16* __restrict__ xa) {
+    const int64_t w = (int64_t) blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    const int lane = threadIdx.x & 31;
+    if (w >= nblk) return;
+    const float v0 = x[w * 64 + lane], v1 = x[w * 64 + 32 + lane];
+    float a0 = fabsf(v0), a1 = fabsf(v1);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        a0 = fmaxf(a0, __shfl_xor_sync(0xffffffffu, a0, o));
+        a1 = fmaxf(a1, __shfl_xor_sync(0xffffffffu, a1, o));
+    }
+    // the same codes quant_act_nat_kernel makes, then the value each stands for
+    const int c0 = a0 > 0.0f ? __float2int_rn(v0 * (127.0f / a0)) : 0;
+    const int c1 = a1 > 0.0f ? __float2int_rn(v1 * (127.0f / a1)) : 0;
+    const float d0 = a0 / 127.0f, d1 = a1 / 127.0f;
+    _Float16* out = xa + w * (AB16 / 2);
+    out[lane] = (_Float16) ((float) c0 * d0);
+    out[32 + lane] = (_Float16) ((float) c1 * d1);
+}
+
 __global__ void quant_act_nat_kernel(const float* __restrict__ x, int64_t nblk, uint8_t* __restrict__ xa) {
     const int64_t w = (int64_t) blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
     const int lane = threadIdx.x & 31;
