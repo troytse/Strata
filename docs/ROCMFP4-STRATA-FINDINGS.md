@@ -4750,5 +4750,37 @@ shell redirection.
 byte-identical to the record (8cg's gate 1).  **What is not yet done**: the diff, because the prefill's calls
 have not been observed.  The next run gives each arm its own stderr and its own file.
 
+### 8dc. The probe is inert and the prefill's calls are still unobserved - and the file was empty for a reason
+
+8db fixed the truncating `2>` redirection (each arm now gets its own stderr and its own dump path).  Re-run, and
+the result is narrower:
+
+    wc -l /tmp/id2_warp.txt /tmp/id2_wmma.txt     ->  0 total
+
+**"0 total" rather than "No such file" is the informative part: the dump files were CREATED and never
+written.**  `fopen(path, "w")` happens on the first call to `qsa_block_topk`, and in this run that is a decode
+call - 8db's 48 calls with `nq = 1`, one a layer - and every one of those is then skipped by the
+`cudaStreamIsCapturing` guard 8db added.  **So the file exists because the decode created it, and it is empty
+because every call that created it was correctly skipped.**
+
+**Which leaves the prefill's calls unobserved for the second run in a row**, and this time the redirection was
+not the explanation.  The code path is there and unconditional - `prefill.cpp:2824`'s `for (t0 = 0; t0 < T; t0 +=
+m.sel_batch)` sits directly after `pt.mark(kPfQsaSel, cs)` and calls `qsa_block_topk` with `nq = nb` - and it is
+not reached, or not reached with this function.  **That is not explained here, and it is not guessed at**: the
+next step is to print unconditionally at the top of `qsa_block_topk` with a call counter (rather than only when
+the dump path is set), so the *sequence* is visible rather than sampled.
+
+**What is established and worth keeping.**  The probe compiles, is inert by default (the 8,191-token greedy
+stream is byte-identical to the record with it in the binary), and one thing about the decode is now known that
+was not: **it calls this function 48 times a window, once a layer, with a single query, inside a captured
+graph** - which is why a diagnostic there has to be capture-aware at all.
+
+**And a note on method, because this is the third round spent on the instrument rather than the subject.**
+8db found a trap in the probe's own interaction with stream capture; this one found a trap in reading "0 total"
+as "no output" instead of "an empty file that something created".  **Both were found by running the thing.**  The
+question the probe exists to answer - whether the two scorers' 2-in-256 disagreement is structural or
+arithmetic - is still open, and **it is a question about whether +19.7% can be had at byte-identity, which is
+the difference between an opt-in needing the owner's tolerance decision and an ordinary win.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
