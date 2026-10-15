@@ -6765,5 +6765,40 @@ would save.**  The bytes are not the problem; the 96 sequential micro-invocation
 the engine's own 25-33 TFLOP/s GEMM rate (8eo), so the difference is entirely in the small-M case - which is what
 say `STRATA_HC_UPMIX` and the `bf16_proj` path exist to serve.
 
+### 8fg. The hyper-connection's cost is a per-invocation floor, not bytes and not tokens
+
+8ff read the decode's hyper-connection as 21% of a window at 24% of the wall and proposed making it reach the wall.
+**Two more readings pin the mechanism down, and both close a road.**
+
+**It is already batched.**  `verify.cpp` calls `fused_gr_read_multi` at `:1107` (inside `gr_read_group`), `:1768`
+and `:1786`, so the per-layer read for the window is one launch set, not a `gr_read` a token - the per-token form
+is what `STRATA_NO_MULTI_GR` restores.  The CUDA/HIP asymmetry at `:227` is the **head's** read, a different row.
+
+**And it barely scales with the tokens.**  The four-point `--spec` sweep, read in absolute terms rather than per
+token:
+
+| --spec | tokens a window | hyper-connection ms a window |
+| --- | --- | --- |
+| 2 | **1.94** | **10.01** |
+| 4 | 3.70 | 11.09 |
+| 6 | 4.65 | 14.17 |
+| 8 | 5.41 | 17.24 |
+
+**+91% of tokens costs +11% of hyper-connection**, so the phase is dominated by a **fixed per-invocation floor**:
+96 invocations of about **110 us each**, nearly independent of T.  **Which closes both of the roads 8ff implied.**
+Quantising it targets bytes, and at 26 us of weights an invocation the bytes are not what the 110 us is; raising
+`tokens/step` targets amortisation, and there is nothing to amortise - the cost is already almost flat in T.
+
+**What the 110 us is, is a small-M GEMM with a serial K.**  The down projection is `[T x 10240] x [10240 x 320]`:
+N = 320 gives about 1,184 outputs at T = 3.7, over a K of 10,240, which is a 640-step WMMA chain - so the shape
+fills five workgroups and then walks K, and neither its 6.1 MB of weights (26 us at the wall) nor its 6.6M MACs a
+row explain 110.  **The lever is therefore parallelism inside the invocation** - a split-K reduction, or
+overlapping the two halves, which are what the `hc0`/`hc1` rows are and what `STRATA_HC_UPMIX` mixes.
+
+**And the honest limit of this round**: there is no standalone instrument for that GEMM.  `gemm_bf16_parity` is
+CUDA/cuBLAS and checks values rather than timing them, so the two ports this session did (`nvfp4_decode_bench_hip`,
+`qsa_prompt_attn_parity_hip`) have no third sibling yet, and the 110 us is still read off the engine's own stamps
+rather than measured in isolation.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
