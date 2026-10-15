@@ -829,7 +829,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #if STRATA_NAT_WMMA
     constexpr int NS = (GU ? GU_ROWS_K : D_ROWS_K) / 64;  // 64-value stages along K
     constexpr int NFB = (GU ? 1280 : 2560) / NW_ROWS;     // work items per tile
-    constexpr int ACT_LD = NS * AB;
+    constexpr int ACT_LD = NS * (F16 ? AB16 : AB);   // (8p) the halves surface has its own stride
     constexpr int BS = block_bytes(WT);
     constexpr bool K16 = per16(WT);
     constexpr int GB = grid_bytes(WT) > 0 ? grid_bytes(WT) : 16;
@@ -908,15 +908,21 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         // and no scales, because the value already carries its own.
         // double-buffered with the weights: fetch_b16(s + 1) runs while stage s is being consumed, exactly as
         // the int8 bq/nbq pair does.  A single buffer here would overwrite the stage in flight.
-        nw_h16 b16[2][2][2];
+        // [stage][nt][h][hv]: the fp16 fragment is "lane t holds its own row's 16 values along K", so the
+        // fragment's k-offset is 32*h + 16*hv within the 64-value stage - and NOT the int8 form's 8*hi, which
+        // belongs to that shape's own fragment layout.  Getting this wrong runs and produces repetitive garbage,
+        // which is exactly what the first version of this lambda did.
+        nw_h16 b16[2][2][2][2];
         auto fetch_b16 = [&](int s) {
             const int bf = s & 1;
 #pragma unroll
             for (int nt = 0; nt < 2; ++nt) {
                 const _Float16* p = reinterpret_cast<const _Float16*>(brow[nt] + (size_t) s * AB16);
 #pragma unroll
-                for (int hv = 0; hv < 2; ++hv)
-                    __builtin_memcpy(&b16[bf][nt][hv], p + 32 * hv + 16 * hi, 32);
+                for (int h = 0; h < 2; ++h)
+#pragma unroll
+                    for (int hv = 0; hv < 2; ++hv)
+                        __builtin_memcpy(&b16[bf][nt][h][hv], p + 32 * h + 16 * hv, 32);
             }
         };
         auto fetch_b = [&](int s, nw_frag (&q)[2][4], float2 (&x)[2], float2 (&sm)[2]) {
@@ -999,7 +1005,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 nw_f8 c0;
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) c0[i] = acc[mt][nt][i];
-                                const nw_f8 df = nw_wmma_f16(A1h, b16[bf][nt][1], nw_wmma_f16(A0h, b16[bf][nt][0], c0));
+                                const nw_f8 df = nw_wmma_f16(A1h, b16[bf][nt][h][1], nw_wmma_f16(A0h, b16[bf][nt][h][0], c0));
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) acc[mt][nt][i] = df[i];
                                 continue;
@@ -1235,12 +1241,18 @@ const DevInfo& dev_info() {
         if (std::getenv("STRATA_PF_KERNEL_INFO") != nullptr) {
             hipFuncAttributes a{};
             if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true>)) == hipSuccess)
-                std::fprintf(stderr, "prefill kernel Q4_K gate/up : %d VGPRs, LDS %zu B, max %d threads\n",
-                             a.numRegs, a.sharedSizeBytes, a.maxThreadsPerBlock);
+                std::fprintf(stderr, "prefill kernel Q4_K gate/up : %d VGPRs, LDS %zu B, spill %zu B, max %d threads\n",
+                             a.numRegs, a.sharedSizeBytes, a.localSizeBytes, a.maxThreadsPerBlock);
             if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true, true, NW_LB>)) ==
                 hipSuccess)
                 std::fprintf(stderr, "prefill kernel Q4_K gate/up ALIAS: %d VGPRs, LDS %zu B, max %d threads\n",
                              a.numRegs, a.sharedSizeBytes, a.maxThreadsPerBlock);
+            // (findings 8p) the opt-in fp16 form's numbers, so its cost has a measured starting point too -
+            // 8eg found it 31% SLOWER, and this line is how that gets attributed rather than guessed.
+            if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true, false, 0, true>)) ==
+                hipSuccess)
+                std::fprintf(stderr, "prefill kernel Q4_K gate/up F16: %d VGPRs, LDS %zu B, spill %zu B, max %d threads\n",
+                             a.numRegs, a.sharedSizeBytes, a.localSizeBytes, a.maxThreadsPerBlock);
             if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_0_ROCMFP4_FAST, false>)) ==
                 hipSuccess)
                 std::fprintf(stderr, "prefill kernel ROCmFP4 down: %d VGPRs, LDS %zu B, max %d threads\n",
@@ -1286,6 +1298,18 @@ bool kq_on() {
 
 // opt-in on top of STRATA_PF_FUSED=1: STRATA_PF_FUSED_FPX=1 takes the ROCmFPX family's 4-bit down rows (the packs
 // whose experts mix a K-quant gate/up with Q4_0_ROCMFP4 / _FAST down).  Same gate as STRATA_PF_FUSED_KQ.
+// (findings 8p, 8ea) the gate/up inner loop in fp16, opt-in and off by default.  It is NOT byte-identical by
+// construction - the scales are folded into the fragments instead of applied afterwards - so it is checked by
+// 8bg's protocol rather than by criterion (5)'s byte-identical rule, which still governs the default path.
+bool f16_on() {
+    static const bool v = [] { const char* e = std::getenv("STRATA_PF_FUSED_F16"); return e != nullptr && e[0] == '1'; }();
+    return v;
+}
+// the fp16 activation surface 8ed's kernel writes: allocated here rather than in the caller so that the whole
+// opt-in stays inside this module, and grown on demand (one prompt's blocks, reused).
+static void* g_xa16 = nullptr;
+static size_t g_xa16_bytes = 0;
+
 bool fpx_on() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_PF_FUSED_FPX");
@@ -1379,6 +1403,16 @@ void quantize_act_native(const float* x, int64_t rows, int64_t cols, void* xa, v
     const int64_t nblk = rows * (cols / 64);
     quant_act_nat_kernel<<<blocks(nblk, 8), 256, 0, (cudaStream_t) stream>>>(x, nblk, (uint8_t*) xa);
     ck(cudaGetLastError(), "quantize_act_native");
+    if (f16_on()) {
+        const size_t need = (size_t) nblk * AB16;
+        if (need > g_xa16_bytes) {
+            if (g_xa16 != nullptr) { cudaFree(g_xa16); g_xa16 = nullptr; g_xa16_bytes = 0; }
+            if (cudaMalloc(&g_xa16, need) != cudaSuccess) { g_xa16 = nullptr; g_xa16_bytes = 0; cudaGetLastError(); return; }
+            g_xa16_bytes = need;
+        }
+        quant_act_nat_f16_kernel<<<blocks(nblk, 8), 256, 0, (cudaStream_t) stream>>>(x, nblk, (_Float16*) g_xa16);
+        ck(cudaGetLastError(), "quantize_act_nat_f16");
+    }
 }
 
 void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n, const void* scratch, const void* xa,
@@ -1436,7 +1470,15 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
             case T_IQ2_S: STRATA_NW_GU(T_IQ2_S); break;
             case T_IQ3_XXS: STRATA_NW_GU(T_IQ3_XXS); break;
             case T_IQ3_S: STRATA_NW_GU(T_IQ3_S); break;
-            case T_Q4_K: STRATA_NW_GU(T_Q4_K); break;
+            case T_Q4_K:
+                if (f16_on() && g_xa16 != nullptr) {
+                    // gate/up only, and only this type: the down path and every other type keep the int8 kernel
+                    native_w11_kernel<T_Q4_K, true, false, 0, true><<<g_gu, NW_THREADS, 0, s>>>(
+                        b, g, tb, (const uint8_t*) g_xa16, src, ha8, nullptr);
+                } else {
+                    STRATA_NW_GU(T_Q4_K);
+                }
+                break;
             case T_Q5_K: STRATA_NW_GU(T_Q5_K); break;
             default: STRATA_NW_GU(T_IQ4_XS); break;
         }

@@ -5904,5 +5904,47 @@ today, deliberately, and adding it moved nothing - which is the state criterion 
 8p's realistic prefill gain at ~5-7%.  If the kernel does not deliver that, the honest report is the measurement
 and not the mechanism.
 
+### 8eg. 8p built, verified functionally - and 31% SLOWER, because the register file will not hold it
+
+8ef's three plumbing items are done: `quant_act_nat_f16_kernel` fills a cached surface allocated inside the
+module, `STRATA_NF_GU`'s `T_Q4_K` arm selects `native_w11_kernel<T_Q4_K, true, false, 0, true>` when
+`STRATA_PF_FUSED_F16=1`, and the switch is off by default.  **Then it was measured, and the answer is no.**
+
+| | prefill, 8,191 tokens | needle 32k x 3 depths |
+| --- | --- | --- |
+| **F16 off** | **7,505.5 ms -> 1,091.34 tok/s** | **3 of 3 FOUND** (31-32 s) |
+| **F16 on** | **10,941.6 ms -> 748.61 tok/s** | **3 of 3 FOUND** (44-45 s) |
+
+**Which is -31%**, and the needle runs agree at about 1.4x hotter.  **Two things are worth separating.**  The
+**quality gate passes**: recall is 3 of 3 with the fp16 path, 8eb's 2.8e-4 having been the number it was expected
+to live within.  And **the speed gate fails**, so the opt-in stays off - the default path is untouched and
+criterion (5) still governs it.
+
+**The first diagnosis was wrong, and the second one is measured.**  Counting registers in the source
+(`b16[2][2][2][2]` is 16 `nw_h16` = 128 registers against the int8 path's 32) said "4x the pressure"; the
+engine's own diagnostic said otherwise:
+
+    prefill kernel Q4_K gate/up     : 256 VGPRs, LDS 41472 B, spill 0 B
+    prefill kernel Q4_K gate/up F16 : 255 VGPRs, LDS 41472 B, spill 544 B
+
+**`numRegs` cannot show it** - it is capped at the 256 a wave of this width may use, and both forms report
+essentially that.  **`localSizeBytes` can**: the int8 form sits at exactly 256 VGPRs with **zero** spill, and the
+fp16 form spills **544 bytes a thread**, which is 139 KB a 256-thread block of local traffic.  That is the -31%.
+
+**So the finding is not that 8p's arithmetic is wrong - it is not - but that this kernel has no register room for
+it.**  The int8 fragment is 16 bytes a lane and the fp16 one is 32; the kernel is already at the architectural
+cap with nothing left, so the wider fragment goes to local memory and the epilogue it removed costs less than
+the spill it caused.
+
+**Which is also the answer to why 8ec's microbenchmark said 1.33-1.54x.**  That measurement was of an inner loop
+in isolation, and an isolated loop has the whole register file to itself.  **A microbenchmark cannot price a
+register budget** - and this document's own rule that 8at's ablation bounds the ceiling (21.4%) rather than
+predicting the result is the same lesson from the other side.
+
+**What would make it worth revisiting**: a form that needs no more registers than the int8 one, which means
+either a narrower B fetch than a whole stage, or `NW_ROWS` / `kTileRows` changed to free registers - and
+`NW_ROWS` is pinned by an ALIAS `static_assert` at `:744`.  Neither is a small change, and both are speculative
+until one is written.  **The branch stays in the tree, off, as the measured record of why.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
