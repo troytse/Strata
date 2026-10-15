@@ -5347,5 +5347,42 @@ family.
 `STRATA_V2K_REPORT` diagnostic - all inert by default (`v2k` is still `gfx_arch_is_gfx12(...) ? true : false`, so
 gfx1151 keeps the generic path unless the environment asks otherwise), all verified bitwise, and all measured.
 
+### 8dr. The grouping does not amplify the expert read - the hypothesis is refuted, and the search moves on
+
+8dq ruled out the s27 family.  The next candidate was the gather: `native_expert_grouped` addresses each group's
+weights through `grp_ptr[g]`, so if a hot expert were split across groups its rows would be read once a group -
+and with `GRP_NC = 4` an expert with T entries would be read `ceil(T/4)` times, which would explain an apparent
+145-151 GB/s against dense's ~215 by inflating the traffic while leaving the unique bytes unchanged.
+
+**The group builder refutes it** (`src/qwen35/q36_engine.cu:331`, `k_group`):
+
+    /// The routed entries (T tokens x K picks, entry e = t * K + k) grouped per expert, on the device: one group
+    /// per expert used (ascending id), its blob address, its entries in entry order.  One block.
+    for (int x = 0; x < n_expert; ++x) {
+        if (cnt[x] == 0) continue;
+        grp_ptr[g] = (unsigned long long) (blobs + (size_t) x * blob);   // this expert's blob
+        grp_start[g] = pos; pos += cnt[x]; ++g;
+    }
+
+**One group per expert used, and the group covers all of that expert's entries.**  And in the kernel the row
+pointer is hoisted out of the token loop:
+
+    for (int g = blockIdx.y; g < ng; g += gridDim.y) {
+        const uint8_t* wr = (const uint8_t*) grp_ptr[g] + w_off;      // constant across the group's entries
+        for (int e = e0; e < e1; e += GRP_NC) { ... row_dot_80_sub16<...>(wr, xq, off, n, t, s, s_grid); }
+
+so a row is read once and dotted against `GRP_NC` activations at a time.  **In decode, where an expert usually
+has one or two entries, `ceil(T/4) = 1` and there is no amplification at all.**
+
+**So the mechanism is not redundant weight traffic** - and that narrows the 145-151 GB/s to the access pattern
+itself rather than to the number of bytes asked for.  The shape of it is in the same loop: a warp owns one output
+row and its 32 lanes walk the k-dimension of a **4-bit packed** row, so what the memory system sees is many
+narrow, interleaved reads of a layout built for `Split<T>` decoding rather than for wide coalesced loads.
+
+**Which is where the decode line now stands**: the s27 family is a proven negative (8dq), the gather is a
+refutation (here), and what is left is the per-row read pattern of `row_dot_*`.  **`STRATA_VERIFY_PROFILE` cannot
+be used to measure it** (it disables six optimisations, 8dp), so the next step is a standalone bench of that
+kernel rather than a profile of the engine - the shape `bench/micro/wmma_i8_rate.cu` already has.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
