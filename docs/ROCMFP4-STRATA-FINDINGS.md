@@ -5496,5 +5496,39 @@ implementation for another rather than a switch.
 covered: 8df asked whether any *flag* helped and found none, and the answer was in an arithmetic codebook that
 could be a table.
 
+### 8du. The same substitution in both dot paths - +30% on type 100, proven by a before/after hash
+
+8dt converted `vec_dot_rocmfp4_fast_q8_1` (type 101).  Grepping for the arithmetic codebook found three more
+users, and two of them are the same shape:
+
+| site | what it is | outcome |
+| --- | --- | --- |
+| `iq_kernels.cu:492` | `vec_dot_rocmfp4_q8_1` - **type 100** | **converted, +30%, hash proven** |
+| `iq_kernels.cu:2804` | `S27<101>`, the specialisation 8dq added for the v2k path | converted |
+| `iq_kernels.cu:2047`, `dequant_bf16.cu:60` | the **dequant** paths, one `rocmfp4_code` a value | not converted - a scalar shape, not the dp4a one |
+
+**Type 100's dot is structurally the same as 101's** - two accumulators, one per nibble group - so the
+substitution is the same.  **And this time the before/after hash was taken, by stashing the edit so `HEAD`'s
+version (101 converted, 100 not) built the bench:**
+
+| type 100 | GB/s | ms | hash |
+| --- | --- | --- | --- |
+| before (arithmetic codebook) | **128.2** | 1.380 | `e9ba07087d62fdea` |
+| **after (table)** | **166.3** | 1.064 | `e9ba07087d62fdea` - **unchanged** |
+
+**+30% and bit for bit the same outputs.**  And with both restored, the full gate set on the shipping pack:
+
+| gate | result |
+| --- | --- |
+| 8,191-token greedy stream | **byte-identical to the record** |
+| `native_expert_parity --synthetic q4_K/q4_0_rocmfp4_fast` | **0 failures**, `gpu rel 1.24e-02` unchanged |
+| bench 12/100 | 167.2 GB/s, hash `e9ba07087d62fdea` |
+| bench 12/101 | 172.6 GB/s, hash `0ec05e792c5e6964` |
+
+**So the two dot paths that carried an arithmetic codebook now carry a table, and neither changed a bit of
+output.**  The dequant sites are left alone deliberately: they are per-value scalar loops in the sub-1024 chunk
+path (8ax's `stream_all_min()`), not the dp4a inner loop, and converting them is a different change with a
+different shape - and so far unmeasured.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

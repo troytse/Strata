@@ -489,9 +489,10 @@ __device__ __forceinline__ float vec_dot_rocmfp4_q8_1(const void* __restrict__ v
 #pragma unroll
     for (int i = 0; i < VDR_Q4_0; ++i) {
         const int v = rocmfp4_load_i32(bq4->qs, iqs + i);
-        sumi0 = ggml_cuda_dp4a(rocmfp4_codebook_pack4(v & 0x0F0F0F0F), get_int_b4(bq8_1->qs, iqs + i), sumi0);
-        sumi1 = ggml_cuda_dp4a(rocmfp4_codebook_pack4((v >> 4) & 0x0F0F0F0F),
-                               get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi1);
+        // (findings 8dt) one hardware byte-permute for both nibble groups, as the fast type's dot now does
+        const int2 cv = rocmfp4_table_lookup(v);
+        sumi0 = ggml_cuda_dp4a(cv.x, get_int_b4(bq8_1->qs, iqs + i), sumi0);
+        sumi1 = ggml_cuda_dp4a(cv.y, get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi1);
     }
     return __low2float(bq8_1->ds) * (rocmfp4_scale(bq4->e[0]) * sumi0 + rocmfp4_scale(bq4->e[1]) * sumi1);
 }
@@ -2801,9 +2802,10 @@ template<> struct S27<101> {   // Q4_0_ROCMFP4_FAST (findings 8dp): the s27 fami
         int sumi = 0;
 #pragma unroll
         for (int i = 0; i < VDR_Q4_0; ++i) {
-            sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4(r.v[i] & 0x0F0F0F0F), get_int_b4(bq8_1->qs, iqs + i), sumi);
-            sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4((r.v[i] >> 4) & 0x0F0F0F0F),
-                                  get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi);
+            // (findings 8dt) the same substitution as vec_dot_rocmfp4_fast_q8_1
+            const int2 cv = rocmfp4_table_lookup(r.v[i]);
+            sumi = ggml_cuda_dp4a(cv.x, get_int_b4(bq8_1->qs, iqs + i), sumi);
+            sumi = ggml_cuda_dp4a(cv.y, get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi);
         }
         return __low2float(bq8_1->ds) * r.d * ((float) sumi);
     }
