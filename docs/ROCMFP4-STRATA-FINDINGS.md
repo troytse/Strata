@@ -6267,5 +6267,26 @@ pack-format change; criterion (1) needs a kernel-geometry change that the regist
 **Neither is a phase that was missed, and both are larger than anything this session landed** - the three
 decode wins were x1.061, +30% on one kernel and a no-op, and the prefill win was +1.8%.
 
+### 8er. The deliverables are current again - and the two files changed only in their comments
+
+The `Containerfile`'s MEASURED STATE block and `start.sh`'s env block were both written at 8do, so they
+predated every change this session made.  Both are now current, and **both changes are comment-only, which was
+checked rather than assumed**: the non-comment content of each file is byte-identical to the copy on the host -
+`diff` of `grep -vE "^\s*#"` on both sides is empty (29 lines for the Containerfile, 95 for start.sh), and
+`bash -n` passes on the script.  **So no rebuild behaviour changed.**
+
+**What was added:** six wins compiled in and needing nothing (the four from this session, named with their
+numbers, plus 8do's two), the re-measured 8K row at ~1,086 with the four rows that were *not* re-measured marked
+as pre-change rather than quoted fresh, the decode step 60.3-61.1 -> 55.6-56.3 ms, the depth decay at -4.8%
+with the note that the 20% this file used to quote is not reproducible, **the owner's 8ea decision** (an opt-in
+is a sanctioned category, off by default, checked by 8bg's protocol; criterion (5) still governs everything on),
+and **the second opt-in** - `STRATA_PF_FUSED_F16`, with its measured 31% regression and the 544 bytes of spill
+that explain it, marked NOT to be enabled expecting a win.
+
+**And the host now carries all three deliverables, md5-verified on both sides**:
+`Containerfile` `a8ba9a731fe12e86ab3d0e3157b34987`, `start.sh` `d799f5a5e421bb9aabd808aeecc530a4`, and the engine
+`edba88460ccf723c188460fe238effd5` synced at 8ei.  **The image still needs its `podman build` for the engine to
+take effect** - owner-side, and not run here.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
