@@ -6099,5 +6099,37 @@ it, and only an instrument inside it tells you what the time is.**
 GPU part is charged to `kPfPle` (91 ms) separately.  That is the next thing to split, and it is the same two-mark
 change.
 
+### 8em. The tail split, and what a mark inside the layer loop actually measures
+
+8el left the tail (420 ms) open.  Two more marks - `kPfCmbPle` before `ple_land()` and `kPfCmbJoin` before the
+issuer join - split it:
+
+| phase | ms | % |
+| --- | --- | --- |
+| `combine kernels` | 463 | 6.4 |
+| **`combine tail`** | **437** | **6.0** |
+| `combine ple` | **0** | 0.0 |
+| `combine join` | **0** | 0.0 |
+
+**So the PLE landing and the issuer join are both free at the mark level** - the PLE's GPU work is charged to
+`kPfPle` separately (68 ms this run), and the join reports 0 ms in the header line as well.  **437 ms is all in
+the region before `ple_land()`.**
+
+**And that region is not the cvec, which is what 8el guessed it was.**  Reading the nesting: `kPfCmbTail` is
+recorded at indentation 16, **inside the layer loop**, while `kPfCmbPle` and `kPfCmbJoin` are at indentation 8,
+after it closes.  So from the second layer on the mark order is
+`... kPfCmbK(l), kPfCmbTail(l), kPfHc(l+1) ...` - **and the timer charges each interval to the phase of the FIRST
+mark, so `kPfCmbTail` is charged the per-layer transition into the next layer, 48 times at about 9 ms each.**
+
+**Which also rules the cvec out on its own terms**: `if (steered && !cv_fused) cvec_apply(...)` needs `steered`,
+which needs `cvec().covers(l)` - a control vector actually loaded - and this pack has none; and when one is
+loaded, `cv_fused` fuses the pass into the norm write anyway.
+
+**So the honest reading of the split is**: `combine`'s head is 0, its kernels are 463 ms of real `Dm` traffic, and
+what follows them is a 437 ms **per-layer transition** rather than a second kernel.  **And the general lesson is
+the one 8el and this round have both run into from different sides: marks placed by hand measure the code between
+them, so a mark inside a loop measures whichever code happens to follow - which is why the interval, and not the
+label, is what a phase name should describe.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

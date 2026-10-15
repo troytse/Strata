@@ -2012,12 +2012,12 @@ enum PfPhase { kPfStart, kPfHc, kPfGdn, kPfQsa, kPfQsaIdx, kPfQsaSel, kPfQsaAttn
                // (findings 8el) the combine window split: 8ei found it charged 920 ms while the kernels inside it move
                // a few MB, so these two separate the kernels from the tail and let the remainder be named as the wait
                // it is.  Diagnostic only - with STRATA_PREFILL_TIMING unset, mark() returns at once.
-               kPfCmbK, kPfCmbTail, kPfCount };
+               kPfCmbK, kPfCmbTail, kPfCmbPle, kPfCmbJoin, kPfCount };
 const char* const kPfNames[kPfCount] = {"embed+steps", "hc read", "gdn", "qsa proj", "qsa indexer", "qsa select",
                                         "qsa attn", "router+shared", "host grouping", "gather", "wait copy", "dequant",
                                         "gemm gate/up", "gemm down", "combine", "ple", "kv stage", "gdn conv+gates",
                                         "gdn recurrence", "gdn out proj",
-                                        "combine kernels", "combine tail"};
+                                        "combine kernels", "combine tail", "combine ple", "combine join"};
 struct PfTimer {
     bool on = std::getenv("STRATA_PREFILL_TIMING") != nullptr;
     std::vector<cudaEvent_t> ev;
@@ -4171,7 +4171,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     strata::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
             }
         }
+        pt.mark(kPfCmbPle, cs);    // (8el) the cvec and the layer loop's tail are behind us; this is the PLE landing
         if (!ple_land()) return false;   // a stage that ends before layer 1: the rows land anyway, the next gather starts
+        pt.mark(kPfCmbJoin, cs);   // (8el) and this is the issuer join, the one component the code itself calls serialising
         if (issuer.joinable()) {
             // 8bv: time the join itself - `iss_ms` above is what the issuer thread accumulated INSIDE itself (and,
             // like PLE, it is not per request).  This one is: the join is the chunk's only component in the
