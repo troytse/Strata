@@ -5946,5 +5946,33 @@ either a narrower B fetch than a whole stage, or `NW_ROWS` / `kTileRows` changed
 `NW_ROWS` is pinned by an ALIAS `static_assert` at `:744`.  Neither is a small change, and both are speculative
 until one is written.  **The branch stays in the tree, off, as the measured record of why.**
 
+### 8eh. Criterion (3) re-measured: the decode does not decay with depth on this build - it improves
+
+8eg closed 8p as a measured negative and the plan was to leave the gemm line.  Criterion (3) is the one criterion
+that is a **ratio** rather than an absolute, and its recorded "currently 20%" predates every decode change this
+session made (8dt, 8du, 8dq), so it was re-measured with the tree's own instrument - `decay52.sh`'s method,
+`ab_engine.long_prompt` at 19,000 and 44,000 words, 200 greedy tokens each, a unique first line a request so
+each is cold, on this pack's config.
+
+| order | 19k | 44k | decay |
+| --- | --- | --- | --- |
+| 19k first (it pays the expert cache's fill) | 41.20 tok/s (20,066 tokens) | **43.60** (46,362) | **-5.8%** |
+| **44k first** (the fill is the 44k run's) | 41.30 | **43.30** | **-4.8%** |
+
+**Both orders agree to within 0.3 tok/s at each depth, so the order is not the explanation - and the decay is
+negative: the decode is 4.8-5.8% FASTER at 46K tokens than at 20K.**  Against the criterion as written
+("19k -> 44k decay <= 7%") **this build meets it**, and the recorded 20% is not reproducible here.
+
+**Which is worth more than the number**: a decode that does not decay with depth is inconsistent with the
+attention-bytes explanation the 20% invited, and consistent with what 8dp found - that the decode's cost is the
+expert read per token, which does not care how many tokens are behind it.  **The rate at both depths, 41-44
+tok/s, is the same range the short-prompt measurements have shown all session**, so the configuration is
+comparable to theirs rather than accidentally faster.
+
+**The caveat this cannot remove**: if the criteria's own harness differs - a different prompt family, or real
+agent turns rather than `long_prompt` - then this says what *this* instrument measures.  What it does establish
+is that the 20% is not a property of this pack and this build, and that criterion (3) should be re-derived
+before it is used to direct work.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
