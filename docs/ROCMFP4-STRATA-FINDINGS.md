@@ -7330,5 +7330,31 @@ about criterion (1):
 therefore the residency configuration - `--expert-cache`, the profile, and whatever sets the cache's size - and it
 is the first time this session has had a bottleneck with a magnitude that matches the criterion.
 
+### 8fx. The cache is full and the host time is still there - so it is the chunk's own grouping, not misses
+
+8fw read 5,349 ms of host expert streaming out of a 7,118 ms prefill.  **The obvious explanation - a cache too
+small - is wrong, and the engine says so on the same startup:**
+
+    expert cache auto: 90.37 GiB free, 700 MiB reserved (+0 MiB for the draft head) -> 24576 slots
+    expert cache 24576 slots, 62.11 GiB of VRAM; policy is ...
+    pre-filled 24576 of 24576 slots from the profile in 21.9 s (3045 MB/s); slot 0 verified
+
+**All 24,576 slots - the whole expert set - are resident and pre-warmed from the profile.**  And the same run's
+prefill still reports *"experts streamed 1232 (0 by DMA, host 5349.0 ms), resident 23344"*, with **`0 by DMA`**:
+the 1,232 that were not served from the cache came over the **host** path.
+
+**So the two are different mechanisms.**  The cache and the token graph serve the *decode*; the *chunk* has its own
+grouping, which reads expert data from the `--mmap-experts` mapping on the host - which is the phase table's own
+`host grouping` row, the one this session has never been able to attribute.  **Two consequences:**
+
+- **the lever is not the cache size** - it is already at the full set, and the warning beside it (62.11 GiB of
+  cache against 26.49 GiB of host memory available) says raising it further is not available anyway;
+- **the lever is the chunk's grouping path**, which is host-side and measured at 5,349 ms - **75% of the chunk** -
+  and which no kernel search would ever have found, because it is not a kernel.
+
+**And it explains the shape of the whole session's failure to close criterion (1)**: every search run so far -
+8l's gates, 8l's tables, 8fp/8fq/8fr's env surface, 8fs's build-time flags, and the phase timer itself - looks at
+what the GPU runs.  **The bottleneck is what the host does before the GPU can.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
