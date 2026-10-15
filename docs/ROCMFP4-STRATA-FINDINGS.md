@@ -6961,5 +6961,33 @@ change can be **verified bitwise by `gr_parity` and timed by `fused_gr_bench` be
 which is exactly what 8fk did not do, and why it had to discover a correctness break through the draft
 acceptance.
 
+### 8fm. The engine is 2.5x its own kernel at every T - so it is a shape difference, not a wait
+
+8fl found the engine 1.8x `fused_gr_bench` at one point and offered two causes: a wait the stamps absorb, or a shape
+difference.  **The ratio across T separates them** - a wait is additive, so it would make the ratio FALL as the
+kernel's own cost grows; a shape or configuration difference is multiplicative and would hold it constant.
+
+| tokens a window | engine, us a call | the instrument | **ratio** |
+| --- | --- | --- | --- |
+| 1.94 | 104 | 40.6 (T = 2) | **2.57** |
+| 3.70 | 115.5 | 55.4 (T = 4) | **2.08** |
+| 5.41 | 180 | 66.7 (T = 5) | **2.69** |
+
+**Roughly constant, so the engine's call does about two and a half times what the instrument's does - not the same
+work plus a fixed wait.**  Which takes back the direction 8fl leaned: the 10.57 ms a window is not 5-6 ms of
+kernel plus 5 ms of hidden wait; it is the engine's own call being systematically larger than the one the bench
+builds.
+
+**What the bench does not model, and therefore the candidates**: its `GrMulti` is filled from its own fixture, so
+the flags the engine sets (`apply`, `inject`, the q8 image, `xn` staging) may differ per call; the engine's window
+is the verify window, whose token count is `tokens a step` plus the roots the steps above assume; and the engine
+has a *second* read per layer - the head's, at `verify.cpp:1107`'s neighbour - which the rows may share.  **Pinning
+it means running the bench at the engine's exact flags, which is now a matter of editing its fixture rather than
+porting an instrument.**
+
+**And what is already clear from the constancy is that the hyper-connection should not be treated as a 21% phase
+with 1.7x of headroom until that difference is explained**: at the instrument's 55 us the phase would be 5.3 ms, or
+11% of the window, and the remaining 5.3 ms belongs to whatever the engine's call is doing that the bench's is not.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
