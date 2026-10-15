@@ -6042,5 +6042,33 @@ agent turns), the four sites it found are all dealt with, and the remaining 5-9%
 the word assembly.  What is left there is the block layout itself - 17 bytes a block is odd by construction, and
 changing it changes the pack format rather than the kernel.
 
+### 8ek. Criterion (4)'s rows, against what this session actually measured
+
+Criterion (4) is "official-vocabulary rows do not regress", and the rows are at this document's `:36`:
+**8K = 1,159 prompt / 53.14 output; 128K = 1,299 / 50.72.**  Against the measurements this session has taken,
+without a new run:
+
+| row | target | measured | ratio | state |
+| --- | --- | --- | --- | --- |
+| **8K prefill** | 1,159 | **~1,086** (8dw's six: 1074.50 1080.85 1082.30 1088.63 1091.19 1093.62, median **1,085.5**; the needle run's 1,091.34) | **94%** | 6% short |
+| **8K decode** | 53.14 | **55.6 - 66.6** (the server's short-prompt medians, 200 tokens) | **105-125%** | **met** |
+| 128K prefill | 1,299 | ~908 (the 111K ladder row, default path) | 70% | far |
+| 128K decode | 50.72 | ~42-45 (the deep rows) | ~85% | not met |
+
+**So the decode half of criterion (4) is the one criterion row this session moved across its line**, and it is
+worth naming which change did it: 8dt/8du's table lookup, which took the down kernel from 137 to 173 GB/s and a
+decode step from 60.3-61.1 to 55.6-56.3 ms.  **The prefill half is 6% short**, which is the same 6% 8dw's +1.8%
+was chipping at - and it is the row to watch, because it is the only one of the four that is close.
+
+**And the 8K prefill row is where 8eg's negative lands**: 8p was the lever for `gemm gate/up`, 31.7% of the
+shallow prefill, and it is unavailable - not because its arithmetic is wrong but because the kernel has no
+register room for the wider fragment.  **The 6% this row needs is exactly the kind of number 8p would have
+covered, and it cannot.**
+
+**One caveat on the table**: these rows come from different instruments than the criteria's own - 8dw's prefill
+samples are the CLI's own `prefill ... tok/s` line at 8,191 tokens, and the decode figures are the server's
+`predicted_per_second` over 200 tokens.  **If the criteria's harness differs, this says what these instruments
+measure**; what it establishes is which row is close, which is across, and which is not.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
