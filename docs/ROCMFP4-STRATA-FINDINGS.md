@@ -5579,5 +5579,47 @@ retries every 3 s until its 1800 s timeout, **with the engine already loaded and
 lost to exactly that, and the wasted time was compounded by re-issuing the same wait instead of inspecting the
 process state - which is what found it.
 
+### 8dw. The same substitution in the fused prefill decoder: +1.8% at 8K, bitwise, and what proved it
+
+8dt/8du converted the two decode dots.  Grepping the prefill for the same arithmetic found it again - and in a
+branch where **every neighbouring type already uses a table**:
+
+    } else if constexpr (T == T_IQ4_XS || T == T_IQ4_NL) {
+        for (int k = 0; k < 4; ++k) table16(w[k], kv, q[k], q[4 + k]);          // the perm-based table
+    } else if constexpr (T == T_Q4_0_ROCMFP4 || T == T_Q4_0_ROCMFP4_FAST) {
+        for (int k = 0; k < 4; ++k) q[k]     = rocmfp4_codebook_pack4(w[k] & 0x0f0f0f0fu);      // arithmetic
+        for (int k = 0; k < 4; ++k) q[4 + k] = rocmfp4_codebook_pack4((w[k] >> 4) & 0x0f0f0f0fu);
+    } else {   // Q2_0
+        ... __byte_perm ...                                                     // also a table
+
+**Eight arithmetic codebook passes per 32-value block**, on the down type 101 that this pack routes through the
+fused path (`prefill fused iq: ... gate/up 12, down 101`) - and the down tensors are 22.9% of the model.  The
+substitution is 8dt's, verbatim: one `rocmfp4_table_lookup(w[k])` per word gives `.x` for the low nibbles and
+`.y` for the high ones, so the two loops become one.  Both launch paths share this `convert<T>` (the comment
+above it warns that `native_w11_kernel`'s `STRATA_NW_D` chain dispatches it too), so one site was enough.
+
+**What proved it is stronger than the benchmark: the greedy stream.**  A prefill change moves the first token,
+because that token depends on the whole 8,191-token prompt going through this decoder - and the stream is
+**byte-identical to the record**.  `hip_prefill_fused_iq` also passes, and its pair table does contain
+`{Q4_K, Q4_0_ROCMFP4_FAST}` (line 661), so the run that printed "prefill fused MoE (native formats) parity
+passed" covered this pack; `hip_prefill_mmq_parity` passes as well.
+
+**And the measurement**, two engines alternating (6 samples an arm, 8,191 tokens, production config):
+
+| | prefill tok/s |
+| --- | --- |
+| before (`1b79d10867f9`, arithmetic) | 1064.29 / 1080.30 / 1075.37 / 1066.82 / 1065.68 / **1042.10** |
+| **after (`ab21371aafc8`, table)** | **1093.62 / 1082.30 / 1091.19 / 1074.50 / 1088.63 / 1080.85** |
+
+**median 1066 -> 1085, +1.8%, with the two ranges (1042-1080 and 1074-1094) almost disjoint.**  Small, and
+consistent with the down being one part of one kernel - but it is on the prefill side of the ledger, where this
+session had so far only corrected numbers rather than improved them.
+
+**Two methodology notes, both paid for here.**  The first A/B was lost because the engine prints its timing with
+`std::printf` - **stdout, not stderr** - and the harness discarded stdout; the line is `%-24s` of "prefill", so
+`^prefill` matches the *startup* line too and only `tokens in .* tok/s` identifies it.  And the second engine had
+to be rebuilt after `git checkout HEAD -- src/prefill/moe_fused_iq.cu` in the container discarded the edit: **the
+source of truth is the Mac tree** (AGENTS 3d), the container is a build copy, and the fix was to re-`scp` it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

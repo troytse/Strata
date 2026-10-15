@@ -435,9 +435,15 @@ __device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* 
         // NOTE: BOTH launch paths must dispatch this type (native_w11_kernel's STRATA_NW_D chain too); missing it
         // there silently reads the 17-byte block as IQ4_NL's 18 and decodes the whole model to zeros.
 #pragma unroll
-        for (int k = 0; k < 4; ++k) q[k] = (uint32_t) strata::kernels::rocmfp4_codebook_pack4(w[k] & 0x0f0f0f0fu);
-#pragma unroll
-        for (int k = 0; k < 4; ++k) q[4 + k] = (uint32_t) strata::kernels::rocmfp4_codebook_pack4((w[k] >> 4) & 0x0f0f0f0fu);
+        for (int k = 0; k < 4; ++k) {
+            // (findings 8dw) one hardware byte-permute per word yields both nibble groups, which is what
+            // table16 does one branch above for IQ4_NL and __byte_perm does one branch below for Q2_0 - the
+            // arithmetic codebook was the odd one out in this same function.  Bitwise: 8dt/8du's proof, and the
+            // lookup reads only bits 0-3 of each byte, so the masks the two calls needed are redundant.
+            const int2 cv = strata::kernels::rocmfp4_table_lookup((int) w[k]);
+            q[k] = (uint32_t) cv.x;
+            q[4 + k] = (uint32_t) cv.y;
+        }
         s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[4] & 0xff));
         s1 = T == T_Q4_0_ROCMFP4_FAST ? s0 : strata::kernels::rocmfp4_scale((uint8_t) ((w[4] >> 8) & 0xff));
     } else {   // Q2_0: code - 1 via a byte table {-1, 0, 1, 2}
