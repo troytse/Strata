@@ -7389,5 +7389,65 @@ does not exist.  **The 32% to halogen is inside the GPU timeline and is not a ho
 a table entry, a build flag or an env switch** - the six searches this session ran, each of which has now been
 closed by measurement rather than by argument.
 
+### 8fz. The occupancy knob is documented with a 26% spread and the default beats every value of it
+
+8by named the register budget as the wall that stops 8p, and 8bu had shown the mechanism is latency rather than
+registers.  **The source carries the occupancy experiment itself, with numbers**, at `moe_fused_iq.cu:1178`:
+
+    // gfx1151 (20 WGPs), 8192 tokens x top 10, IQ3_S / IQ4_NL, one layer:
+    // 1 block per WGP 60.7 ms, 2 44.7, 3 49.9, 4 45.2
+    // (the same work items and arithmetic: the results do not change).  STRATA_PF_OCC=N sets the blocks per WGP
+
+**A 26% spread on the phase that is 33.2% of the chunk** - and the comment says the results do not change, so it
+would have been adoptable.  **It is a null, and cleanly so**: the same 8,191-token prompt, forcing each value:
+
+| `STRATA_PF_OCC` | prefill |
+| --- | --- |
+| **default** | **1,103.80 tok/s** |
+| 1 | 1,013.36 (-8.2%) |
+| 2 | 1,080.68 (-2.1%) |
+| 3 | **266.15 (-76%, an LDS cliff)** |
+| 4 | 1,092.73 (-1.0%) |
+
+**Every forced value is worse than the default**, so whatever the engine computes (and it is not the occupancy
+API's answer of 1, which the comment says is the 60.7 ms case) is already at or past the optimum.  **The occupancy
+axis is closed, and it is closed by the default rather than by a switch.**
+
+**Which strengthens 8by's conclusion rather than weakening it**: the register budget is the wall, the occupancy
+that budget allows is already the best one, and the epilogue's 21.4% of `gemm gate/up` has no route left that this
+project's own knobs open.
+
+### 8ga. Criterion (1), as a handover
+
+**What is established.**  The prefill is GPU-bound - `GPU timeline 7230 ms` against `wall 7232 ms`, with the
+5,515 ms of host expert staging running concurrently and no host waiting in the breakdown (8fy).  The phase table
+is complete and stable: `gemm gate/up` **33.2%**, the `gdn` cluster **~28%**, `qsa attn` **10.1%**, `hc read`
+**8.3%**, `qsa proj` **6.7%**, the two `combine` rows **12.2%**, everything else under 4%.  Every one of those has
+been read against the rate the engine itself achieves on that work - 8c/8d/8e for the experts, 8eo for the
+hyper-connection (25-33 TFLOP/s), 8ep for `qsa proj` (14.4 TFLOP/s, the engine's own dense figure), 8aw and 8et
+for `qsa attn` (678 ms isolated against 730 in the phase), 8el/8bw for `combine` - **and each is at its bound.**
+
+**What is not explained.**  The 32% between this engine's 1,106 and halogen's 1,485 on the *same* file (8fv).  It
+is **not** the weights (0.1% between a 4.5-bpw and a 3.4-bpw pack, 8fw), **not** the host (8fy), **not** a runtime
+gate or the arch tables (8l), **not** the env surface (8fp/8fq/8fr), **not** the build-time flags (8fs), **not**
+the residency configuration (the cache is the full 24,576 slots, 8fx), and **not** occupancy (8fz).  **Eight
+searches, each closed by measurement.**
+
+**What would be needed to continue, in the order I would try them:**
+
+1. **a working kernel profiler.**  8b says none works here, and every remaining question - the 31% that the `gdn`
+   phase loses around a kernel measured at 85% of ceiling (8g), and the same 31% on every dense projection it
+   serves - needs one.  **Its three named candidates were never separated** (the per-chunk dequantisation of the
+   pack's quantised projections, the f32-to-f16 widening of the activations, and the launch gaps).
+2. **a register-budget rewrite of the fused gate/up kernel.**  8p's route (decode the weights into the WMMA's
+   fragments with the scales applied during the decode) removes the epilogue's 8.1% of operand loads and 13.3% of
+   arithmetic at once (8bx), and it is blocked only by 544 bytes a thread of spill (8eg).  8by wrote the change
+   down as a spec; it needs someone to find 32 registers, not to discover the mechanism again.
+3. **a model-side change.**  The format is worth 0.1% here (8fw), so nothing about the pack will close a 32% gap.
+
+**And the honest reading of the objective**: criteria (3) and (5) are met, (4)'s decode row is met and its 8K
+prefill row is at ~95%, and (1) and (2) are **not** met and are **not closable by the engine's own knobs** - which
+is now a conclusion backed by eight searches rather than an opinion.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
