@@ -6358,5 +6358,39 @@ applies to it exactly as it did before.
 **A durable by-product**: the project now has a HIP build of that harness, so the question "what does this kernel
 cost in isolation" is a command rather than a port, for this and any later change to it.
 
+### 8eu. The attention's cost is the gather's locality - 1.83 ns a pair contiguous against 2.8-3.7 scattered
+
+8et ported the instrument; this uses it.  Seven shapes, one layer each, int8 pools, the harness's selections
+shaped like the prompt path's, 3 reps:
+
+| ctx | queries | ms | cells a query | pairs | **ns a pair** |
+| --- | --- | --- | --- | --- | --- |
+| 1500 | 1500 | 4.111 | **1500 - every cell** | 2.25 M | **1.83** |
+| 2048 | 2048 | 7.652 | **2048 - every cell** | 4.19 M | **1.83** |
+| 2100 | 256 | 1.722 | 2,051 of 2,100 | 0.53 M | 3.28 |
+| 4096 | 4096 | 23.416 | 2,051 of 4,096 | 8.40 M | 2.79 |
+| 8192 | 2048 | 14.975 | 2,051 of 8,192 | 4.20 M | 3.57 |
+| 8192 | 8192 | 56.486 | 2,051 of 8,192 | 16.80 M | 3.36 |
+| 16384 | 4096 | 30.788 | 2,051 of 16,384 | 8.40 M | 3.66 |
+
+**The split is exactly where the indexer's `top_k = 2048` is**: at a context the selection can cover completely the
+gather is contiguous and costs **1.83 ns a (query, cell) pair, twice, to the digit** - and once the context is
+longer than the top-k it becomes a scattered 2,051-of-many and costs **2.79 to 3.66**, i.e. **1.5x to 2.0x**.  A
+second-order term sits on top: fewer queries is worse (2,048 queries at ctx 8,192 is 3.57 against 8,192 queries'
+3.36), which is occupancy rather than locality.
+
+**So the phase's cost is `queries x min(top_k, ctx) x ~3 ns`, and the ~3 is the gather's locality.**  Which makes
+the lever concrete and new: **if the selected cells reached the kernel in an order that made the gather
+near-contiguous, the per-pair cost would move from ~3.4 to ~1.83** - the phase from 709 ms to about 383, **4.5%
+of the shallow prefill**, right beside the 6% the 8K criterion needs, and **not subject to the 256-VGPR cap that
+8eg hit** because it changes the order cells are visited in rather than the kernel's register budget.
+
+**Two things this measurement does NOT establish, and they are the next step.**  Whether the real path's
+selection ids already arrive sorted - the harness's are "the 2,051 widest, a recent window plus older cells that
+drift slowly", which says something about locality across neighbours but nothing about order within a query.  And
+what sorting them would cost: a top-k over 8,192 cells a query is not free, and if the selector already walks
+blocks in order the fix may be to preserve that order rather than to impose one.  **Both are answered by the same
+instrument, by giving it sorted ids and re-running the seven shapes.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
