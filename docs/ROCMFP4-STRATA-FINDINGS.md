@@ -6654,5 +6654,35 @@ acceptance: `p-min`/`n-max` take the acceptance 0.813 -> 0.966 and the throughpu
 mechanism now named: **the acceptance is not one number, it decays along the chain, so a gate that raises the
 average can lower the yield at the end of it.**
 
+### 8fd. The draft gate sweeps too - the yield saturates at about 2.5 tokens a step whatever it is set to
+
+8fc closed the draft road through `--spec`; `--spec-min-p` is the other half of it - the gate that decides how
+far along the chain a draft has to be before it is kept - and it had only been swept under the production
+sampling config, not under the greedy long-prompt regime criterion (2) is written about.  At 20,000 tokens,
+greedy:
+
+| --spec-min-p | tok/s | tokens/step | ms a step | drafts a step | **acceptance** |
+| --- | --- | --- | --- | --- | --- |
+| 0.0 | 40.90 | 2.53 | 61.8 | 3.05 | **50.0%** |
+| 0.15 | 41.80 | 2.49 | 59.7 | 2.83 | 52.7% |
+| **0.35** (production) | 45.00 | 2.59 | 57.5 | 2.43 | 65.5% |
+| **0.50** | **46.30** | 2.52 | **54.3** | 1.95 | **77.7%** |
+| 0.70 | 43.80 | 2.11 | 48.1 | 1.28 | 86.5% |
+
+**The gate works exactly as advertised** - the acceptance rises monotonically 50.0 to 86.5%, the drafts a step
+fall 3.05 to 1.28, and the step gets cheaper, 61.8 to 48.1 ms.  **And it buys nearly nothing**: `tokens/step` is
+2.5 throughout and only gives way at 0.70, so the product peaks at min-p 0.50 with **46.30 against production's
+45.00, 2.9%, inside this workload's spread.**
+
+**So the gate is a one-for-one trade of drafts against acceptance, and the yield is pinned near 2.5 tokens a step
+however it is set.**  That reproduces the pit index's "raising MTP acceptance: the gate works, the throughput
+falls" from a third direction, and it **confirms 8fc's mechanism**: the acceptance is not one number but a decay
+along the chain, so a gate that raises the average shortens the chain by as much as it improves it.
+
+**With that, every engine-side parameter in the criterion's regime has been swept** - `--spec` (peaks at 4, 8fc),
+`--spec-min-p` (peaks at 0.50, here), `--lookup-chain` (inert, 8dp) - **and the decode's long-prompt rate is the
+drafter's yield, which they do not move.**  A 3% `--spec-min-p` change would in any case not be criterion-
+(5)-neutral, since it changes which drafts are kept and therefore the tokens.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
