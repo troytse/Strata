@@ -7502,5 +7502,28 @@ everything landed:
 greedy and 70 sampled.  **The arm that isolates `EXPERT_V2K` on this workload is still running** (33 of 92 points
 in the first twelve minutes), and this entry reports what is measured rather than what is expected.
 
+### 8gd. Criterion (2) on its own instrument: a median of 47.4 tok/s over 23 real agent turns
+
+8gc got the instrument running; this is the run that finishes.  **`agent_turns_bench.py` with one arm, one round,
+everything this session landed in the defaults** - five simulated coding-agent sessions over this repository's own
+files, 23 turns from 2,199 to 55,935 prompt tokens, consecutive turns sharing their prefix, **the agent's own
+sampling (temperature 1, top-p 0.95, top-k 20, a fixed seed), 256 new tokens a turn**:
+
+    base       median decode   47.4 tok/s
+
+**Per turn the range is 37.8 to 62.9**, and the two deepest prompts in the set are the two slowest
+(55,935 -> 37.8, 39,914 -> 39.2) while the short ones run 52 to 63.
+
+**So criterion (2) stands at 47.4 against its 70** (sampled) - 68% - and this is the first figure in the session
+that comes from the criterion's own instrument, on the criterion's own workload, with the criterion's own sampling.
+The document's earlier ~44.6 came from half a session of a two-arm A/B; **the 47.4 is a full pass and is the number
+to quote.**
+
+**Two notes worth keeping.**  The two-arm form of that harness is fragile in a way the one-arm form is not: the
+earlier A/B lost a server between arms, and `ab_engine.wait_ready` then sat in its 1,800-second timeout with the
+log silent - **a dead server must be looked for (`ss -ltn`), not waited on.**  And the harness writes
+`agent_turns_bench.jsonl` into the working directory, which shows up as an untracked file in the source tree and
+should be removed when the run is collected.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
