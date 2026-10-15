@@ -6989,5 +6989,39 @@ porting an instrument.**
 with 1.7x of headroom until that difference is explained**: at the instrument's 55 us the phase would be 5.3 ms, or
 11% of the window, and the remaining 5.3 ms belongs to whatever the engine's call is doing that the bench's is not.
 
+### 8fn. The 2.5x is a format difference, not an inefficiency - and the bench does not model the production path
+
+8fm left a constant 2.5x between the engine's hyper-connection call and `fused_gr_bench`'s, and proposed pinning it
+by running the bench at the engine's flags.  **Reading both call sites first killed the hypothesis that was doing
+the explaining.**
+
+**The bench's `T` really is `n_tok`** (`fused_gr_bench.cpp:118`, `K::fused_gr_read_multi(a, T, dxn, s)`), and
+**the engine really does pass the window's own count** (`verify.cpp:976`, `n = te - tb`).  So the "engine reads all
+eight slots" reading was wrong - what looked like a match at the bench's T = 8 was the bench's own scaling.
+
+**And the bytes say the two are not the same measurement at all:**
+
+| | weights | bytes a call | time | GB/s |
+| --- | --- | --- | --- | --- |
+| **bench**, T = 4, apply 1 inject 1 | bf16 | 13.2 MB | 55 us | **~240 = the wall** |
+| **engine** | **Q6_K down + Q8_0 up** | **6.28 MB** | **115 us** | **~55** |
+
+**The bench's arm is on the wall, and it is reading bf16 weights through the plain fused read.  The engine's
+tensors are the pack's - `hc_*_down` is type 14 (Q6_K), `hc_*_up` is type 8 (Q8_0) - and its `q8_down`/`q8_up` are
+non-null, so `fused_gr_read_multi` takes its `launch_q8` branch before it ever reaches the kernel the bench
+times.**  Two different kernels over two different formats, with the engine reading *fewer* bytes and taking
+*twice* the time.
+
+**So the honest statement of the round**: the 2.5x is not the engine being inefficient at the bench's own work - it
+is the engine running a different one, and the instrument the last three entries leaned on does not cover it.
+**What the bench would need is the fixture the engine builds: type 14 down and type 8 up, `q8_down`/`q8_up` set,
+so that `launch_q8` is the arm being timed** - and that is an edit to `fused_gr_bench`'s fixture rather than
+anything in the engine.
+
+**And the number that stands from it is the interesting one**: the engine's hyper-connection reads 6.28 MB a call
+in 115 us, **55 GB/s**, where the same family of kernels reaches the wall on a comparable shape.  Whether that is
+the Q8 path's own cost or a defect in it is exactly what the fixture change answers, and it is the first question
+in this line that a single edit can settle.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
