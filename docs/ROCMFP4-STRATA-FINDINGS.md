@@ -4965,5 +4965,47 @@ inside the tensor-core path.  **That is a real question, and it is a different o
 verifier's first use replaced a comment's assertion ("254/256 queries the same") with a table that separates two
 mechanisms, locates the one that matters for the output, and says which of the two a fix would have to reach.
 
+### 8di. The task-level check 8bg named as "the only genuinely new part" - and the opt-in passes it
+
+8bg's acceptance table ended: *"end-to-end | tokens will differ; a task-level check must not regress | new, and the
+only genuinely new part"*.  That part now exists for the tensor-core scorer, and the tree already had the
+instrument: `tools/needle_bench.py` - a code word hidden in a long text at a chosen depth, asked for through the
+normal API, thinking off, greedy.
+
+**Both arms, 32k and 128k, depths 10 / 50 / 90:**
+
+| test | baseline | **+`STRATA_SELECT_WMMA=1`** |
+| --- | --- | --- |
+| 32k, depth 10 / 50 / 90 | found, 31.7 / 31.1 / 31.2 s | found, 31.5 / 30.5 / 30.6 s |
+| **128k, depth 10** | found, 133.8 s | found, **120.0 s** |
+| **128k, depth 50** | found, 135.6 s | found, **119.1 s** |
+| **128k, depth 90** | found, 119.9 s | found, **104.6 s** |
+
+**6 of 6 found on both arms, at every length and depth - so the deep-band selection difference does not cost the
+retrieval task.**  And the wall clock on the real workload: the prompts are 125,044 tokens, so the baseline's
+135.6 s is **922 tok/s** and the opt-in's 119.1 s is **1,050 tok/s**, i.e. **+13.9% end to end on a real 125K
+retrieval** - against **+19.7%** on the synthetic 111K prefill of 8de, the difference being that the needle run
+includes the sampling and the answer.
+
+**Which completes the decision material for the one opt-in this session found:**
+
+| | |
+| --- | --- |
+| synthetic prefill | **111K +19.7%, 52K +6.9%, 16K +1.0%** (8de) |
+| real 125K needle workload | **+13.9% end to end** (here) |
+| task-level check (8bg's new part) | **6/6 found, no regression** (here) |
+| decode | **unaffected** - the flag gates a function the decode never calls (8df) |
+| byte-identity | **not** - it diverges at the first token (8cz), and 8dh located the cause in the *deep arithmetic* band, i.e. the tensor-core path's 3-way bf16 split against the warp kernel's direct fp32 accumulation |
+| what it is | one environment variable selecting a kernel that is already in the tree |
+
+**And the byte-identity column is the whole of what the owner is being asked to accept**: not a wrong answer, and
+now not even a worse one on the task that this engine's deep context exists for - **but a numerically different
+one, by a mechanism that 8dh showed cannot be removed without reproducing the warp kernel's accumulation order
+inside the tensor-core path.**
+
+**That is the decision, and this document can now state it in one line**: *+13.9% on a real 125K retrieval with
+6/6 recall preserved, for a selection that differs from the current path's, caused by the arithmetic of the
+faster kernel rather than by a defect.*
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
