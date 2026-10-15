@@ -6319,5 +6319,44 @@ at a rate the engine itself measures on its work, `qsa attn` is unmeasured in is
 would measure it are a port and an instrument.  **That is a smaller and more honest claim than "every phase is at
 its bound", and it is the one this session can support.**
 
+### 8et. `qsa attn` bounded - by porting the instrument, not by modelling its bytes
+
+8es left `qsa attn` unbounded and named the two things that would bound it: a HIP port of
+`qsa_prompt_attn_parity`, or a non-perturbing in-engine mark.  **The port took one CMake target and no source
+change at all** - unlike `nvfp4_decode_bench`, whose two device attributes needed HIP's spelling, this harness
+compiled for HIP untouched:
+
+    if(STRATA_ENABLE_HIP)
+      add_executable(qsa_prompt_attn_parity_hip src/kernels/qsa_prompt_attn_parity.cpp)
+      target_include_directories(qsa_prompt_attn_parity_hip PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(qsa_prompt_attn_parity_hip PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    endif()
+
+**And it answers both open questions at once.**  Run at our chunk's shape (one layer, ctx 8,192, 8,192 queries,
+int8 pools, selections shaped like the prompt path's):
+
+    strata: STRATA_HIP_WMMA: the prompt attention on matrix cores on (gfx1151)
+    PASS int8 ctx 8192, 8192 queries: vs FP64 old 2.33e-06 new 3.96e-06 (output scale 3.58);
+          new vs old 7.93e-06 (2.1e-06 of scale); 240.897 -> 56.486 ms per chunk (4.26x)
+
+**First, the tensor-core path is the one running and it is 4.26x the FP32 kernel**, with the accuracy checks
+passing at 2.1e-06 of the output scale - so 8aw's finding is reproduced by its own instrument, and the hypothesis
+that this build silently falls back is dead.
+
+**Second, and this bounds the phase: 56.486 ms a layer, times the twelve QSA layers, is 678 ms** - against the
+phase's measured 709-769 ms, i.e. **59.1-64.1 ms a layer, 4.6% to 13.5% above the isolated kernel** (whose
+selections are shaped like the real path's but are not the same ones).  **So the engine is not losing time in
+this phase**: what it costs is what the kernel costs, and the phase is now closed the way the others were, by a
+measurement rather than by an estimate.
+
+**And what that measurement leaves is a kernel question rather than a scheduling one**: 56.486 ms for this chunk
+is about 7.3 TMAC/s, or 27-28% of 8cs's 25.8-27.3 TMAC/s int8 WMMA rate.  **But attention is not a GEMM - it
+gathers 2,051 cells a query and runs a softmax between the two products - so the instruction rate is not the
+bound the way it is for a dense tile, and saying more needs a profile rather than another ratio.**  8es's rule
+applies to it exactly as it did before.
+
+**A durable by-product**: the project now has a HIP build of that harness, so the question "what does this kernel
+cost in isolation" is a command rather than a port, for this and any later change to it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

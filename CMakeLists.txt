@@ -400,6 +400,17 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(qsa_prompt_attn_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     target_link_libraries(qsa_prompt_attn_parity PRIVATE strata_kernels CUDA::cudart)
   endif()
+  # (findings 8es) the same harness on HIP: the CMake comment above says "HIP compiles the tensor-core kernel
+  # out", but the kernel refuses only STRATA_HIP_GFX906 and carries a wmma variant for gfx11 - so the gfx1151
+  # prompt attention IS the tensor-core path, and this is the one instrument that would time it in isolation
+  # with selections shaped like the real one's.  8es left that phase unbounded rather than model its bytes,
+  # because AGENTS.md's pit index bans the implied-bandwidth arithmetic (three reversals).  This is the
+  # measurement instead.
+  if(STRATA_ENABLE_HIP)
+    add_executable(qsa_prompt_attn_parity_hip src/kernels/qsa_prompt_attn_parity.cpp)
+    target_include_directories(qsa_prompt_attn_parity_hip PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(qsa_prompt_attn_parity_hip PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  endif()
   # #512: the top-k's active-block bound (Turing's dispatch, forced on any card by STRATA_TOPK_ACTIVE_ANY) against
   # the capacity rule, selected ids bitwise
   if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA)
