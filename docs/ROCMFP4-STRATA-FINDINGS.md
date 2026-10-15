@@ -6890,5 +6890,42 @@ at 112, the same kernel reaches both, and something about their shapes - blocks,
 count at two Ks, which means either a synthetic harness for `gr_down` (small - the two kernels are self-contained
 and take a `GrMulti` struct) or a deliberately mis-tiled variant in the engine.
 
+### 8fk. The down's occupancy is one block a CU - real - and the small-tile lever that would fix it is not bitwise
+
+8fj asked for a control that separates block count from K.  Reading the launch instead found a third variable, and a
+better one: **the down kernel's dynamic shared memory.**
+
+    const size_t per_tok = (staged ? 2 * H_TILE : (size_t) tv) * sizeof(float);   // tv = TILEV = 1280 on HIP
+    const size_t smem = (size_t) ct * per_tok;                                    // ct up to kFusedGrMaxT = 8
+
+**8 tokens x 1280 x 4 is 40 KB of dynamic shared memory a block, and this card has about 64 KB of LDS**, so the
+41-block grid runs **one block a CU** - eight warps, 256 threads, to hide DRAM.  **That is a concrete reason for
+66 GB/s rather than 112, and unlike the block count it is reachable without changing the summation.**
+
+**So a knob was added for it (`STRATA_GR_TILEV`, default 1280, plus instantiations for 256 and 512, which give 8
+and 16 KB a block and therefore up to eight resident).**  It was measured at 20,000 tokens, and then at the
+criterion-(5) fingerprint:
+
+    tilev 1280  42.30 tok/s, 2.55 tokens a step, ms a step 60.4
+    tilev 512   22.60 tok/s, 1.00 tokens a step, ms a step 44.3
+    tilev 256   22.40 tok/s, 1.00 tokens a step, ms a step 44.7
+
+    record     8 694 5605 26808 1070 13 1510 6457 ... 35494 18 1063 279 7072
+    tilev 1280 8 694 5605 26808 1070 13 1510 6457 ... 35494 18 1063 279 7072   identical
+    tilev 512  1590 279 11807 55 17 1304 ...                                   differs at the FIRST token
+    tilev 256  26 781 5342 466 63266 ...                                       differs
+
+**`tokens a step` of 1.00 is every draft rejected, and the fingerprint says why: below 1280 the kernel changes the
+arithmetic.**  **And re-reading its comment shows the claim was never about these values** - *"the results are
+bitwise identical to `gr_down_kernel` for both"*, where "both" is 1280 and 2560, the two tile sizes that existed.
+256 and 512 were new instantiations this round invented, and they are simply wrong.
+
+**So the knob was reverted and the tree is back to the verified default** (`git status` clean; the default's
+fingerprint matches the record).  **What stands from the round is the occupancy reading - 40 KB a block, one
+resident a CU - which is a real and reachable explanation for the down's bandwidth and the first lever this session
+has found that neither changes the model nor depends on an owner decision.**  What it needs is a correct
+implementation of a smaller tile, not a re-parameterisation of the existing kernel: the accumulation order has to
+be established rather than assumed, which is the same lesson 8eu/8ev and 8fe each taught.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
