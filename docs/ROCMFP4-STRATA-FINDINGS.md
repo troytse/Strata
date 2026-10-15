@@ -7164,5 +7164,42 @@ limit"*, which this part is not), `GFX12_CHUNK` (+5.8%, gfx12), the two multi-GP
 waiting on the owner), and the nine entries whose comments carry negative or diagnostic numbers.  **Two of the
 three that could have applied to this part have been measured and one of them is now a default.**
 
+### 8fs. The build-time side is run too - one instance of the pattern, and it cannot be enabled
+
+8l closed by naming what it had not swept: *"What is left un-swept is the **build-time** side - `#if defined(...)`,
+`STRATA_*_BUILD`, and the per-arch CMake wiring - which is a different search and has not been run."*  **It has now
+been run, and it is negative with one precise instance.**
+
+**The obvious search first: a gfx11 guard that lists the family and forgets `__gfx1151__`.**  Three sites look like
+it - `qsa_prompt_attn.cu:1144`, `qsa_select.cu:304`, `hip_compat/intrinsics.hpp:19` - and **all three are
+continuation lines whose next line carries `defined(__gfx1151__)`**, so all three are false positives and there is
+no omission anywhere in the tree.
+
+**The real instance is a `_BUILD` flag with the same shape as 8k's and 8fp's:**
+
+    // the latency-hidden norm/up (gr_norm_fast_kernel / gr_up_fast_kernel, STRATA_GR_FAST): gfx906's, built for CUDA too
+    #if defined(STRATA_HIP_GFX906) || !defined(__HIPCC__)
+    #define STRATA_GR_FAST_BUILD 1
+    #else
+    #define STRATA_GR_FAST_BUILD 0        // <-- gfx1151, and every other HIP arch
+    #endif
+
+**So the two kernels are compiled out for gfx1151, and 8l only measured the RUNTIME switch that picks the norm's
+fast variant** (`STRATA_GR_NORM_FAST`, neutral) - **the build flag also gates `gr_up_fast_kernel`, which is the half
+nobody has measured on this card.**  So the condition was extended to gfx1151 and the engine rebuilt.
+
+**It compiles, and then it dies at the first window**:
+
+    Cannot find Symbol with name: ..._ZN6strata7kernels12_GLOBAL__N_116gr_up_q32_kernelILi1ELb1EEEvNS1_7GrMultiE
+
+**`gr_up_q32_kernel` is a gfx906-only companion**: the fast path is not a self-contained variant of the norm and the
+up, it is one half of a pair whose other half was never meant for this part.  So **the change was reverted and the
+tree is back to the verified default** (rebuilt, fingerprint unchanged).
+
+**Which closes the build-time side the same way 8l closed the runtime one**: the pattern does have a third
+instance, it is a `_BUILD` flag rather than a gate or a table entry, and unlike `dequant_wide` and `EXPERT_V2K` it
+cannot be enabled on its own - the variant it selects is not portable.  **Both of the sweeps 8l named are now run;
+the arch-gate line has one win (`EXPERT_V2K`, 8fq), one measured opt-in (`HC_Q8`, 8fp) and one dead end.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
