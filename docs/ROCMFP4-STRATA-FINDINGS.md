@@ -5092,5 +5092,49 @@ measurement that could not have detected the effect it was testing for.
 running the instrument rather than reading it.**  **8bj is the most expensive of them**, because unlike the
 others it did not merely fail to verify a change - it **closed a line**, and a closed line is not revisited.
 
+### 8dl. Auditing the other closed lines with 8bj's lesson - and one of them does not hold
+
+8dk withdrew 8bj's verdict because both its arms were the same scorer.  **The useful thing to do with that is to
+check the other closed phases for the same signature**, and 8aw and 8bj between them supply the test:
+
+| | a valid A/B | a vacuous one |
+| --- | --- | --- |
+| the targeted phase | **moves a lot** | does not move |
+| the control phases | agree within ~1% | agree within ~1% |
+| **everything** | **one thing moves** | **nothing moves** |
+
+**8aw passes**: `qsa attn` 1,462 -> 4,809 ms (3.3x) with `gemm gate/up`, `gdn`, `qsa select` and `hc read` all
+inside 1%.  **8bf passes**: `grid_groups = 8` is 9% down with a starved window, 32's apparent +3.8% has 11%
+spread across its own three requests against the default's 0.3%, the same configuration read 56.10 and 57.20 in
+other rounds, and the greedy stream is identical for 0, 8 and 32.  **8bi's attribution** (the per-chunk law)
+passes on its own evidence.
+
+**And 8bw does not.**  It closes the `combine` phase's remaining ~830-1,000 ms as *"memory-bound, two
+implementations equal"*, on
+
+| arm | prefill tok/s | `combine` | `gemm gate/up` |
+| --- | --- | --- | --- |
+| default (`gr_write_kernel`) | **1,068.4** | 1,330 / 1,110 | 3,872 |
+| `--gr-native-mmvf` (`native_gr_post`) | **1,063.9** | 1,324 / 1,124 | 3,849 |
+
+- **0.4% apart, with every other phase agreeing too: the 8bj signature.**  That alone does not make it wrong - two
+implementations of one memory-bound write may genuinely cost the same - but it means **the comparison does not
+establish that either is at a limit.**
+
+**And 8bw's own bound arithmetic says neither is.**  It computes the write at **129 GB, 546 ms at 236 GB/s**,
+against **~830-1,000 measured**, and calls that *"55-65% of the bound"*.  **A phase at 55-65% of its bandwidth
+bound is not at its bound**, and the gap is **~300-450 ms a chunk** - which is the same order as the wins this
+session did adopt.  So the verdict "closed" rests on a comparison that cannot distinguish its arms, while the
+number printed one line above it says there is 1.5x of headroom.
+
+**Which reopens exactly one item, and narrowly**: not the ten-expert reduction (88 ms, closed by 8az's ablation,
+which moved) and not `issuer.join()` (0 ms, timed directly and moving with nothing) - **but the gated-residual
+write itself, at 55-65% of a bound it was declared to be at.**  What it would take is 8cy's method rather than
+8bw's: find the kernel that actually runs, check whether an alternative is *reached*, and measure the result
+rather than the equality of two arms.
+
+**And the audit's yield is the point**: of four closed deep phases re-examined against 8aw's signature, three
+hold on their own evidence and **one was closed by the very pattern 8dk had just named.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
