@@ -6288,5 +6288,36 @@ that explain it, marked NOT to be enabled expecting a win.
 `edba88460ccf723c188460fe238effd5` synced at 8ei.  **The image still needs its `podman build` for the engine to
 take effect** - owner-side, and not run here.
 
+### 8es. `qsa attn` stays unbounded - on purpose, and the project's own rule is why
+
+8er left `qsa attn` (9.9%, 709-769 ms) as the one kernel phase not measured against the rate the engine
+achieves on that work.  Two things were established and then the arithmetic was stopped.
+
+**Established.**  The tensor-core prompt attention **is** available on this HIP build: the harness's CMake
+condition says "CUDA only: HIP compiles the tensor-core kernel out", but the kernel itself refuses only
+`STRATA_HIP_GFX906` (`qsa_prompt_attn.cu`), and it carries a `wmma` variant for gfx11 - **so the "it falls back
+to the FP32 decode kernel" hypothesis is wrong**, and the phase is the tensor-core path.  And a **cell is one KV
+position**: `qsa_select.cu:565` counts "4 x 1024 x 66 = 270,336 cells (the 262,144 --max-context)", so the
+indexer's `top_k = 2048` selects about 2,048 positions a query, and the indexer's K is 128 as its metadata says.
+
+**Stopped, because this document's own rules forbid the next step.**  With those two facts the phase's selected
+bytes can be modelled (2,048 cells x 256 key plus 256 value x 24 heads at int8), and the number would come out
+somewhere between 140 and 280 GB/s - **which is exactly the calculation `AGENTS.md`'s pit index bans**:
+
+> *"Using 'implied bandwidth' to pin FA's bottleneck: **it has flipped three times, do not use it again** -
+> 55 GB/s -> 224.8 -> 423, where 423 exceeds the measured ceiling of 221, which is impossible. **The model does
+> not hold** (the re-reads are probably absorbed by L2). **Trust only measurements, not this arithmetic.**"*
+
+**So the honest entry for this phase is that it is not bounded**, and that bounding it needs one of two things
+that do not exist yet: **a HIP port of `qsa_prompt_attn_parity`** (it is `STRATA_ENABLE_CUDA` only, and it times
+the kernel over a prompt chunk with selections shaped like the real path's - the instrument that would answer
+this in one run), or **a non-perturbing in-engine mark around it** - which `STRATA_VERIFY_PROFILE` cannot be,
+because 8dp found it disables six optimisations at once.
+
+**Which leaves the prefill ledger as 8ep left it, with one row marked rather than closed**: every other phase is
+at a rate the engine itself measures on its work, `qsa attn` is unmeasured in isolation, and the two things that
+would measure it are a port and an instrument.  **That is a smaller and more honest claim than "every phase is at
+its bound", and it is the one this session can support.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
