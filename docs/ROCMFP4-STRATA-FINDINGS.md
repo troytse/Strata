@@ -5654,5 +5654,36 @@ shallow prefill is GEMM-led: gate/up plus combine is 44%**, where the deep table
 reports `waiting for each chunk 0 ms`, so it is overlapped rather than exposed - the GPU timeline is the wall time
 and the per-phase shares above are what a lever has to move.
 
+### 8dy. The 8dt line ends at the fused kernel's gate/up - and that phase runs at 21% of the ceiling
+
+8dx left `gemm gate/up` (31.7%, 2,310 ms) as the shallow prefill's largest phase, and the hypothesis was that its
+Q4_K decode hid arithmetic of the same shape as 101's codebook.  **It does not** - the fused kernel has been on a
+table for q4 nibbles for a while, and says so at the top of that machinery:
+
+    // 8 nibbles of q4 through a 16-entry int8 table (4 words): the low nibbles' values in .x, the high ones' in .y
+    // W (X5): direct-selector form on gfx: p = low 3 bits of each nibble picks within the table half, bit 3 picks
+    // the half;
+
+which is 8da's `table16`.  And the Q4_K loader itself is pure `ld32a` - the bytes go into registers and the nibble
+is chosen by the consumer - so there is no arithmetic codebook in this kernel to convert.  **8dt's line is therefore
+finished**: all four sites it found (the two decode dots, the fused prefill decoder, and now the fused gate/up,
+where there was nothing to find) have been dealt with.
+
+**What that leaves is the phase's own efficiency, and the arithmetic is worth writing down.**  Per token per layer
+the gate/up experts do `10 x 2 x (640 x 2560) = 3.277e7` MACs; over 48 layers and 8,191 tokens that is **12.88 TMAC**.
+Measured at **2,310 ms**, that is **5.58 TMAC/s** - and 8cs measured int8 `wmma_i32_16x16x16_iu8_w32` at
+**26.4-27.3 TMAC/s** on this card.  So the phase runs at **about 21% of the tensor-core ceiling**.
+
+**And it is not bandwidth.**  Each of the 512 experts is used by roughly 160 of the 8,191 tokens, so the distinct
+weight traffic is `512 x 2.7 MB x 48 = 66 GB`, which at 236 GB/s is **281 ms** - about 12% of the 2,310 ms.  So the
+model says roughly 281 ms of DRAM plus at most ~490 ms of compute at that ceiling, against 2,310 ms measured:
+**a gap of about 1.5 s that is neither DRAM nor the tensor cores at their measured rate.**
+
+**This is an estimate and not a conclusion** - it assumes a tiling and an occupancy the kernel has not been read
+for yet, and 8co/8av are the sections that closed this line.  But it is the first instrument this document has had
+that disagrees with "the gemm is done", and 8bj is the reason to say so: **a line closed on a null result deserves a
+new instrument, not a citation.**  So the next step is to read that kernel - its tiling, its occupancy, and above
+all whether it is issuing `wmma` at all at these shapes - rather than to assume either way from here.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
