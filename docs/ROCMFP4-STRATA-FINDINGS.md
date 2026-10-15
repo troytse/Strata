@@ -4830,5 +4830,35 @@ read rather than a run.
 111K by measurement (8cy), it diverges from the warp kernel at the first token (8cz), and the probe is inert by
 default (8db).
 
+### 8de. The opt-in's value grows with depth - the decision-ready table
+
+8cy/8cz measured the tensor-core scorer at one depth (111K).  The same two arms at the other published depths,
+so the owner's decision has the whole shape rather than one row:
+
+| depth | baseline | **+`STRATA_SELECT_WMMA=1`** | gain | vs halogen's published row |
+| --- | --- | --- | --- | --- |
+| **16K** (16,904 tokens) | 998.1 | **1,008.5** | **+1.0%** | 82% -> 83% (of 1,219.5) |
+| **52K** (54,755 tokens) | 1,018.0 | **1,087.7** | **+6.9%** | 77% -> 82% (of 1,321.1) |
+| **111K** (116,713 tokens) | 908.4 | **1,087.6** | **+19.7%** | 67% -> 81% (of 1,350.3) |
+
+**The gain grows with depth because the phase it removes grows with depth, and the phase table says so
+directly**: at the shallowest chunk the two arms read
+
+    baseline  GPU timeline 14,050 ms   qsa select  390 (2.8%)
+    +WMMA     GPU timeline 13,954 ms   qsa select  172 (2.3x faster, but only 2.8% of the chunk)
+
+so shallow it is worth +1%, and by the deepest chunk 8cw's 4,861 ms is 25.8% and the same 2.9x is worth +19.7%.
+**That is exactly the row where this engine is weakest** (67% of halogen at 111K), which is what makes a change
+that is not byte-identical worth the owner's attention at all.
+
+**And the table also carries a note about the comparison's construction**: 998.1 here is at 16,904 tokens from
+`long_prompt(16000)` (a word count), against the 1,093.6-1,100.7 recorded elsewhere at a 16K depth from a
+different prompt.  **Both are "fill text at a depth", which is what halogen's own table is, but they are not the
+same text** - so a row should be compared within this table, and across tables only as an interval.
+
+**One incidental confirmation**: the 513-token tail chunk of the 16K run reports `dequant 316 (15.9%)` and
+`gemm gate/up 964 (48.5%)`, which is 8ax's `stream_all_min() = 1024` rule showing up in the phase table - below
+1024 tokens a chunk takes the FP16 dequant plus dense GEMM path, and above it the fused one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
