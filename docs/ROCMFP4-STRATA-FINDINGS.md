@@ -6828,5 +6828,37 @@ is where the next reading goes.
 optimisation that was sitting unused in the tree, it really does load, and it really is worth nothing on this
 workload.  Enabling an unused switch is not progress by itself; it has to be measured, and this one measured zero.
 
+### 8fi. The hyper-connection is memory-level-parallelism bound, and the down and up prove it against each other
+
+8fh named `fused_gr_read_multi` as the real target.  Its tiling is at `fused_gr.cu`'s head:
+
+    constexpr int WARPS = 256 / 32;          // 8
+    constexpr int DOWN_BLOCKS = LR / WARPS;  // 40 blocks, 8 rows each
+    constexpr int UP_BLOCKS   = N / UP_COLS; // 80 blocks
+
+**And the engine's own stamps, divided by the 48 calls each row covers, separate the kernel from the bytes:**
+
+| row | ms a window | a call | bytes a call | **GB/s** | **blocks** |
+| --- | --- | --- | --- | --- | --- |
+| `hc0 norm` | 0.79 | 16 us | - | - | - |
+| **`hc0 down`** | **1.97** | **41 us** | 2.69 MB | **66** | **40** |
+| **`hc0 up`** | **1.49** | **31 us** | 3.48 MB | **112** | **80** |
+
+**The `up` reads 29% MORE bytes and reaches 1.7x the bandwidth, and the only structural difference between them is
+40 blocks against 80.**  So the down's 66 GB/s is not its K - which is 10,240 to the up's 320, and per 8fg costs
+only 1.3x - it is that forty blocks on twenty CUs is two blocks a CU, which is not enough outstanding memory
+traffic to fill DRAM.  **The lever is therefore block count, i.e. a split along K** (or a re-tiling that gives the
+down the up's 80): the arithmetic does not change, only the order the partial sums arrive in.
+
+**And two things are worth keeping straight, because both were checked rather than assumed.**  The phase is **not**
+a hidden wait: its rows are flat between a short prompt (8ey: GDN `hc0 norm/down/up` 0.84/2.09/1.55) and a
+20,000-token one (1.97/1.49 with 0.79) - and a wait for the host's expert planning would grow with the context,
+while the hyper-connection's own work cannot.  **And the bf16 WMMA path cannot be the answer even if its floor is
+moved**, because `BM = 128`: at M ~ 3 it would compute 128 rows to keep 3 (8fh).
+
+**So the change to try is a split-K down, and it is an order-of-summation change rather than an arithmetic one** -
+which puts it under 8ea's opt-in category and 8bg's tolerance protocol rather than criterion (5) directly.  **The
+same re-tiling on the norm and the inject is bounded by the same reasoning.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
