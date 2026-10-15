@@ -4860,5 +4860,29 @@ same text** - so a row should be compared within this table, and across tables o
 `gemm gate/up 964 (48.5%)`, which is 8ax's `stream_all_min() = 1024` rule showing up in the phase table - below
 1024 tokens a chunk takes the FP16 dequant plus dense GEMM path, and above it the fused one.
 
+### 8df. The opt-in is prefill-only, and the decode arm confirms it by not moving
+
+8de gave the prefill table.  The same flag on the decode side:
+
+    DECODE base  median 58.50  [60.3 58.5 29.2]
+    DECODE wmma  median 55.80  [59.6 54.0 55.8]
+
+**Which reads as "unaffected" rather than "-4.6%", and the code says why**: `STRATA_SELECT_WMMA` gates
+`qsa_block_scores_tc`, and that function is called from exactly one place - `prefill.cpp:2833` - so the decode's
+selection does not go through it and the flag cannot change it.  The 4.6% is run-to-run spread, and the baseline
+arm's own samples say so: 60.3, 58.5, **29.2**.
+
+**So the opt-in is a deep-prefill lever under criterion (1)/(4) and has no bearing on criterion (2).**  That is
+worth stating because it bounds what the owner is being asked to decide: **+19.7% at 111K, +6.9% at 52K, +1.0% at
+16K on the prompt path, and nothing at all on the decode path** - which is also why it can be considered
+separately from the decode work rather than coupling the two.
+
+**And it leaves the decode row where it was**: 42.0 tok/s on the suite's agent turns and 58-63 on a short
+generation prompt, against halogen's published **50.2** on its `fib` decode and 2.4-30 on its own agentic
+harness.  **This engine is at 116-126% of the published decode figure and at or above the top of the published
+agentic range, and the expert path that 8bd attributed 38% of a decode window to has been closed on four
+independent routes** (8av the kernel, 8be/8bf the switches, 8cg the AMD layouts) - so the decode side has no
+open lever, which is the second thing this round establishes.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
