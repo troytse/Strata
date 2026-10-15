@@ -7525,5 +7525,29 @@ log silent - **a dead server must be looked for (`ss -ltn`), not waited on.**  A
 `agent_turns_bench.jsonl` into the working directory, which shows up as an untracked file in the source tree and
 should be removed when the run is collected.
 
+### 8ge. `EXPERT_V2K` confirmed on the criterion's own workload: +2.6%, and the instrument repeats to 0.2%
+
+8gd measured criterion (2) at 47.4 and left the switch's contribution to this A/B.  **Run as two single-arm passes
+(the two-arm form lost a server in 8gc), the answer is on the criterion's own instrument** - 23 real agent turns,
+production sampling, all of this session's changes in the defaults:
+
+| arm | median decode | range | n |
+| --- | --- | --- | --- |
+| **`on`** (default: `EXPERT_V2K` on) | **47.3 tok/s** | 37.5 - 62.8 | 23 |
+| `off` (`STRATA_EXPERT_V2K=0`) | **46.1 tok/s** | 37.3 - 59.4 | 23 |
+
+**+2.6%**, which is the same effect the 20K decode measured at +3.1% (8fq) and the first time it has been checked
+on the workload the criterion is written about, with the criterion's own sampling.
+
+**And the instrument is worth trusting**: the `on` arm read 47.3 here, 47.3 in the first pass of this pair, and 47.4
+in 8gd's full pass - **three independent runs within 0.2%**, on a 23-turn workload that spans 2,199 to 55,935
+tokens and five sessions.  That is a better repeatability than any decode number this document has quoted so far,
+and it is the reason the difference of 1.2 tok/s between arms can be called a result rather than a spread.
+
+**Two operational notes, both paid for**: the two-arm form of that harness must not be used (8gc lost a server to
+it and then sat in a 1,800-second silent timeout), and a script that cleans up must kill by PID - `ps -eo pid=,comm=`
+and `awk '$2=="strata"'` - because `pgrep -f agent_turns_bench` matches the script's own command line and takes the
+whole run with it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
