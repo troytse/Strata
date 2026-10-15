@@ -6860,5 +6860,35 @@ moved**, because `BM = 128`: at M ~ 3 it would compute 128 rows to keep 3 (8fh).
 which puts it under 8ea's opt-in category and 8bg's tolerance protocol rather than criterion (5) directly.  **The
 same re-tiling on the norm and the inject is bounded by the same reasoning.**
 
+### 8fj. The split-K path exists, cannot fit this card, and 8fi's MLP call was over-determined
+
+8fi sent the next round to reuse `STRATA_GR_V3`, the engine's own split-K hyper-connection read, on the strength of
+`fused_gr.cu`'s own comment ("S = 2: each stream's 2560 columns in two halves (blockIdx.y = stream * S + half):
+twice the blocks").  **It is null, and for a reason that is worth the entry.**
+
+    v0 (default)  43.30 tok/s, 58.5 ms a step   hc0 down 1.98   hc0 up 1.49
+    v3            43.40 tok/s, 58.4 ms a step   hc0 down 1.98   hc0 up 1.49
+
+**Not one hundredth of a row moved, so the path did not engage at all** - and the gate says why:
+
+    const int limit = optin > 0 ? optin : 48 * 1024;              // optin is a device attribute, not a switch
+    const int need1 = (int) (kFusedGrMaxT * N * sizeof(float));   // 8 * 2560 * 4 = 80 KB
+    if (need1 <= limit && ...) split = 1;
+    else if (need2 <= limit)  // and this branch is DISABLED (#375: it disagrees with itself in gr_parity)
+
+**`kFusedGrMaxT` is 8 (`include/strata/kernels/fused_gr.hpp:62`), so the full split needs 80 KB against this
+card's ~64 KB of opt-in shared memory, and the S = 2 fallback that would fit is the one the #375 note disables.**
+So on gfx1151 the split is unreachable by any setting, and the lever 8fi named has no implementation to turn on.
+
+**And that also takes back 8fi's conclusion.**  The `down` at 66 GB/s against the `up` at 112 is a comparison with
+**two** structural differences, not one: 40 blocks against 80 **and** a K of 10,240 against 320.  The T-independence
+8fg measured is consistent with either, so it does not separate them, and "memory-level parallelism bound" was
+stated more firmly than the evidence supports.  **What is established is narrower: the down is at 66 GB/s, the up
+at 112, the same kernel reaches both, and something about their shapes - blocks, K, or both - is worth 1.7x.**
+
+**To separate them needs a control this session does not have**: the same K at two block counts, or the same block
+count at two Ks, which means either a synthetic harness for `gr_down` (small - the two kernels are self-contained
+and take a `GrMulti` struct) or a deliberately mis-tiled variant in the engine.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
