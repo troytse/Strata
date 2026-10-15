@@ -5136,5 +5136,34 @@ rather than the equality of two arms.
 **And the audit's yield is the point**: of four closed deep phases re-examined against 8aw's signature, three
 hold on their own evidence and **one was closed by the very pattern 8dk had just named.**
 
+### 8dm. 8dl's reopened item closes again - but now on evidence rather than on an equality
+
+8dl reopened the gated-residual write because 8bw had closed it on a comparison that could not distinguish its
+arms, while printing a number ("55-65% of the bound") that said there was 1.5x of headroom.  The item was then
+re-examined the way 8cy would: **find the kernel that actually runs, and check the mechanism rather than the
+equality.**
+
+**There are two functions named `gr_write`, and they serve different paths.**
+
+| | signature | launch | occupancy | used by |
+| --- | --- | --- | --- | --- |
+| `src/kernels/cuda/gr.cu:460` | `(R, block_out, inject, GrShapes, R_out, stream)` | `ceil(hc*n_embd/256)` = **40 blocks x 256** for 10,240 elements - **one element a thread** | **25%** (2 blocks a CU, 512 of 2048 threads) | the **decode** path, once a token, when `multi_write` is false |
+| `src/prefill/kernels.cu:1918` | `(R, bo, inj, inj_ld, T, stream)` | **`blocks_for(T * D)`** - with 8bw's 96 calls over 16,384 tokens, T ~= 170, so ~1.74M elements = **~6,800 blocks** | ample | **the prefill path** |
+
+**So the 25%-occupancy, one-element-a-thread kernel that looked like the explanation for "55-65% of the bound" is
+the *decode* one, and prefill does not call it.**  `gr_write_multi` does not exist in `prefill.cpp` at all; what
+prefill has is the token-batched overload above, and its grid is 170x larger than the one I was worried about.
+
+**Which closes 8dl's item, and says what the difference between the two closes is**: 8bw closed it on two arms
+that were 0.4% apart, and this closes it on the launch geometry of the function the prefill actually calls.
+**The number 8bw printed - 55-65% of the DRAM bound - is still unexplained**, and the two mechanisms I checked
+(occupancy, and per-token launching) are both ruled out for this path.  **That is a negative result, and it is
+the honest state: the residual write has 1.5x of headroom by 8bw's own arithmetic and neither of the two obvious
+causes is it.**
+
+**And one thing this rounds up**: the `gr.cu` variant is the DECODE path's, and at 3.9 MB a token across 48
+layers it is **17 us of DRAM traffic at 236 GB/s** - so even at 25% occupancy it is not the decode's bottleneck,
+which is why nothing here contradicts 8df's "the decode side has no open lever".
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
