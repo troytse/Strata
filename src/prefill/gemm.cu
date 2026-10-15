@@ -631,7 +631,17 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     // hipBLASLt; it returns false for shapes it does not take (and off gfx11) and this falls through
     static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
     static const bool bf16_on = [] { const char* v = std::getenv("STRATA_WMMA_BF16"); return !v || (v[0] != 0 && v[0] != '0'); }();
-    if (wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
+    // (findings 8fh) the WMMA path's row floor.  It is 16 because the kernel tiles 128 rows and the prefill's
+    // shapes are thousands; but the DECODE's hyper-connection calls this with T = the window, about 2.4 to 5.4, so
+    // it never takes the WMMA path and goes to hipBLASLt/hipBLAS instead - which on this part reaches 25-27 TFLOPS
+    // on the 16K-row projection shapes against the WMMA kernel's 30-33, and at M ~ 3 has neither.  The phase is
+    // 21% of a decode window at 49-84 GB/s against the 222 the expert kernel gets, so the floor is worth moving:
+    // STRATA_WMMA_MIN_T sets it, and the default keeps the measured behaviour.
+    static const int wmma_min_t = [] {
+        const char* v = std::getenv("STRATA_WMMA_MIN_T");
+        return v != nullptr ? std::atoi(v) : 16;
+    }();
+    if (wmma_on && bf16_on && ldx == 0 && T >= wmma_min_t && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
     }

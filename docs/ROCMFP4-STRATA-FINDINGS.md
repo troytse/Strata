@@ -6800,5 +6800,33 @@ CUDA/cuBLAS and checks values rather than timing them, so the two ports this ses
 `qsa_prompt_attn_parity_hip`) have no third sibling yet, and the 110 us is still read off the engine's own stamps
 rather than measured in isolation.
 
+### 8fh. Two hypotheses for the hyper-connection, both null - and the reason names the real target
+
+8fg left the decode's hyper-connection as 96 invocations of ~110 us each at 49-84 GB/s, with the lever somewhere
+in "parallelism inside the invocation".  Two candidate mechanisms were cheap enough to test rather than argue.
+
+**The first was the bf16 WMMA path's row floor.**  `Gemm::bf16` dispatches to `strata_wmma_gemm_bf16` only when
+`T >= 16`, and the decode's T is the window - about 2.4 to 5.4 - so the hyper-connection's projections would never
+take the engine's own GEMM.  The floor was made adjustable (`STRATA_WMMA_MIN_T`, default unchanged at 16) and the
+same 20,000-token request run at 16 and at 1: **41.40 against 41.70 tok/s, 2.45 tokens a step each, and the
+hyper-connection's rows identical to the hundredth** (`hc0 down 1.97` both, `hc0 up 1.49` both).  **Null** - and the
+reading explains why: that kernel is `BM = 128`, so at M ~ 3 it would compute 128 rows to keep 3.
+
+**The second was the repo's own tuning table.**  `tools/hip/gfx1151-hipblaslt-100401.txt` exists, and neither the
+production `start.sh` nor the bench config sets `STRATA_HIPBLASLT_TUNING`, so the engine had been running
+hipBLASLt untuned.  **It loads** - the log says `prefill gemm: hipBLASLt tuning enabled (90 rows, gfx1151, version
+100401)` - and the same request with and without it reads **43.60 against 43.40 tok/s decode and 1104.0 against
+1104.9 prefill**, with the hyper-connection rows again identical to the hundredth.  **Null, on both phases.**
+
+**And the reason for both nulls is the same, which is the round's result**: the decode's hyper-connection is not
+`Gemm::bf16` at all.  It is `fused_gr_read_multi`, called at `verify.cpp:1107` (inside `gr_read_group`), `:1768`,
+`:1786` and `:1801` - its own fused kernel in `fused_gr.cu`, which neither the WMMA floor nor the hipBLASLt table
+can reach.  **So the 10.57 ms a window, and the 49-84 GB/s inside it, belong to that kernel at small T**, and that
+is where the next reading goes.
+
+**Worth stating plainly, because it is the kind of thing that would have been missed**: the tuning table is a real
+optimisation that was sitting unused in the tree, it really does load, and it really is worth nothing on this
+workload.  Enabling an unused switch is not progress by itself; it has to be measured, and this one measured zero.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
