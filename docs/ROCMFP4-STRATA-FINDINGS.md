@@ -6008,5 +6008,39 @@ change this session made.  `/home/troy/rocm-10.0/containers/strata/strata` is no
 both sides - with the previous one kept as `strata.bak-20261015-1856`.  **The image still needs its `podman
 build` for the binary to take effect** (owner-side, and not run here).
 
+### 8ej. `rocmfp4_load_i32` is not the remaining drag - the byte assembly costs what a load costs
+
+8dt closed the down kernel's table-lookup deficit and left it at 172 GB/s against the peer types' 181-188, so
+~5-9% remained - and the most obvious candidate for it was `rocmfp4_load_i32`, which assembles a 32-bit word from
+four byte loads, three shifts and three ors:
+
+    __device__ int rocmfp4_load_i32(const void* qs, int i) {
+        const uint8_t* p = (const uint8_t*) qs + 4 * i;
+        return (int) p[0] | ((int) p[1] << 8) | ((int) p[2] << 16) | ((int) p[3] << 24);
+    }
+
+The comment above it says why - the 17-byte block's odd stride means `qs` is not 4-byte aligned - but an unaligned
+32-bit load is legal here, and little-endian makes `__builtin_memcpy(&r, p, 4)` the same four bytes in the same
+order.  **So it was tried, with the bench's output hash as the gate:**
+
+| types | before | **after one load** | hash |
+| --- | --- | --- | --- |
+| 12/101, 64 x 2 | 173.9 GB/s | **173.6** | `0ec05e792c5e6964` - unchanged |
+| 12/101, 128 x 2 | 171.7 | **171.7** | `4115b09f4ac5fb72` - unchanged |
+| 12/100, 64 x 2 | 166.3 | **166.3** | `e9ba07087d62fdea` - unchanged |
+
+**Bitwise identical, and no faster.**  So the byte assembly is not what the down kernel is paying for, whichever
+of the two explanations holds - that the compiler already folds the four loads, or that ten ALU instructions
+against 32 weight values and 32 activations are not where the time goes.
+
+**And it was reverted rather than kept.**  A neutral change to a hot inner loop buys nothing and risks a
+different schedule on shapes that were not measured, and this document's rule is that a default follows what was
+measured.  **The negative is the result; the edit is not.**
+
+**Which closes the 8dt line for good**: the codebook was real (137 -> 173 GB/s, +26%, bitwise, and x1.061 on the
+agent turns), the four sites it found are all dealt with, and the remaining 5-9% against the peer types is not in
+the word assembly.  What is left there is the block layout itself - 17 bytes a block is odd by construction, and
+changing it changes the pack format rather than the kernel.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
