@@ -6569,5 +6569,28 @@ are the model's numbers rather than the engine's, and neither is a phase.**
 read 62.8 (spec 6) against 60.9 (spec 4) - the same direction, but each is a single request and this workload's
 spread is wider than 4%, so it is a note rather than a recommendation.
 
+### 8fa. Consolidation: criterion (5) holds for the tree as it stands
+
+Every change this session made was gated when it was made; this runs the whole set once, on the binary that
+carries all six wins with both opt-ins off, because the criterion is about the default path and the default path
+is now six changes deep.
+
+| gate | result |
+| --- | --- |
+| the 8,191-token greedy stream against the recorded fingerprint | **byte-identical** (`8 694 5605 26808 1070 13 1510 6457 4337 7708 48 18 50 47404 16 28 16 63 6486 35494 18 1063`) |
+| `native_expert_parity --synthetic q4_K/q4_0_rocmfp4_fast` | **0 failures**, `gpu rel 1.24e-02` - the baseline's own number |
+| `hip_prefill_mmq_parity` (with `STRATA_MMQ_KQ=1`) | **passed**, `rel_l2 6.65361e-04` |
+| `hip_prefill_fused_iq` | **passed**, fused rel RMS 1.447e-02, equal to MMQ's |
+
+**So criterion (5) - "every accepted change leaves the greedy tokens byte-identical, `native_expert_parity` 0
+failures, `hip_prefill_mmq_parity` no worse" - holds, and the six wins are additive rather than interacting.**
+
+**And the session's deliverables, in one place:** four changes in the default path (the codebook as a table on
+both dot paths and in the fused prefill decoder, and `S27<101>`), one made into a documented negative (8p, 31%
+slower by 544 bytes of spill) and one owner decision that created the opt-in category (8ea) with the first
+member of it already in the tree and off (`STRATA_PF_FUSED_F16`), plus **three instruments that did not exist
+before**: `nvfp4_decode_bench_hip`, `qsa_prompt_attn_parity_hip`, and `STRATA_VERIFY_TIMELINE` - the last of
+which profiles the production engine rather than a reduced one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
