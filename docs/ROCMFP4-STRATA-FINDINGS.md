@@ -5621,5 +5621,38 @@ session had so far only corrected numbers rather than improved them.
 to be rebuilt after `git checkout HEAD -- src/prefill/moe_fused_iq.cu` in the container discarded the edit: **the
 source of truth is the Mac tree** (AGENTS 3d), the container is a build copy, and the fix was to re-`scp` it.
 
+### 8dx. The dequant path does not run at 8K - and the shallow phase table is closed and GEMM-led
+
+8dw's line was the arithmetic codebook, and two sites remain in the tree - `dq_rocmfp4_fast`
+(`iq_kernels.cu:2047`) and `dequant_bf16.cu:60` - both of them one `rocmfp4_code` a value.  **Measuring before
+changing says not to touch them**: with the production config at 8,191 tokens, `STRATA_PREFILL_TIMING=1` prints
+no `dequant` phase at all, because 8,191 is a single chunk >= `stream_all_min()` = 1024 and therefore takes the
+fused path.  Those two sites only serve a sub-1024 tail (8ax), so they are a tail cost and not a lever.
+
+**The phase table it did print is worth having**, being the current build's shallow-depth one:
+8,191 tokens, GPU timeline 7,291 ms, wall 7,292 ms, host staging 5,601 ms:
+
+| phase | ms | % | | phase | ms | % |
+| --- | --- | --- | --- | --- | --- | --- |
+| **gemm gate/up** | **2,310** | **31.7** | | qsa proj | 487 | 6.7 |
+| **combine** | **920** | **12.6** | | gdn recurrence | 475 | 6.5 |
+| qsa attn | 769 | 10.6 | | gdn out proj | 385 | 5.3 |
+| gdn | 742 | 10.2 | | router+shared | 265 | 3.6 |
+| hc read | 605 | 8.3 | | gdn conv+gates | 127 | 1.7 |
+| qsa select | 99 | **1.4** | | ple | 69 | 1.0 |
+| gather | 22 | 0.3 | | embed+steps, indexer, wait copy | 16 | 0.2 |
+
+**Two things fall out.**  **`qsa select` is 1.4% here against 25.8% in the 111K table (8cw)** - the depth effect
+that dominates the deep rows is absent at 8K, which is consistent with everything measured about it.  And **the
+shallow prefill is GEMM-led: gate/up plus combine is 44%**, where the deep table's leader is the select.
+
+**And the accounting closes exactly**: the sixteen phases sum to 14+605+742+487+1+99+769+265+22+1+2310+920+69+127+475+385
+= **7,291 ms**, which is the GPU timeline to the millisecond.  So there is no unattributed remainder at this depth
+- whatever is left is inside one of these phases, and `gemm gate/up` is the largest of them.
+
+**A note on `host staging 5,601 ms` against a 7,291 ms timeline**: it is 77% of the wall clock, but the line also
+reports `waiting for each chunk 0 ms`, so it is overlapped rather than exposed - the GPU timeline is the wall time
+and the per-phase shares above are what a lever has to move.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
