@@ -90,10 +90,16 @@ int main(int argc, char** argv) {
     std::vector<unsigned long long> ptr(G);
     std::vector<int32_t> start(G + 1), dst(E), tok(E);
     uint8_t* db;
-    ck(cudaMalloc(&db, blobs.size()), "blobs");
-    ck(cudaMemcpy(db, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
+    // (findings) NVFP4_BENCH_OFF=N: shift every expert's base by N bytes, which moves the phase of the 17-byte
+    // block grid by N mod 17 for every row.  The pack's 17-byte blocks leave each row's reads straddling a
+    // cache-line boundary at a phase that depends on the row index, and that has been asserted to cost the down
+    // kernel 5-9% without being measured.  This costs one env var and answers it: if the achieved bandwidth is
+    // flat as N sweeps 0..15, the alignment is not what the kernel is short of, and a re-pack would not buy it.
+    const int kOff = [] { const char* v = std::getenv("NVFP4_BENCH_OFF"); return v ? std::atoi(v) : 0; }();
+    ck(cudaMalloc(&db, blobs.size() + 64), "blobs");
+    ck(cudaMemcpy(db + kOff, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
     for (int g = 0; g < G; ++g) {
-        ptr[g] = (unsigned long long) (db + (size_t) g * L.bytes);
+        ptr[g] = (unsigned long long) (db + kOff + (size_t) g * L.bytes);
         start[g] = g * TPG;
         for (int j = 0; j < TPG; ++j) { dst[g * TPG + j] = (g * TPG + j) % T + T * ((g * TPG + j) / T); tok[g * TPG + j] = (g + j) % T; }
     }

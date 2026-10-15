@@ -6684,5 +6684,43 @@ along the chain, so a gate that raises the average shortens the chain by as much
 drafter's yield, which they do not move.**  A 3% `--spec-min-p` change would in any case not be criterion-
 (5)-neutral, since it changes which drafts are kept and therefore the tokens.
 
+### 8fe. The 17-byte block layout costs nothing - the re-pack premise is refuted before it was paid for
+
+8eq listed "the pack's 17-byte block layout" as one of only two levers left, on the strength of a note that
+aligning the blocks would recover "the 5-9% the down kernel still trails its peers by".  **That note was never a
+measurement, and the owner authorised the re-pack on it - so it was tested first.**  The bench already lays the
+experts out contiguously at `L.bytes` stride, which has exactly the pack's varying phase, so one env var that
+shifts every expert's base is enough to sweep it (`NVFP4_BENCH_OFF`), and the down kernel at its production shape
+(12/101, one token an expert, 64 experts):
+
+| block phase | ms | GB/s |
+| --- | --- | --- |
+| 0 | 0.777 | **223.4** |
+| 1 | 0.787 | 220.6 |
+| 2 | 0.785 | 221.3 |
+| 4 | 0.782 | 221.9 |
+| 8 | 0.782 | 222.0 |
+| 12 | 0.781 | 222.5 |
+| 16 | 0.776 | **223.7** |
+
+**Flat, 220.6 to 223.7, a 1.4% band across a full period of the block grid.**  So the achieved bandwidth does not
+depend on where the 17-byte blocks land, **the down kernel is at 94-95% of the 236 GB/s wall at every phase**, and
+there is no 5-9% for an aligned re-pack to recover.  **The owner's authorisation was therefore not spent** - a
+model-format change, with the re-conversion and re-validation it drags behind it, was one measurement away from
+being done for nothing.
+
+**And the second lever's premise is the same shape, which is worth saying before it is paid for too.**  8eq offered
+`NW_ROWS` as "the only un-refuted premise for 8p".  **8p's failure, however, was 544 bytes of VGPR spill a thread
+(8eg), and VGPRs and LDS are separate resources**: freeing 10 KB of weight-buffer LDS does not give a thread back a
+register.  What the LDS would enable is a *design* in which the fp16 B fragments are staged in shared memory
+rather than held in registers - which is a real path, but it is an algorithm change to the inner loop, not an
+unpinning of a constant.  **So `NW_ROWS` is not a knob whose turning fixes 8p; it is a prerequisite for a rewrite
+that might.**
+
+**Which leaves the session's honest position on the two levers unchanged and now measured**: the pack format buys
+nothing, and `NW_ROWS` buys nothing by itself.  **The decode's remaining headroom is the 32% of a step that is not
+memory (8ey), and the prefill's is the epilogue that 8p cannot reach without a register budget that does not
+exist.**  Both are wherever they were before the owner's two answers.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
