@@ -145,8 +145,15 @@ int main(int argc, char** argv) {
     ck(cudaGetLastError(), "run");
     int dev = 0, bus = 0, clk = 0;
     cudaGetDevice(&dev);
+#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
+    // (findings 8dr) these two attributes are spelled hip* on the AMD side; the cuda* names the rest of this
+    // file uses are the compatibility ones HIP does provide.
+    cudaDeviceGetAttribute(&bus, hipDeviceAttributeMemoryBusWidth, dev);
+    cudaDeviceGetAttribute(&clk, hipDeviceAttributeMemoryClockRate, dev);   // kHz
+#else
     cudaDeviceGetAttribute(&bus, cudaDevAttrGlobalMemoryBusWidth, dev);
     cudaDeviceGetAttribute(&clk, cudaDevAttrMemoryClockRate, dev);   // kHz
+#endif
     const double peak = 2.0 * clk * 1e3 * (bus / 8) / 1e9;            // GB/s, DDR
     const double bytes = (double) G * (double) L.bytes;
     std::printf("types %d/%d  blob %zu B  groups %d x %d tokens: best %.3f ms  mean %.3f ms  -> %.1f GB/s of weights "

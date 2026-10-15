@@ -5384,5 +5384,53 @@ refutation (here), and what is left is the per-row read pattern of `row_dot_*`. 
 be used to measure it** (it disables six optimisations, 8dp), so the next step is a standalone bench of that
 kernel rather than a profile of the engine - the shape `bench/micro/wmma_i8_rate.cu` already has.
 
+### 8ds. The expert kernel's own limit is ~140 GB/s - and it is the DOWN type 101 that costs 25%
+
+8dr moved the search to the kernel's read pattern and proposed a standalone bench.  **One already existed and was
+CUDA-only** - `src/kernels/nvfp4_decode_bench.cpp`, which times `native_expert_grouped` on random blobs *"as
+weight bytes per second against the card's DRAM bandwidth, plus a hash of the output"*, with blobs far past L2.
+It was behind `if(STRATA_ENABLE_CUDA)` and failed to build for HIP on three CUDA-only names; the HIP target
+`nvfp4_decode_bench_hip` is now in `CMakeLists.txt` with a `STRATA_USE_HIP` guard and HIP's attribute spelling
+(`hipDeviceAttributeMemoryBusWidth`, `hipDeviceAttributeMemoryClockRate`).
+
+**First result: the kernel's own ceiling is what the engine achieves.**  With this pack's types:
+
+| types | tokens/group | blob | weight GB/s |
+| --- | --- | --- | --- |
+| **12/101** | 2 | 2,713,600 | **139.6 / 135.7 / 137.2** (64, 32, 128 groups) |
+| **12/101** | **4** | 2,713,600 | **81.1** |
+| 12/8 | 2 | 3,584,000 | 183.4 |
+| 21/20 | 2 | 2,329,600 | 203.7 |
+
+**135-140 GB/s standalone against 8dp's 145-151 GB/s inferred from the engine** - so the ~150 is the kernel's
+own limit and not the scheduler's, and 8dp's number is corroborated by an independent instrument.
+
+**Second, and this is the finding: it is the DOWN type.**  Two sweeps, each holding one type fixed:
+
+| `gu = 12`, down varies | GB/s | | `down = 101`, gu varies | GB/s |
+| --- | --- | --- | --- | --- |
+| 12/**7** (Q5_1) | **184.8** | | **12**/101 | 137.0 |
+| 12/**8** (Q8_0) | **181.1** | | **13**/101 | 144.3 |
+| 12/**20** (IQ4_NL) | **187.7** | | **21**/101 | 135.1 |
+| **12/101** | **136.9** | | **23**/101 | 143.1 |
+
+**Every gate/up type paired with 101 lands at 135-144; every downstream type paired with gu = 12 lands at
+181-188.**  So `Q4_0_ROCMFP4_FAST`'s decode reads its weights **~25% slower** than Q5_1, Q8_0 and IQ4_NL do,
+independently of what it is paired with - **and the down tensors are the largest single group in this model
+(19.922 GiB, 22.9%)**, so that 25% sits directly on the decode path.
+
+**Which is the first decode-side, in-scope, isolated inefficiency found since 8df concluded the decode had no
+lever** - and it is a different one from the two already refuted: not the s27 family (8dq) and not the group
+gather (8dr).
+
+**What is left to read, and it is now one function**: the 101 block is 17 bytes over 32 values with an FP8-ish
+scale (`rocmfp4_scale`) and **a codebook** (`rocmfp4_codebook_pack4`), where Q5_1/Q8_0 have none and IQ4_NL -
+which gets 187.7 - has a 16-entry one.  So the question is what `rocmfp4_codebook_pack4` and
+`rocmfp4_load_i32` cost per element, against IQ4_NL's, on the same kernel.
+
+**One caveat that travels with the bench**: its DRAM-peak line is wrong on HIP (`218% of the 64 GB/s DRAM peak`),
+because the two attributes are queried through HIP and return values in different units.  **The GB/s of weights
+is computed from the measured time and the byte count and is unaffected** - but that ratio should not be quoted.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

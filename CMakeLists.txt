@@ -1631,6 +1631,15 @@ if(STRATA_NATIVE_EXPERTS)
     add_executable(nvfp4_decode_bench src/kernels/nvfp4_decode_bench.cpp)
     target_link_libraries(nvfp4_decode_bench PRIVATE strata_kernels CUDA::cudart)
   endif()
+  # (findings 8dr) the same bench on HIP: the kernel it times (native_expert_grouped) is compiled for both, and
+  # this is the only standalone measurement of that kernel's achieved bandwidth - which is what 8dp needs to say
+  # whether the 145-151 GB/s is the kernel's own limit or the engine's.  The source uses only the cuda* names the
+  # HIP build already maps.
+  if(STRATA_ENABLE_HIP)
+    add_executable(nvfp4_decode_bench_hip src/kernels/nvfp4_decode_bench.cpp)
+    target_include_directories(nvfp4_decode_bench_hip PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(nvfp4_decode_bench_hip PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  endif()
   if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(native_expert_parity src/kernels/native_expert_parity.cpp)
     target_include_directories(native_expert_parity PRIVATE ${_strata_gpu_include_directories})
