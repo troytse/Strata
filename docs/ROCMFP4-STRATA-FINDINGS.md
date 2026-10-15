@@ -4391,5 +4391,51 @@ endpoint.
 **What this does settle**: the pack is not the difference.  Ours is the same bit budget as the target's, so the
 63% is engine and host, not quantization.
 
+### 8cu. The full halogen reference table, depth by depth - and the gap is depth, not 4K
+
+8cs and 8ct used a summary.  The original measurement post itself ([lcz.me/topic/1659 post 1](https://lcz.me/topic/1659/3))
+is complete enough to reconcile depth by depth, and it says something different from what the criteria imply.
+
+**The conditions, verbatim**: AMD Strix Halo / Ryzen AI MAX+ 395 / Radeon 8060S / **gfx1151**, **BIOS carve
+minimum so the OS sees 124 GB**, Nobara 44, `halogen-flash-server:0.6.1`, thinking off, **temperature 0.4 for
+decode and 0.0 for prefill, wall clock**.  And the quantization, stated arithmetically: **5.53 bpw over 179.55B,
+"excluding the n-gram table, trunk + experts 4.55"** - so the trunk and experts are 4.55 bpw against this pack's
+**4.165** (8ct).
+
+| depth | halogen prefill | this engine | ratio |
+| --- | --- | --- | --- |
+| 2K, first and cold | 232.8 | 251.5 (8ax, at 247) | 108% |
+| **4K** | **938.3** | **1,044.6** | **111%** |
+| 8K | 1,101.0 | 1,050-1,153 | 95-105% |
+| **16K** | **1,219.5** | **1,093.6-1,100.7** | **90%** |
+| 24.5K | 1,254.1 | ~1,100 | **88%** |
+| 36.8K | ~1,270 (interpolated) | 1,017.3 | **~80%** |
+| **52K / 111K / 198K** | **1,321.1 / 1,350.3 / 1,320.9** | not measured | - |
+| **decode (fib, 3 runs)** | 45.5 / 52.9 / 52.1, **avg 50.2** | 42.0 (8bh) / 63.10 (8cg) | **84% / 126%** |
+| agentic (their own ReAct t1-t8) | 8/8, **2.4-30 tps** | 42.0 | above their range |
+
+**So the shape is: this engine leads at 4K by 11%, is level at 8K, and then falls behind monotonically with
+depth - 90%, 88%, ~80% - while halogen RISES to a 1,321-1,350 plateau and holds it to 198K.**  The post's own
+summary of that: *"52K to 198K is 1320 the whole way, no drop with depth"*.
+
+**Which relocates the problem.**  The criteria name 1,628 and 83; the published table contains neither (16K is
+1,219.5 and the plateau is ~1,330; decode is 50.2 and agentic is 2.4-30).  **But the one property halogen has
+that this engine measurably does not is flatness with depth** - and 8bi already located this engine's depth cost
+in `qsa select`, growing ~700 ms per 16K, bounded by the causal bid structure.  **That is the gap worth naming,
+and it is not a constant factor.**
+
+**The rest of the configuration, for the record**: weights pinned **68.0 GiB**, KV pool **14.4 GiB** over 524,288
+positions shared by 4 slots, working **12.5 GiB** - **94.9 GiB resident**, against a hard gate of
+`MemAvailable >= 81.6 GiB`; **BIOS carve is the gate** (62 GB visible fails outright, 93 GB dies in the pool,
+**124 GB passes**); prompt cache 16K cold 10.7 s to warm 0.2 s (x50); a **47.7 GiB FP8 n-gram embedding table
+that lives on SSD and is page-cached**, whose paging is why the first deep prompt is slow; 262,144 native ctx.
+
+**Two honest caveats that travel with all of it.**  Xiaote's, in the same thread: *"what is most valuable in this
+data is not the peak, it is that the long-ctx curve does not fall - and that mostly comes from n-gram/page-cache
+hits, which will not necessarily reproduce on another platform."*  And this document's own: **this engine's
+default path does not have an n-gram drafter at all**, so the mechanism behind halogen's flatness is not one it
+could adopt without building that component - which is a larger piece of work than any kernel change this session
+examined, and the first item found that is not a kernel at all.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
