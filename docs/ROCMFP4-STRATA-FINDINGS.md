@@ -5530,5 +5530,54 @@ output.**  The dequant sites are left alone deliberately: they are per-value sca
 path (8ax's `stream_all_min()`), not the dp4a inner loop, and converting them is a different change with a
 different shape - and so far unmeasured.
 
+### 8dv. The codebook fix on the real agent turns: x1.061, 20 of 23 turns faster - and a statistic that lies
+
+8dt measured the fix on a short prompt (ms/step) and on the kernel bench (GB/s).  The criterion that matters is the
+agent-turn one, so the two engines were run against each other with the tree's own
+`tools/agent_turns_bench.py` - `before:exe=/tmp/strata-before after:exe=/tmp/strata-after --rounds 2`, the arms
+alternating, 23 coding-agent turns from ~2.5K to ~100K tokens.
+
+**The harness printed two numbers that disagree, and that is the interesting part:**
+
+    before     median decode   44.9 tok/s
+    after      median decode   41.5 tok/s   x1.061 (x0.72 to x1.12), 20/23 turns faster
+
+**20 of 23 turns faster with the *after* median lower.**  Recomputed from the harness's own
+`agent_turns_bench.jsonl` rows, the per-turn pairs are:
+
+| turn | before | after | ratio | | turn | before | after | ratio |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| server-option.2 | 45.2 | 32.5 | **x0.718** | | expert-cache.2 | 45.0 | 47.9 | x1.064 |
+| cuda-kernel.3 | 41.3 | 32.0 | **x0.776** | | installer-fr.1 | 36.9 | 39.4 | x1.066 |
+| expert-cache.0 | 44.9 | 41.0 | **x0.913** | | cuda-kernel.2 | 47.6 | 51.0 | x1.070 |
+| cuda-kernel.1 | 54.6 | 55.8 | x1.020 | | tokenizer-fr.2 | 38.1 | 40.8 | x1.072 |
+| server-option.1 | 48.4 | 50.4 | x1.040 | | tokenizer-fr.4 | 39.7 | 42.8 | x1.077 |
+| expert-cache.1 | 38.8 | 40.5 | x1.043 | | expert-cache.4 | 47.5 | 51.3 | x1.080 |
+| tokenizer-fr.0 | 49.8 | 52.0 | x1.046 | | cuda-kernel.0 | 53.2 | 57.5 | x1.081 |
+| server-option.0 | 48.0 | 50.6 | x1.053 | | expert-cache.3 | 50.0 | 54.0 | x1.082 |
+| installer-fr.3 | 36.5 | 38.7 | x1.059 | | tokenizer-fr.1 | 53.8 | 60.0 | x1.115 |
+| tokenizer-fr.3 | 37.3 | 39.5 | x1.059 | | server-option.3 | 37.0 | 41.5 | x1.123 |
+| installer-fr.2 | 37.0 | 39.2 | x1.059 | | | | | |
+| installer-fr.0 | 36.0 | 38.1 | x1.061 | | | | | |
+| server-option.4 | 34.7 | 36.9 | x1.062 | | | | | |
+
+**median ratio x1.061, 20 of 23 turns faster, and the three losses are the outlier magnitudes that make the
+*after* distribution wider** - its high end reaches 60.0 where *before* stops at 54.6, its low end 32.0 where
+*before* stops at 34.7.  **So the two medians are comparing shape, not change**: the paired ratio is the right
+instrument here and the pooled median is not.  This is the same family as the project's own rule that
+`llama-bench`'s `avg_ts` must not be read without its `samples_ts` (one run's samples drift), and it is worth
+writing down because both numbers come from the same tool and only one of them answers the question.
+
+**So the codebook fix is worth x1.061 on the real agent workload** - the third and last measurement of it, agreeing
+in direction and order of magnitude with the kernel bench (+26-30% on the down kernel) and with the short-prompt
+ms/step (-8.1%), and **unlike those two it is on the workload criterion (2) is written about.**
+
+**One methodology note for reuse**: `ab_engine.wait_ready` and its `post` send **no `Authorization` header**, so
+this harness cannot drive a server whose config sets `api_key` - it gets 401, swallows it in a bare `except`, and
+retries every 3 s until its 1800 s timeout, **with the engine already loaded and the GPU idle**.  A config with
+`"api_key": ""` works (verified: keyless `/v1/models` 200, keyless chat 200).  The first attempt at this A/B was
+lost to exactly that, and the wasted time was compounded by re-issuing the same wait instead of inspecting the
+process state - which is what found it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
