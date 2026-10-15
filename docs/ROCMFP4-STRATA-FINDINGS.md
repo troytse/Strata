@@ -6537,5 +6537,37 @@ instrument 8ex asked for.  The remaining caveat is the one 8dp raised about the 
 charged by consecutive stamps, so a row can absorb a wait - which is why 8el's split was needed for `combine`, and
 why this table is a decomposition to check against rates rather than a list of kernels.
 
+### 8ez. The window road is closed by the phases: the expert read is flat a token, and the total is convex
+
+8ey's timeline can be run at four `--spec` values, and normalising the phases a token answers the question 8dp
+left open with a single aggregate - where does an extra token's cost land.
+
+| phase, ms a token | spec 2 (1.94 t) | spec 4 (3.70) | spec 6 (4.65) | spec 8 (5.41) |
+| --- | --- | --- | --- | --- |
+| **VRAM hits** (the resident experts) | 4.50 | 3.89 | 4.05 | **4.07** |
+| q8+qkv/q-idx gemv | 2.07 | 1.17 | 1.02 | 0.98 |
+| out-proj | 1.23 | 0.64 | 0.57 | 0.52 |
+| head | 1.35 | 0.82 | 0.76 | 0.74 |
+| the hc rows | 3.93 | 2.75 | 2.31 | 2.42 |
+| **the whole window** | **21.4** | **14.3** | **13.4** | **13.3** |
+
+**`VRAM hits` is flat a token at about 4 ms** - the expert read is linear in the tokens, which is 8ex's 94% of
+the wall seen from the other side - **and every other row falls a token, because the always-active trunk's 4.383 GB
+is read once a window.**  So the average falls from 21.4 to 13.3 ms a token and saturates.
+
+**And the MARGINAL cost rises**: 6.51 ms a token from spec 2 to 4, 9.85 from 4 to 6, **12.47 from 6 to 8**.  **So
+the window's total is convex in the tokens**, and the throughput peaks where the two meet - 62.80, **65.20**, 63.70.
+**Which closes the road 8dp opened**: widening the window cannot reach criterion (2)'s 83, not because the
+bandwidth degrades but because the total is convex - **the marginal token costs more than the average one, and
+past spec 6 it costs more than it earns.**
+
+**What is left is therefore only the two terms 8ex named**: 1.303 GB of expert bytes a token (4.165 bits a weight
+over 10 of 512 experts - the pack and the routing) and the window's fixed trunk read (4.383 GB, amortised).  **Both
+are the model's numbers rather than the engine's, and neither is a phase.**
+
+**A note on the peak, without claiming it**: spec 6 read 65.20 against spec 4's 62.80 here, and 8dp's own sweep
+read 62.8 (spec 6) against 60.9 (spec 4) - the same direction, but each is a single request and this workload's
+spread is wider than 4%, so it is a note rather than a recommendation.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
