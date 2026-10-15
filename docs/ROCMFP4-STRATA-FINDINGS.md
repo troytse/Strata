@@ -7356,5 +7356,38 @@ grouping, which reads expert data from the `--mmap-experts` mapping on the host 
 8l's gates, 8l's tables, 8fp/8fq/8fr's env surface, 8fs's build-time flags, and the phase timer itself - looks at
 what the GPU runs.  **The bottleneck is what the host does before the GPU can.**
 
+### 8fy. 8fw and 8fx are wrong: the host staging overlaps the GPU, and the chunk is GPU-bound
+
+8fw read *"experts streamed 1232 (0 by DMA, host 5349.0 ms)"* out of a 7,118 ms prefill and called the host the
+bottleneck; 8fx then explained why a full cache did not remove it.  **Both are taken back by the phase table that
+was printing all along and that the previous round's grep pattern missed.**
+
+    GPU timeline 7230 ms, wall 7232 ms, host staging 5515 ms, issuer join 0 ms:
+      gemm gate/up 2397 (33.2%)  gdn 734 (10.1%)  qsa attn 730 (10.1%)  hc read 603 (8.3%)
+      qsa proj 487 (6.7%)  combine kernels 462 (6.4%)  combine tail 422 (5.8%)  gdn recurrence 397 (5.5%)
+      gdn out proj 392 (5.4%)  router+shared 267 (3.7%)  gdn conv+gates 125 (1.7%)  qsa select 100 (1.4%)
+      ple 68 (0.9%)  embed+steps 22 (0.3%)  gather 22 (0.3%)  wait copy 0  combine 0
+    host: chunk setup 22 ms, waiting for each chunk 0 ms, after each chunk 0 ms, PLE 523 ms
+
+**Three facts settle it, and they are all in the first line.**
+
+- **`GPU timeline 7230 ms` against `wall 7232 ms`** - two milliseconds apart.  The GPU is busy for the whole
+  chunk; nothing is waiting on anything.
+- **`host staging 5515 ms` is a separate counter** (`stats_.ms_experts_host`), and 5,515 < 7,232, so it runs
+  **concurrently** with the GPU work rather than in front of it.
+- **`waiting for each chunk 0 ms`, `after each chunk 0 ms`, `chunk setup 22 ms`** - the host breakdown has no
+  waiting in it at all.
+
+**So the summary line's `host 5349.0 ms` is that same overlapped staging, and reading it as serial time was the
+error** - the number is real, it is just not on the critical path.  **The chunk is GPU-bound**, which is what this
+document has said since 8ep, and the phase table above is 8ep's own distribution: `gemm gate/up` at 33.2%, the
+`gdn` cluster at ~28%, `qsa attn` at 10.1%, and the two `combine` rows at 12.2%.
+
+**Which leaves criterion (1) exactly where 8by left it** - the epilogue inside `gemm gate/up` is 21.4% of that
+phase (8bx), so 7% of the chunk, and the one change that captures it (8p's) is blocked by a register budget that
+does not exist.  **The 32% to halogen is inside the GPU timeline and is not a host effect, a format effect, a gate,
+a table entry, a build flag or an env switch** - the six searches this session ran, each of which has now been
+closed by measurement rather than by argument.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
