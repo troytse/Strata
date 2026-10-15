@@ -6927,5 +6927,39 @@ has found that neither changes the model nor depends on an owner decision.**  Wh
 implementation of a smaller tile, not a re-parameterisation of the existing kernel: the accumulation order has to
 be established rather than assumed, which is the same lesson 8eu/8ev and 8fe each taught.
 
+### 8fl. The instruments were in the tree all along - and the engine's hyper-connection is 1.8x its own kernel
+
+8fh wrote that "there is no standalone instrument for that GEMM" and 8fk built a knob on that assumption.  **Both
+were wrong about the instrument**: `fused_gr_bench` (`CMakeLists.txt:904`) times the hyper-connection read per
+token count, `gr_parity` (`:910`) checks the multi-token read against single-token calls **bitwise** and checks
+graph capture and replay, and both are already linked against the HIP runtime target.  **Neither needed a port.**
+
+**And the isolated numbers are the reference the last four entries were reaching for.**  `fused_gr_bench 400 1 6`
+(old and fast arms agree bitwise on every row):
+
+| T | apply 0/inject 0 | 0/1 | 1/0 | 1/1 |
+| --- | --- | --- | --- | --- |
+| 1 | - | - | 35.4 | 35.0 |
+| 2 | 38.7 | 40.1 | 40.6 | 42.4 |
+| 3 | 45.6 | 47.5 | 47.8 | 51.6 |
+| 4 | 53.3 | 55.4 | 55.4 | 57.9 |
+| 5 | 61.9 | 63.2 | 66.7 | 66.1 |
+| 6 | 80.6 | 82.8 | 84.2 | 87.4 |
+
+**So the read is 62 us at T = 4, which for its 6.1 MB is 98 GB/s - and it is not L2-warmth-sensitive**: a
+`cold_sets` sweep from 0 to 64 reads 61.8 to 62.3 us, flat, so the weights stream from DRAM in the bench too.
+`gr_parity --selftest` reports `gr_read/gr_write: 0 failures`.
+
+**Which makes the engine's own numbers the anomaly.**  Its stamps put the phase at 96 calls of about **110 us** at
+a window of ~2.4 to 5.4 tokens (8ff/8fi), against the **62 us this instrument measures at T = 4** - so the engine
+is **1.8x its own kernel**, and the 10.57 ms a window is between 5 and 6 ms of work plus something else.  That
+something is either a wait the stamps absorb (the 8dp caveat, which 8fi could only bound) or a shape difference
+this instrument does not model.
+
+**And the practical consequence is the important part**: both instruments now exist and are built, so a tile
+change can be **verified bitwise by `gr_parity` and timed by `fused_gr_bench` before it ever reaches the engine** -
+which is exactly what 8fk did not do, and why it had to discover a correctness break through the draft
+acceptance.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
