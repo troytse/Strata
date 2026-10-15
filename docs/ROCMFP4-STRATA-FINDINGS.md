@@ -4305,5 +4305,54 @@ closed by reading the format rather than by measuring a kernel.**
 produced the other side's numbers (8ci), and it produced a target that turned out to be already met.  **What it
 did not produce is a lever this engine has left.**
 
+### 8cs. The author's own published numbers, and a host lever worth 13-16% of prefill
+
+8ci found a same-hardware halogen run; the owner asked for the published figures themselves and for the
+configuration, so both were searched for directly.  [lcz.me/topic/1609 post 7](https://lcz.me/topic/1609/2)
+reproduces the author's own accounting and the deployment parameters, and two of them change what the criteria
+are measured against.
+
+**The published figures:**
+
+| | halogen, as published | this engine | ratio |
+| --- | --- | --- | --- |
+| quantization | **5.53 bpw, 179.55B params, 118 GiB of weights** | Q4_K/ROCmFP4-FAST pack | different pack |
+| the leaderboard's other entries | 3.71 / 5.51 / 5.96 bpw | - | this is the **higher**-precision end |
+| **prefill, 32K prompt** | **1,424 tok/s** | ~1,100 (16K 1,093.6-1,100.7, 24.5K ~1,100) | **77%** |
+| **decode, served speculative** | **41.7 tok/s** | **42.0** (8bh agent turns) | **101%** |
+| decode, short prompt | not published | **63.10** (8cg) | - |
+| end to end | ~4x the fastest competitor | - | - |
+
+**So criterion (2)'s 83 appears nowhere in the author's own numbers - the served decode figure is 41.7, and this
+engine is already at 101% of it** - and criterion (1)'s 1,628 is not the 32K row either, which reads 1,424.  The
+one row where this engine is materially behind is **deep prefill at 77%**, which is 8bi's `qsa select` growing
+~700 ms per 16K of context.
+
+**And the post states the bandwidth argument this document reached from measurement**: *"decode is a bandwidth
+job: every token pushes the activated experts through LPDDR5X.  Strix Halo is 256-bit LPDDR5X ~= 256 GB/s, and
+41.7 tok/s is already at the wall, and that already includes the speculative gain."*  **Which is 8bd's 38% expert
+bandwidth finding and 8av's wall, from the other side** - and it says the same thing: **decode has little left in
+it, and what is left is speculative acceptance or fewer bits.**
+
+**The deployment parameters, one of which is a lever this engine has not tried:**
+
+| parameter | value | consequence |
+| --- | --- | --- |
+| **`amd_iommu=off`** | **recommended** | **the author measures 13-16% prefill from it** - the cost is losing DMA isolation machine-wide, and the NPU with it |
+| `seccomp=unconfined`, `/dev/kfd`, `/dev/dri`, `--ipc=host`, unlimited memlock | required | the container is given the whole machine |
+| port | 8731, LAN-bound | - |
+| slots | fixed, **no preemption, no paging**, throughput flattens past 4 ways | spec decoding stalls under concurrency, recovers single-stream |
+| architectures | gfx1151 only, **hard-rejects others at build time**, no fallback | an appliance, not a runtime |
+
+**`amd_iommu=off` is Phase 3 by this objective's own plan (the host layer, owner's call), and it is the first
+host-side lever with a number attached and a known cost.**  13-16% on prefill against the 23% gap to 1,424 would
+close most of it.
+
+**Two honest notes on provenance.**  This is a forum post summarising the author's README, not the README itself,
+and the search has not surfaced the repository's own text (it is closed source, and earlier fetches of github.com
+fail from this environment).  And the figures are the author's, at a different quantization from this pack - so
+they bound the comparison rather than settle it.  **What they do settle is that the criteria as written do not
+match the published rows they were presumably taken from: 1,628 is not 1,424, and 83 is not 41.7.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
