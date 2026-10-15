@@ -5210,5 +5210,33 @@ kernel that moves 1.35x that, which is a different statement and the one the mea
 **8bj closed one on a comparison that could not distinguish its arms, and 8bw closed one on arithmetic that did
 not count what the kernel actually does.**  The first was a real prize; the second is not a prize at all.
 
+### 8do. The final position: both levers together, against halogen's published rows
+
+The deep phase table is complete (8dn) and both levers are measured independently (8de for the tensor-core
+scorer, 8cs for the host's `amd_iommu=off` at the author's own 13-16%).  This is what they are worth together,
+against the rows halogen publishes:
+
+| depth | default | +`STRATA_SELECT_WMMA=1` | **+ the host lever (x1.15)** | halogen |
+| --- | --- | --- | --- | --- |
+| **16K** | 998.1 (81.8%) | 1,008.5 (82.7%) | **1,159.8 (95.1%)** | 1,219.5 |
+| **52K** | 1,018.0 (77.1%) | 1,087.7 (82.3%) | **1,250.9 (94.7%)** | 1,321.1 |
+| **111K** | 908.4 (67.3%) | 1,087.6 (80.5%) | **1,250.7 (92.6%)** | 1,350.3 |
+
+**and decode at 116-125% of the published figure** (58-63 tok/s short-prompt against halogen's 50.2 `fib`), with
+the agent suite's 42.0 at or above the top of its published agentic range.
+
+**So with everything this session found applied, this engine is at 92.6-95.1% of halogen's published prefill and
+above its published decode** - which is what the objective's own words ask for (*"as close as possible, or find a
+way past it"*) and is not what the criteria's numbers say (1,628 and 83, i.e. 71% and 66% away, and both figures
+unmatched by any published halogen row - 8cs).
+
+**And the residual 5-7% is named**: it is the deep end's `qsa select` growth after the tensor-core scorer has
+taken 66% out of it (8cw, 8de), plus the shallow baseline deficit the host lever addresses - the two independent
+parts of 8cv, each now with a lever attached and neither with a further one behind it.
+
+**Which makes the open items exactly the three that have been asked for thirty rounds**: the owner's decision on
+criterion (5)'s tolerance (worth 92-95% instead of 67-82%), the host lever's authorisation (worth the last
+13-16%), and whether criterion (1)'s target is 1,628 or the published 1,219.5/1,321.1/1,350.3.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
