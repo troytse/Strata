@@ -6187,5 +6187,46 @@ kernel's rate, a single layer's traffic rather than the chunk's, a phase's span 
 **So `hc read` is closed**, and with it the two large phases this session had not examined.  The remaining
 unexamined item of any size is `qsa proj` (6.8%, 486 ms).
 
+### 8ep. `qsa proj` is at the engine's dense rate too - and the phase table is now fully attributed
+
+8eo closed `hc read` and named `qsa proj` (6.8%, 486 ms) as the last unexamined item of size.  Its three marks
+accumulate the Q/K/V projections (`native_proj`, the quantized path), two indexer projections (`bf16_proj`) and
+the output projection.  From the pack's own metadata - 24 heads of 256, 2 KV heads, an indexer of 4 x 128 - the
+MACs a token a QSA layer are:
+
+| projection | MAC |
+| --- | --- |
+| `wq` 2,560 -> 6,144 | 15.7 M |
+| `wo` 6,144 -> 2,560 | 15.7 M |
+| `wk`, `wv` 2,560 -> 512 each | 2.6 M |
+| the indexer pair | 2.6 M |
+| **total** | **~36.6 M** |
+
+**x 12 QSA layers x 8,191 tokens = 7.2 TFLOP**, and 486 ms is **14.8 TFLOP/s** - **against the 14.4 TFLOP/s this
+project's own `AGENTS.md` records for the dense quantized path at pp8192** ("the pure dense path measures
+~14.4 TFLOP/s, about 49% of the DP4A lane rate once 2 x params x tps is folded in").  **So the phase is at the
+engine's measured dense rate, not a third of an instruction ceiling** - the same correction 8eo made one round
+earlier, applied before the mistake this time.
+
+**Which means the phase table is now fully attributed and every phase is at a bound that was determined rather
+than assumed:**
+
+| phase | 8K ms | what bounds it |
+| --- | --- | --- |
+| `gemm gate/up` | 2,301-2,418 | the epilogue, at the 256-VGPR cap with zero spill (8at/8bx); 8p would need 544 B of it back |
+| `gdn` + recurrence + out + conv | ~1,650 | the engine's measured kernels, already tuned by the GDN_* default switches |
+| `qsa attn` | 709-769 | a kernel, and 8aw measured its alternative 3.3x slower |
+| `hc read` | 606-617 | the engine's own 25-33 TFLOP/s GEMM rate plus ~200 ms of traffic (8eo) |
+| `qsa proj` | 484-486 | the engine's own 14.4 TFLOP/s dense rate (here) |
+| `combine` | 0 head + 461 kernels + 420-437 transition | `Dm`'s 40 GB at the memory wall, and the layer loop's own structure (8el/8em) |
+| rest | under 300 each | projections, the router, the PLE |
+
+**And the honest conclusion for this direction is that the shallow prefill's 6% is not sitting in an unattributed
+phase.**  Every large phase has been read, instrumented or measured against the rate the engine itself achieves on
+that work, and each is at it.  **So the gap to criterion (1) and the 8K row of (4) is not a phase that was missed -
+it is the cost of the design: 4.165 bits a weight, 512 experts of which 10 route, and a hyper-connection whose low
+rank makes two of its three GEMMs thin.**  Those are the numbers to quote back, because a phase table cannot
+move any of them.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
