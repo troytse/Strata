@@ -7023,5 +7023,39 @@ in 115 us, **55 GB/s**, where the same family of kernels reaches the wall on a c
 the Q8 path's own cost or a defect in it is exactly what the fixture change answers, and it is the first question
 in this line that a single edit can settle.
 
+### 8fo. The read is direct bf16 with no dequantisation - so the 2x stands, and 8fn's "format difference" was wrong
+
+8fn concluded the 2.5x was the engine reading a different format through a different kernel.  **Reading the two
+gates and the view function takes that back in three steps.**
+
+**The Q8 branch is off on this card.**  `hc_q8_env()` (`native_dense.cpp:46`) returns gfx12 only - *"unset / auto =
+on for gfx12 (RDNA4) ... off elsewhere"* - so on gfx1151 `hc_q8` is null and `fused_gr_read_multi` never enters
+`launch_q8`.  The engine takes the plain path, the same one the bench times.
+
+**And there is no dequantisation in front of it.**  `hc_bf16_view` (`:520`) opens with `if (w.data != nullptr)
+return w.data;` - the dequantise-to-scratch only runs when a weight has **no** resident bf16 copy, which is the
+`hc_q8` path itself.  So the read is directly over bf16 weights.
+
+**Which puts 8ff's original number back**: the hyper-connection reads **13.2 MB a call**, 1.27 GB a step - exactly
+what 8ff said and what 8fn "corrected" using the pack's stored types (Q6_K, Q8_0), which are storage rather than
+what the read touches.
+
+**So the two are like for like, and the gap is real:**
+
+| | bytes a call | time | GB/s |
+| --- | --- | --- | --- |
+| `fused_gr_bench`, T = 4 | 13.2 MB | 55 us | **240 = the wall** |
+| the engine, n ~ 3.4 to 4.8 | 13.2 MB | 115 us | **115** |
+
+**Same path, same bytes, twice the time** - and the engine at 115 GB/s where its own instrument reaches 240.  What
+this round did **not** do is name the cause; the candidates left are the ones the mark-based timeline cannot
+separate, because they are all "what else is running": the expert machinery's L2 and DRAM traffic in the same
+window, or a window whose token count is larger than the reported `avg T`.
+
+**And that is where this line stops for now.**  Nine entries (8ff to here) have gone from "21% of a window at 24%
+of the wall" to "a reproducible 2x, measured by two instruments, whose cause needs a profiler rather than a mark".
+**The instruments are built, the arithmetic is settled, and the remaining question is one a kernel profiler
+answers and a stamp cannot** - which is a smaller claim than 8ff's, and a much more useful one than 8fn's.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
