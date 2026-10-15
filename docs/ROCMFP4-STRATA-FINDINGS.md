@@ -5868,5 +5868,41 @@ fp16 ceiling, because a microbenchmark's loop is not the kernel's.  What it sett
 that the LDS doubling is not a reason not to; what it cannot settle is how much of the phase survives the
 change, and that is what 8at's 21.4% ablation bounds.
 
+### 8ef. 8p's kernel branch is in and inert - the fp16 inner loop, compiles, default proved identical
+
+8ee settled the form: decode the lane's own halves from the int8 codes already in `wt`, so **the shared-memory
+geometry, the sizing and the occupancy tuning are all untouched** - and one `ws` read a fragment replaces the
+epilogue's eight.
+
+**Which turned out to make the inner loop one statement.**  `acc[2][2][8]` is already **float**, so the int8 path
+has to add `MAGIC` to the accumulator and subtract it back through `dotf`; **the fp16 WMMA accumulates into that
+same float accumulator directly**.  The whole epilogue, both WMMAs and both scales are:
+
+    nw_f8 c0;
+    for (int i = 0; i < 8; ++i) c0[i] = acc[mt][nt][i];
+    const nw_f8 df = nw_wmma_f16(A1h, b16[bf][nt][1], nw_wmma_f16(A0h, b16[bf][nt][0], c0));
+    for (int i = 0; i < 8; ++i) acc[mt][nt][i] = df[i];
+
+with `A0h`/`A1h` decoded just above from the same int8 fragment and one `float2` of `ws`.
+
+**It is a `bool F16 = false` template parameter**, off unless asked for, and **its compiled-in default was checked
+rather than assumed**: the 8,191-token greedy stream is byte-identical to the record.  So the branch is dead code
+today, deliberately, and adding it moved nothing - which is the state criterion (5) requires of a default path.
+
+**What is still needed to run it**, and it is now only plumbing:
+
+1. **A second activation surface.**  `quantize_act_native` fills `m.Xq`, sized by `fused::act_bytes(T, N)` at
+   `prefill.cpp:1062-1063`; the fp16 surface needs `nblk * AB16` rather than the codes' `nblk * AB` (1.6x) and
+   its own prep launch of `quant_act_nat_f16_kernel` (8ed).
+2. **The dispatch**: `STRATA_NW_GU` (`:1421`) already passes `xa8` as `act` and takes the `occ_gu`/`NW_LB`
+   variants; the F16 form needs its own arm selecting `<T_Q4_K, true, false, 0, true>` with the fp16 pointer -
+   **gate/up only and Q4_K only**, so the down path and every other type stay on the int8 kernel.
+3. **The switch**, `STRATA_PF_FUSED_F16`, read the way the other eight are, off by default, and its `start.sh`
+   entry saying what it changes and that 8bg's protocol - not the byte-identical rule - is what checks it.
+
+**And the number to judge it by is 8ee's 1.33-1.54x inner loop against 8at's 21.4% phase ceiling**, which lands
+8p's realistic prefill gain at ~5-7%.  If the kernel does not deliver that, the honest report is the measurement
+and not the mechanism.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

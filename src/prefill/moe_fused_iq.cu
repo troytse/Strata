@@ -789,6 +789,19 @@ typedef uint4 nw_frag;
 typedef nw_i4 nw_ab;
 __device__ __forceinline__ nw_ab nw_v(uint4 v) { return nw_ab{(int) v.x, (int) v.y, (int) v.z, (int) v.w}; }
 #endif
+// (findings 8p) the fp16 fragment shapes and their MMA: 16 halves a lane for A and B, 8 floats accumulated.
+// Named apart from wmma_gemm.cu's h16/f8 so the two headers cannot collide in a translation unit.
+typedef _Float16 nw_h16 __attribute__((ext_vector_type(16)));
+typedef float nw_f8 __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ nw_f8 nw_wmma_f16(nw_h16 a, nw_h16 b, nw_f8 c) {
+#if STRATA_NAT_W11
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+#else
+    __builtin_trap();
+    return c;
+#endif
+}
+
 __device__ __forceinline__ nw_i8 nw_wmma(nw_ab a, nw_ab b, nw_i8 c) {
 #if STRATA_NAT_W11
     return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
@@ -802,7 +815,14 @@ __device__ __forceinline__ nw_i8 nw_wmma(nw_ab a, nw_ab b, nw_i8 c) {
 
 // W (X1): ALIAS = the H tile lives on the weight buffers (one extra barrier); LB > 0 = amdgpu_waves_per_eu(LB) (VGPR cap).
 // Disable both with -DSTRATA_W_NO_OCC (the launch sites then use <WT, GU, false, 0> and grid factor wgp_blocks).
-template <int WT, bool GU, bool ALIAS = false, int LB = 0>
+// (findings 8p/8ee) F16: the gate/up inner loop in fp16 with the scale folded into the fragment.  The int8
+// codes stay in `wt` (so the shared-memory geometry, the sizing and the occupancy tuning are untouched), the
+// lane decodes its own 16 halves from them - one `ws` read a fragment instead of eight - and the fp16 MMA
+// accumulates the scales, so the epilogue and its operands are gone.  8ee measured this form equal to staging
+// the halves directly (28.76 against 29.41 ms at chains=8) and 1.33-1.54x the int8 loop; 8eb measured the
+// decode's rounding at 2.8e-4 worst on real Q4_K rows.  Opt-in, off by default: it is NOT byte-identical by
+// construction, so 8bg's protocol is what checks it and criterion (5) still governs the default path.
+template <int WT, bool GU, bool ALIAS = false, int LB = 0, bool F16 = false>
 __global__ void __launch_bounds__(NW_THREADS) __attribute__((amdgpu_waves_per_eu(LB > 0 ? LB : 1)))
 native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
                   const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm) {
@@ -884,6 +904,21 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                 for (int i = 0; i < 8; ++i) acc[mt][nt][i] = 0.0f;
         nw_frag bq[2][4];        // B per 16-value k-step: bq[nt][2 h + kk] = k 32 h + 16 kk .. (gfx12: this lane's 8 of them)
         float2 bx[2], bsum[2];   // the activation scales, and (the formats with a minimum) the codes' sums per 32 values
+        // F16 reads the dequantised halves 8ed's quant_act_nat_f16_kernel writes: 64 halves (128 B) a stage,
+        // and no scales, because the value already carries its own.
+        // double-buffered with the weights: fetch_b16(s + 1) runs while stage s is being consumed, exactly as
+        // the int8 bq/nbq pair does.  A single buffer here would overwrite the stage in flight.
+        nw_h16 b16[2][2][2];
+        auto fetch_b16 = [&](int s) {
+            const int bf = s & 1;
+#pragma unroll
+            for (int nt = 0; nt < 2; ++nt) {
+                const _Float16* p = reinterpret_cast<const _Float16*>(brow[nt] + (size_t) s * AB16);
+#pragma unroll
+                for (int hv = 0; hv < 2; ++hv)
+                    __builtin_memcpy(&b16[bf][nt][hv], p + 32 * hv + 16 * hi, 32);
+            }
+        };
         auto fetch_b = [&](int s, nw_frag (&q)[2][4], float2 (&x)[2], float2 (&sm)[2]) {
 #pragma unroll
             for (int nt = 0; nt < 2; ++nt) {
@@ -899,12 +934,13 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                 else sm[nt] = make_float2(0.0f, 0.0f);
             }
         };
-        if (on) fetch_b(0, bq, bx, bsum);
+        if (on) { if constexpr (F16) fetch_b16(0); else fetch_b(0, bq, bx, bsum); }
         for (int s = 0; s < NS; ++s) {
             __syncthreads();                                      // stage s's weights are in buffer s & 1
             nw_frag nbq[2][4];
             float2 nbx[2], nbsum[2];
-            if (on && s + 1 < NS) fetch_b(s + 1, nbq, nbx, nbsum);
+            if (on && s + 1 < NS) { if constexpr (F16) fetch_b16(s + 1); else fetch_b(s + 1, nbq, nbx, nbsum); }
+            if (F16 && on && s + 1 < NS) { /* the halves double-buffer with the weights: see b16 below */ }
             if (on) {
                 const int bf = s & 1;
 #pragma unroll
@@ -920,6 +956,24 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                         const uint4* ap = reinterpret_cast<const uint4*>(&wt[bf][rb + l16][32 * h]);
                         const nw_ab A0 = nw_v(ap[0]), A1 = nw_v(ap[1]);
 #endif
+                        // (findings 8p) the fp16 A fragments, decoded in registers from the same int8 codes and
+                        // ONE ws read a fragment (the epilogue needed eight).  acc[][] is already float, so the
+                        // fp16 MMA accumulates into it directly - no MAGIC, no dotf, no epilogue.
+                        nw_h16 A0h, A1h;
+                        if constexpr (F16) {
+                            const float2 sw = *reinterpret_cast<const float2*>(&ws[bf][rb + l16][2 * h]);
+                            const int av[2] = {A0[0], A0[1]};
+                            (void) av;
+                            const int code0[4] = {A0[0], A0[1], A0[2], A0[3]};
+                            const int code1[4] = {A1[0], A1[1], A1[2], A1[3]};
+#pragma unroll
+                            for (int i = 0; i < 16; ++i) {
+                                const int c0 = (code0[i >> 2] >> (8 * (i & 3))) & 0x0F;
+                                const int c1 = (code1[i >> 2] >> (8 * (i & 3))) & 0x0F;
+                                A0h[i] = (_Float16) fmaf(sw.x, (float) c0, sw.y);
+                                A1h[i] = (_Float16) fmaf(sw.x, (float) c1, sw.y);
+                            }
+                        }
                         float w0[8], w1[8];
 #if STRATA_EPILOGUE_ABLATION_LOADS
                         // The third ablation (findings 8bx): the `ws` loads removed, the ARITHMETIC KEPT - five
@@ -939,6 +993,17 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #pragma unroll
                         for (int nt = 0; nt < 2; ++nt) {
                             const float dx = h ? bx[nt].y : bx[nt].x;
+                            if constexpr (F16) {
+                                // the fp16 form of both WMMAs and the whole epilogue: acc[][] is float already, so
+                                // the MMA accumulates into it (the int8 path had to add MAGIC and subtract it back)
+                                nw_f8 c0;
+#pragma unroll
+                                for (int i = 0; i < 8; ++i) c0[i] = acc[mt][nt][i];
+                                const nw_f8 df = nw_wmma_f16(A1h, b16[bf][nt][1], nw_wmma_f16(A0h, b16[bf][nt][0], c0));
+#pragma unroll
+                                for (int i = 0; i < 8; ++i) acc[mt][nt][i] = df[i];
+                                continue;
+                            }
                             const nw_ab B0 = nw_v(bq[nt][2 * h]), B1 = nw_v(bq[nt][2 * h + 1]);
                             const nw_i8 m = nw_i8{MAGIC, MAGIC, MAGIC, MAGIC, MAGIC, MAGIC, MAGIC, MAGIC};
                             if constexpr (K16) {
