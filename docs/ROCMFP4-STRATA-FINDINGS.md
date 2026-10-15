@@ -7449,5 +7449,27 @@ searches, each closed by measurement.**
 prefill row is at ~95%, and (1) and (2) are **not** met and are **not closable by the engine's own knobs** - which
 is now a conclusion backed by eight searches rather than an opinion.
 
+### 8gb. The session closes with its deliverables verified and one page that points at what is left
+
+`strata-container/STATUS-2026-10-15.md` was rewritten from what this session actually measured, and all four
+deliverables were md5-verified on both sides:
+
+| deliverable | md5 |
+| --- | --- |
+| engine | `5afa511c8ef16bc06038d702155c5940` (33,298,344 bytes) |
+| `Containerfile` | `a8ba9a731fe12e86ab3d0e3157b34987` |
+| `start.sh` | `d799f5a5e421bb9aabd808aeecc530a4` |
+| the one-pager | `60d72ca4fe84187b2a29c14bb0398531` |
+
+**The engine on the host is new**: it carries `EXPERT_V2K` in the gfx1151 arch table and everything else this
+session landed, and the previous binary is kept as `strata.bak-20261015-1956`.  **The image still needs one
+`podman build`**; that is the owner's, and it is the only step between this session's work and the production
+container.
+
+**The one-pager says what the session can defend and no more**: the four criteria's state, the five adopted
+changes, **nine negatives each with its own number**, the two directions' closures, the eight prefill searches,
+and the three things that would be needed to go further - a kernel profiler, a register-budget rewrite of the
+fused gate/up kernel, or a model-side change.  **It is written to be forwarded rather than summarised again.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
