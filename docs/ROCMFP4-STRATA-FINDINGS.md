@@ -5302,5 +5302,50 @@ specialisation: `s27_down_kernel<TD>` needs `S27<TD>`, and **`S27<T>` has exactl
 template rather than a rewrite.  **Unlike 8p it is on the decode side, where 8df had found no open lever** - and
 unlike 8p its measured reference point is the generic path's own 145-151 GB/s rather than an ablation.
 
+### 8dq. S27<101> built, verified bitwise, verified REACHED - and it does not help
+
+8dp found this pack outside both fast expert families and identified the missing piece: `S27<TD>` for the down
+kernel has four specialisations and the pack's down type (101) is not one, while `Fmt<101>` already exists.  The
+port was written and then taken through the full sequence rather than straight to a timing.
+
+**The port** (`iq_kernels.cu`, ~20 lines) mirrors `S27<8>` and the existing reference decode
+`vec_dot_rocmfp4_fast_q8_1`, splitting it into `load` (the raw nibbles plus `rocmfp4_scale(b->e)`) and `apply`
+(the same two `dp4a`s per `i`, against `bq8_1->qs` at `iqs + i` and `iqs + i + QI4_0`, then
+`d8 * d * sumi`).  **The reference uses the same `bq8_1` indexing convention as `S27<T>::apply`, so this is a
+transcription and not an approximation** - and `s27_down_kernel<TD>` turned out to reference no quant type at
+all (0 occurrences of `block_q4_0|block_q8_0|block_q5_1|101|rocmfp4` in its body), being parameterised only by
+`Fmt<TD>` and `S27<TD>`, so nothing else had to change.
+
+**Then four gates, in order:**
+
+| gate | result |
+| --- | --- |
+| compiles | yes |
+| default unchanged | the 8,191-token greedy stream is byte-identical to the record |
+| `native_expert_parity --synthetic q4_K/q4_0_rocmfp4_fast` | **0 failures**, `gpu rel 1.24e-02` (8bg's envelope) |
+| **is the new path even reached?** | **`STRATA_V2K_REPORT=1` prints `S27-V2K TAKEN gu=12 d=101 n_embd=2560 n_ff=640 ts=1` with `STRATA_EXPERT_V2K=1`, and nothing without it** |
+
+**And the bitwise claim is measured rather than argued**: with the flag set, the same 8,191-token greedy stream
+is **byte-identical** to the default's - which is what a transcription of the same arithmetic should give, and
+is the first criterion-(5)-satisfying decode change this document has produced.
+
+**And it is worth nothing.**  Decode, three requests an arm:
+
+    V2K=0  median 56.40   [61.9 55.3 56.4]
+    V2K=1  median 57.70   [62.9 55.0 57.7]
+
+**+2.3% with the two arms' samples interleaved**, i.e. inside the spread this measurement has shown all session.
+So the family the pack was excluded from is not the decode lever.
+
+**Which is a negative with the one property that matters: it is proven to have run.**  `8bj` closed a line on two
+arms that were the same scorer, and 8dk withdrew it; here the fourth gate exists precisely so that a null timing
+cannot be read either way.  **And it rules out one hypothesis**: the 145-151 GB/s that 8dp measured against the
+~215 GB/s dense reads achieve on this machine is not explained by the generic path being slower than the s27
+family.
+
+**What stays in the tree**: `S27<101>`, the extended `v2k` guard, the dispatch arm, and the one-shot
+`STRATA_V2K_REPORT` diagnostic - all inert by default (`v2k` is still `gfx_arch_is_gfx12(...) ? true : false`, so
+gfx1151 keeps the generic path unless the environment asks otherwise), all verified bitwise, and all measured.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

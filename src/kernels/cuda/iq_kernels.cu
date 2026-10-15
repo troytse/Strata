@@ -2785,6 +2785,28 @@ template<> struct S27<8> {   // Q8_0
     }
 };
 
+template<> struct S27<101> {   // Q4_0_ROCMFP4_FAST (findings 8dp): the s27 family's down type for this pack
+    struct W { int v[VDR_Q4_0]; float d; };
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) {
+        const RocmFp4FastBlock* b = (const RocmFp4FastBlock*) vbq + kbx;
+        W r;
+#pragma unroll
+        for (int i = 0; i < VDR_Q4_0; ++i) r.v[i] = rocmfp4_load_i32(b->qs, iqs + i);
+        r.d = rocmfp4_scale(b->e);
+        return r;
+    }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
+        int sumi = 0;
+#pragma unroll
+        for (int i = 0; i < VDR_Q4_0; ++i) {
+            sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4(r.v[i] & 0x0F0F0F0F), get_int_b4(bq8_1->qs, iqs + i), sumi);
+            sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4((r.v[i] >> 4) & 0x0F0F0F0F),
+                                  get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi);
+        }
+        return __low2float(bq8_1->ds) * r.d * ((float) sumi);
+    }
+};
+
 template<int TG, bool LX, int RPW, bool TS>
 __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                      const int32_t* __restrict__ grp_start,
@@ -3833,13 +3855,22 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         return false;
 #endif
     }();
-    if (v2k && (L.gu_type == 12 || L.gu_type == 13) && (L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 &&
-        L.n_ff == 640) {
+    // (findings 8dp) d_type 101 = Q4_0_ROCMFP4_FAST, this pack's down: it was outside the family only because
+    // no S27<101> existed.  That specialisation is bitwise the same arithmetic as vec_dot_rocmfp4_fast_q8_1.
+    if (v2k && (L.gu_type == 12 || L.gu_type == 13) && (L.d_type == 7 || L.d_type == 8 || L.d_type == 101) &&
+        L.n_embd == 2560 && L.n_ff == 640) {
         static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
         const long long nh = (long long) cap_entries * L.n_ff;
+        // one-shot self-report so a null timing result cannot be read as "v2k ran and did not help" (8bj's lesson)
+        if (std::getenv("STRATA_V2K_REPORT") != nullptr) {
+            static bool once = false;
+            if (!once) { once = true; std::fprintf(stderr, "S27-V2K TAKEN gu=%d d=%d n_embd=%lld n_ff=%lld ts=%d\n",
+                                                   L.gu_type, L.d_type, (long long) L.n_embd, (long long) L.n_ff, (int) ts); }
+        }
 #define STRATA_V2K(G, D) s27_launch_ts<G, D>(ts, L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh)
         if (L.gu_type == 12 && L.d_type == 7) STRATA_V2K(12, 7);
-        else if (L.gu_type == 12) STRATA_V2K(12, 8);
+        else if (L.gu_type == 12 && L.d_type == 8) STRATA_V2K(12, 8);
+        else if (L.gu_type == 12) STRATA_V2K(12, 101);
         else if (L.d_type == 7) STRATA_V2K(13, 7);
         else STRATA_V2K(13, 8);
 #undef STRATA_V2K
