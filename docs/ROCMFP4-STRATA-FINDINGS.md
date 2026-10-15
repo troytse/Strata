@@ -6722,5 +6722,48 @@ nothing, and `NW_ROWS` buys nothing by itself.  **The decode's remaining headroo
 memory (8ey), and the prefill's is the epilogue that 8p cannot reach without a register budget that does not
 exist.**  Both are wherever they were before the owner's two answers.
 
+### 8ff. The decode's hyper-connection is 21% of a window at 24% of the wall - the first real target this session has found
+
+8ey's timeline, read at 20,000 tokens - the regime criterion (2) is written about - decomposes a decode window
+(41.30 tok/s, 2.44 tokens a window, 49.45 ms):
+
+| group | ms a window | share |
+| --- | --- | --- |
+| **VRAM hits** (the resident experts) | 16.73 | 34% |
+| **the hyper-connection** (hc0+hc1 norm/down/up) | **10.57** | **21%** |
+| the trunk gemvs (q8+qkv, q+q-idx, out-proj) | 9.44 | 19% |
+| head + z + rec + router | 8.68 | 18% |
+| the rest | ~4 | 8% |
+
+**And the 10.57 ms is for 603 MB of weights, which the pack's own metadata gives exactly.**  Parsed from the
+GGUF: 387 hyper-connection tensors, 640.6 M values, and by type
+
+| tensor | type | bytes a pass |
+| --- | --- | --- |
+| `hc_*_up` (320 -> 10240) | **8 = Q8_0** | **334.2 MB** |
+| `hc_*_down` (10240 -> 320) | **14 = Q6_K** | **258.0 MB** |
+| output | 101 | 3.5 MB |
+| norm | F32 | 4.0 MB |
+| inject | 14 | 3.2 MB |
+| **total** | | **603.0 MB a step** |
+
+**603 MB in 10.57 ms is 57 GB/s - 24% of the 236 GB/s wall.**  So the hyper-connection is **not bandwidth-bound**;
+it is four times slower than its own byte count allows.  **And the reason is visible in its shape**: in decode each
+invocation is a `[T ~ 2.4 x 10240] x [10240 x 320]` GEMM, i.e. 960 outputs over a K of 10,240, and it is called
+**96 times a step** (48 layers x 2 halves, each a norm plus down, inject and up).  **110 us an invocation against
+the 11 us its 2.7 MB of Q6_K weights need at the wall - ten times the memory bound, so the cost is latency and
+occupancy, not bytes.**
+
+**And that makes it the first target this session has found that is large, real, and demonstrably off its own
+bound** - unlike the two the owner authorised: the pack's alignment is refuted (8fe, flat to 1.4%), and `NW_ROWS`
+is a prerequisite for an inner-loop rewrite rather than a fix for 8p's VGPR spill.  **Quantising the
+hyper-connection would also be the wrong move here**: taking its Q8_0 and Q6_K down to the model's 4.165 bpw
+would save about 300 MB a step, which is 1.27 ms - **six times less than the 8 ms that making it reach the wall
+would save.**  The bytes are not the problem; the 96 sequential micro-invocations are.
+
+**A next step with a precedent**: the prefill's `hc read` phase runs the same arithmetic at T = 8,191 and reaches
+the engine's own 25-33 TFLOP/s GEMM rate (8eo), so the difference is entirely in the small-M case - which is what
+say `STRATA_HC_UPMIX` and the `bf16_proj` path exist to serve.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
