@@ -4536,5 +4536,50 @@ and `reach` (a causal span limit).  **Which one runs at depth, and what rate it 
 TMAC/s mixed ceiling, is the next thing to read rather than estimate** - the last time this document estimated
 a kernel's overhead from its constants (8ck) the answer was wrong until the code was read.
 
+### 8cx. The tiled tensor-core scorer exists and gfx1151 does not use it
+
+8cw left "which kernel runs at depth, and at what rate" to be read rather than estimated.  Read:
+
+**The dispatch.**  `qsa_block_scores_tc` is the only entry that reaches a tensor-core scorer, and under HIPCC
+its first test is
+
+    const char* v = std::getenv("STRATA_SELECT_WMMA");
+    return v != nullptr && v[0] != '\0' && v[0] != '0';
+    ...
+    if (!wmma_on || !sel_gfx12_device()) return false;
+
+**gfx1151 is gfx11, so that returns false** and the caller falls back to `qsa_block_scores`, whose prefill path
+(`active_blocks > 0`) is the plainest kernel in the file (`:1112-1114`):
+
+    const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+    const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
+    block_scores_kernel<<<grid, SCORE_WARPS * 32, ...>>>;
+
+**So each CTA is 8 warps - 256 threads - and scores one group of `R = 4` KV positions for one query: `IDX_HEADS
+x IDX_DIM = 4 x 128 = 512` multiply-accumulates, or two of them a thread.**  The grid at 111K reaches
+`ceil(29,178 / 8) x 16,384`, i.e. of order 6 x 10^7 CTAs, most of which return immediately because they are past
+their query's `n_bid` - the file's own comment: *"a block past a query's n_bid returns at once"*.
+
+**And the same file contains the thing that would not do that:**
+
+| kernel | shape | status on gfx1151 |
+| --- | --- | --- |
+| `block_scores_kernel` `:32` | 8 warps, one `R`-group x one query, 512 MACs | **what runs** |
+| `block_scores_multi_kernel` `:817` | fixed 256 CTAs | used when `active_blocks <= 0` (decode, pooled16) |
+| **`block_scores_tc_kernel` `:199`** | **`TC_QT=16` queries x `TC_NB=32` blocks a tile, TF32 WMMA, 3-way hi/lo split** | **never launched under HIPCC** |
+| `block_scores_wmma_kernel` `:353` | gfx12 bf16 WMMA, same tile | behind `sel_gfx12_device()` |
+| `block_scores_simt_kernel` `:496` | sm_80 fallback | CUDA only |
+
+**So this is 8cc's shape again - the code exists and the path is switched off** - and it is aimed at exactly the
+25.8% that 8cw measured.  **What is not yet known is whether the tiled kernel is faster here**: it was written
+for the CUDA path and carries a three-way TF32 split for FP32-level accuracy, so its effective rate is a third
+of the TF32 peak before any comparison, and `sel_gfx12_device` may be excluding gfx11 for a reason (the WMMA
+variant is RDNA4-specific, but the `tc` variant uses `mma_tf32`, which is not).
+
+**Which makes the next step a compile test rather than a rewrite**: enable `block_scores_tc_kernel` on gfx11
+behind an environment variable, check it against the parity harness the way 8cg checked `Split<12>`, and only
+then measure.  **The measurement itself is now cheap to state: 4,861 ms of an 18,845 ms chunk at 111K, and
+anything that moves it moves criterion (1)'s deepest row by the same fraction.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
