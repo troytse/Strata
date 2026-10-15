@@ -43,6 +43,42 @@ __device__ __forceinline__ int rocmfp4_code(int q) {
     return (q & 0x08) ? -mag : mag;
 }
 
+// (findings 8dt) The same codebook as a 16-entry table, so it can be applied with the hardware byte-permute
+// that IQ4_NL already uses (`iq4_table_lookup`, native_mmvq.cu:452) instead of eight ALU operations a byte.
+// `rocmfp4_code(q)` expands to {0,1,2,3,4,6,8,10} for q < 8 and the negations for q >= 8, which is exactly a
+// table - and the entries below are that expansion written out.
+__device__ __align__(4) const int8_t rocmfp4_codebook16[16] = {
+    0, 1, 2, 3, 4, 6, 8, 10, 0, -1, -2, -3, -4, -6, -8, -10
+};
+
+// Eight nibbles of one 32-bit word to eight signed int8 values: `x` holds four low nibbles (one a byte) and
+// four high ones, so the returned .x is what `rocmfp4_codebook_pack4(x & 0x0F0F0F0F)` gives and .y what
+// `rocmfp4_codebook_pack4((x >> 4) & 0x0F0F0F0F)` gives - the pair of calls the dot used to make.
+__device__ __forceinline__ int2 rocmfp4_table_lookup(int x) {
+#if defined(__HIPCC__)
+    const uint32_t* v32 = reinterpret_cast<const uint32_t*>(rocmfp4_codebook16);
+    const uint32_t q_even = (uint32_t) x, q_odd = (uint32_t) x >> 4;
+    const uint32_t el = __builtin_amdgcn_perm(v32[1], v32[0], q_even & 0x07070707u);
+    const uint32_t ol = __builtin_amdgcn_perm(v32[1], v32[0], q_odd & 0x07070707u);
+    const uint32_t eh = __builtin_amdgcn_perm(v32[3], v32[2], q_even & 0x07070707u);
+    const uint32_t oh = __builtin_amdgcn_perm(v32[3], v32[2], q_odd & 0x07070707u);
+    return make_int2((int) __builtin_amdgcn_perm(eh, el, 0x03020100u | ((q_even & 0x08080808u) >> 1)),
+                     (int) __builtin_amdgcn_perm(oh, ol, 0x03020100u | ((q_odd & 0x08080808u) >> 1)));
+#else
+    const uint32_t* table32 = reinterpret_cast<const uint32_t*>(rocmfp4_codebook16);
+    uint32_t tmp[2];
+    const uint32_t sel = 0x32103210u | ((x & 0x88888888u) >> 1);
+#pragma unroll
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t sh = 16 * i;
+        const uint32_t lo = __byte_perm(table32[0], table32[1], x >> sh);
+        const uint32_t hi = __byte_perm(table32[2], table32[3], x >> sh);
+        tmp[i] = __byte_perm(lo, hi, sel >> sh);
+    }
+    return make_int2((int) __byte_perm(tmp[0], tmp[1], 0x6420), (int) __byte_perm(tmp[0], tmp[1], 0x7531));
+#endif
+}
+
 // Four packed nibbles to four signed int8 codebook values, one per byte. A byte at a time, so the
 // 17-byte block's odd strides need no alignment.
 __device__ __forceinline__ int rocmfp4_codebook_pack4(int x) {

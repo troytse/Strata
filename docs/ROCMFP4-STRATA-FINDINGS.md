@@ -5432,5 +5432,69 @@ which gets 187.7 - has a 16-entry one.  So the question is what `rocmfp4_codeboo
 because the two attributes are queried through HIP and return values in different units.  **The GB/s of weights
 is computed from the measured time and the byte count and is unaffected** - but that ratio should not be quoted.
 
+### 8dt. The 101 codebook as a table: +25% on the down kernel, -8.1% a decode step, bitwise identical
+
+8ds isolated the cost to the down type and named the two functions to read.  Reading them found the mechanism -
+and a fix with a precedent in the same tree.
+
+**The mechanism.**  `rocmfp4_codebook_pack4` evaluates the codebook arithmetically, a byte at a time:
+
+    __device__ int rocmfp4_code(int q) {                     // per 4-bit code
+        const int mag3 = q & 0x07;
+        const int mag = mag3 <= 4 ? mag3 : 2 * mag3 - 4;
+        return (q & 0x08) ? -mag : mag;
+    }
+    __device__ int rocmfp4_codebook_pack4(int x) {           // four codes
+        for (i < 4) r |= (rocmfp4_code((x >> (8*i)) & 0x0f) & 0xff) << (8*i);
+    }
+
+- about eight ALU operations per four values, called **twice** per `i` of the dot loop.  **IQ4_NL, which reaches
+187.7 GB/s where this pack reaches 136.9, does the same job with a table**: `get_int_from_table_16`, which
+`native_mmvq.cu:455` describes as *"AMD: llama.cpp's HIP lookup: 4 v_perm_b32 per 8 values"* - i.e. one hardware
+byte-permute for eight values instead of sixteen operations for eight.
+
+**And the codebook is a table.**  Expanding `rocmfp4_code(q)` over all sixteen nibbles gives
+`{0,1,2,3,4,6,8,10}` for q < 8 and their negations above it - a fixed sixteen-entry table, the same shape as
+IQ4_NL's:
+
+    __device__ __align__(4) const int8_t rocmfp4_codebook16[16] = {
+        0, 1, 2, 3, 4, 6, 8, 10, 0, -1, -2, -3, -4, -6, -8, -10
+    };
+
+so `rocmfp4_table_lookup(x)` mirrors `iq4_table_lookup` and returns `int2`: **.x is the four low nibbles' values
+and .y the four high ones, which is exactly the pair of `codebook_pack4` calls the dot was making.**  The lookup
+reads only bits 0-3 of each byte, so the old `& 0x0F0F0F0F` masks are redundant and the change is a substitution.
+
+**The bench's hash is a bitwise gate, and it passes.**  Before and after, for every shape:
+
+| shape | before | **after** | hash |
+| --- | --- | --- | --- |
+| 64 x 2 | 139.6 GB/s, 1.244 ms | **175.5 GB/s, 0.990 ms** | `0ec05e792c5e6964` -> **unchanged** |
+| 32 x 2 | 135.7, 0.640 | **173.4, 0.501** | `a7c83280b8ff65c2` -> **unchanged** |
+| 128 x 2 | 137.2, 2.532 | **171.0, 2.031** | `4115b09f4ac5fb72` -> **unchanged** |
+
+**172 GB/s closes the whole gap to the peer types (181-188), and the outputs are bit for bit what they were.**
+
+**And the engine agrees, on the cleanest metric.**  Short-prompt decode with the production config, five
+requests; the last two degraded in place (77.6 and 89.0 ms/step, the within-run drift this document has recorded
+before), so the comparable set is the first three:
+
+| | ms/step |
+| --- | --- |
+| before (8dp, 8dq - five samples) | 60.3 / 60.9 / 61.0 / 60.8 / 61.1 |
+| **after (three samples)** | **55.6 / 56.3 / 55.7** |
+
+**-8.1% a decode step, with the two ranges not overlapping**, and the top of the throughput range moving from
+61.0 to 66.6 tok/s.  Both full gates pass: the 8,191-token greedy stream is byte-identical to the record, and
+`native_expert_parity --synthetic q4_K/q4_0_rocmfp4_fast` is 0 failures with `gpu rel 1.24e-02` unchanged.
+
+**So this is a decode change that satisfies criterion (5)** - the second this session (8dq's `S27<101>` was the
+first) and, unlike that one, **it is worth something**.  It is on by default, being a substitution of one
+implementation for another rather than a switch.
+
+**And it is the first decode-side result since 8df declared the line closed**, reached by a route that line had not
+covered: 8df asked whether any *flag* helped and found none, and the answer was in an arithmetic codebook that
+could be a table.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

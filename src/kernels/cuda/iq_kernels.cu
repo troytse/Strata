@@ -503,9 +503,11 @@ __device__ __forceinline__ float vec_dot_rocmfp4_fast_q8_1(const void* __restric
 #pragma unroll
     for (int i = 0; i < VDR_Q4_0; ++i) {
         const int v = rocmfp4_load_i32(bq4->qs, iqs + i);
-        sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4(v & 0x0F0F0F0F), get_int_b4(bq8_1->qs, iqs + i), sumi);
-        sumi = ggml_cuda_dp4a(rocmfp4_codebook_pack4((v >> 4) & 0x0F0F0F0F),
-                              get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi);
+        // (findings 8dt) one hardware byte-permute gives both nibble groups where two ALU codebook passes did:
+        // .x is the four low nibbles' values and .y the four high ones, which is exactly the pair of calls below.
+        const int2 cv = rocmfp4_table_lookup(v);
+        sumi = ggml_cuda_dp4a(cv.x, get_int_b4(bq8_1->qs, iqs + i), sumi);
+        sumi = ggml_cuda_dp4a(cv.y, get_int_b4(bq8_1->qs, iqs + i + QI4_0), sumi);
     }
     return __low2float(bq8_1->ds) * rocmfp4_scale(bq4->e) * sumi;
 }
