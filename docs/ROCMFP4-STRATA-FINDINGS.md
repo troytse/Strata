@@ -4884,5 +4884,40 @@ agentic range, and the expert path that 8bd attributed 38% of a decode window to
 independent routes** (8av the kernel, 8be/8bf the switches, 8cg the AMD layouts) - so the decode side has no
 open lever, which is the second thing this round establishes.
 
+### 8dg. The instrument works: the fix was one line, and the scorers agree on 86.5% of calls
+
+8dd stopped this line after three rounds of instrument faults.  The last of them had a single cause, and it is
+worth stating because it is the kind of thing that reads as "the kernel is producing garbage":
+
+**`block_topk_kernel` runs on the caller's stream (`m.cs`), and a synchronous `cudaMemcpy` does NOT wait for a
+kernel on a non-default stream.**  The probe copied the ids immediately after the launch, so it read the buffer
+before it was written - and the values it printed, 10^9-ish with alternating signs, were the *previous* call's
+leftovers.  `cudaStreamSynchronize(stream)` before the copy fixes it, and the readings become what the code
+says they should be:
+
+    QSAIDS ref nq=256 cap=2051: 0 1 2 3 4 5 6 7 8 ... 31        <- both arms, the n_kv <= width identity path
+
+**And with the instrument working, the first real result of this line:** 384 prefill calls an arm, query 0's
+first 32 ids, and
+
+    differing calls   52 / 384
+    identical calls  332 / 384  =  86.5%
+
+**So the two scorers agree on 86.5% of calls and disagree on 13.5% - which is a much larger difference than
+`block_scores_wmma_kernel`'s comment ("254/256 queries the same") implies for this input**, and it is the first
+quantity in this document that describes the disagreement rather than repeating the comment.
+
+**And it comes with a direction**: the printout is query 0's, and query 0 is the chunk's *first* query - the one
+with the smallest `n_kv`, i.e. the one whose remaining blocks are most likely to fall in the residual
+`n_kv % R` tail that `block_scores_tail_kernel` handles and the warp path does not.  **So the structural
+hypothesis 8db was built to test is the one this points at** - but 13.5% of calls is not yet evidence for it,
+because query 0 is also the query with the least data and therefore the most sensitive to any accumulation
+difference at all.  **Distinguishing those needs the differing calls correlated against each call's `n_kv`,
+which the probe already prints.**
+
+**What this changes**: the question "is +19.7% recoverable at byte-identity" now has a working instrument
+(8db's probe, 8dg's one-line fix) and a first measurement (86.5%) rather than five rounds of faults.  It does
+not yet have an answer.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

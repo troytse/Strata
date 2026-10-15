@@ -1212,6 +1212,10 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
     // or wide kernels - so the ids have to be read here too.
     static const bool seq_ids_ref = std::getenv("STRATA_QSA_CALLSEQ") != nullptr;
     if (seq_ids_ref && ids != nullptr && cap > 0 && nq > 0) {
+        // (findings 8dg) the kernel above ran on `stream`, and a synchronous cudaMemcpy does NOT wait for a
+        // kernel on a non-default stream - round 126 read the buffer before it was written and got the previous
+        // call's leftovers, which is what the 10^9 alternating-sign values were.
+        cudaStreamSynchronize((cudaStream_t) stream);
         int32_t probe_ids[32];
         if (cudaMemcpy(probe_ids, ids, sizeof(probe_ids), cudaMemcpyDeviceToHost) == cudaSuccess) {
             std::fprintf(stderr, "QSAIDS ref nq=%lld cap=%lld:", (long long) nq, (long long) cap);
