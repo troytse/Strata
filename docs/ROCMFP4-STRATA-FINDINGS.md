@@ -7133,5 +7133,36 @@ promoted, which makes the diff between it and the env surface a **standing list 
 unfinished for this card** - and it is a much better search key than reading kernels, which is what the previous
 nine entries did.
 
+### 8fr. 8l named this sweep's gap itself, and one more candidate is a principled null
+
+8fq's method - diff the engine's env surface against the arch-defaults table - turns out to be exactly the look 8l
+said was left.  **8l's own caveat**: its sweep covered *"**runtime** gates, not build-time ones ... and not the
+per-arch default tables themselves"*, and the table half concluded *"there is no entry sitting in another
+architecture's list that gfx1151 was never added to"*.  **Both of those are true and neither reaches a switch whose
+default is decided from the architecture inside its own function** - `hc_q8_env()` (`native_dense.cpp:46`) and the
+v2k gate (`iq_kernels.cu:3848`) both read their own `STRATA_*` variable **and** branch on `gfx_arch_is_gfx12`, so
+they appear in no gate list and in no table.  **8l closed the gates and the tables; the env surface was the third
+place, and it held `HC_Q8` (+8.9% of a window, 8fp) and `EXPERT_V2K` (+3.1%, bitwise, 8fq).**
+
+**And the next candidate off that list is a null with a reason.**  `STRATA_ADAPT_OVERLAP_RESIDENT`'s own note
+claims *"+7.0% on an RTX A4000, -2.6% on an RTX 3060 (the CPU experts and the copies share the RAM bandwidth)"* -
+a switch about the CPU-resident expert tier.  Same request, 20,000 tokens:
+
+| | unset | =1 |
+| --- | --- | --- |
+| decode | 44.10 tok/s | 43.80 tok/s |
+| ms a step | 58.9 | 59.2 |
+| the window | 49.50 ms | 49.83 ms |
+
+**Noise, and slightly negative - which is the same sign as the card where the note says the RAM is shared.**  And
+the engine says why at startup: *"R4 hit path ON - resident experts are computed on the GPU"* and *"token graph hit
+path: 24576 resident experts, decided on the device"*.  **On a 96 GB VRAM part the expert tier is resident, so the
+CPU-side overlap the switch enables has nothing to overlap.**
+
+**So the standing work list is now**: `EMB_REUSE_ACCOUNT` (+3.9%, but its note limits it to *"where VRAM is the
+limit"*, which this part is not), `GFX12_CHUNK` (+5.8%, gfx12), the two multi-GPU `SPLIT_*`, `HC_Q8` (measured,
+waiting on the owner), and the nine entries whose comments carry negative or diagnostic numbers.  **Two of the
+three that could have applied to this part have been measured and one of them is now a default.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
