@@ -5165,5 +5165,50 @@ causes is it.**
 layers it is **17 us of DRAM traffic at 236 GB/s** - so even at 25% occupancy it is not the decode's bottleneck,
 which is why nothing here contradicts 8df's "the decode side has no open lever".
 
+### 8dn. 8bw's unexplained 55-65% is an accounting artefact - the kernel moves 1.3-1.4x the minimal traffic
+
+8dm closed the occupancy and per-token-launch hypotheses and left 8bw's number standing: a residual write
+measured at ~830-1,000 ms against a computed 546 ms, i.e. *"55-65% of the bound"*, with 1.5x apparently
+unclaimed.  Reading the kernel that actually runs resolves it.
+
+**`gr_write_norm_rs_kernel` (`src/prefill/kernels.cu:142`), launched at `T * HC` blocks of 256 for one row of
+`N = 2560` each:**
+
+    const int64_t row = blockIdx.x;                   // t * 4 + c
+    const float sc = 2.0f * sigm(inj[t * inj_ld + c] / (float) HC);
+    float v[GRW_PER]; float ss = 0.0f; int k = 0;
+    for (int d = threadIdx.x; d < N; d += 256, ++k) {         // 10 elements a thread
+        const float x = fmaf(bo[t * N + d], sc, r[d]);        // READS bo - one copy a token
+        r[d] = x; v[k] = x; ss += x * x;
+    }
+    const float rs = rsqrtf(block_sum(ss, sh) / (float) N + eps);   // a BLOCK-WIDE reduction
+    for (int d = threadIdx.x; d < N; d += 256, ++k) {
+        const float x = v[k] * rs * w[c * N + d];             // READS w - one copy a stream
+        xn16[xo + d] = act16(x);
+    }
+
+**What the block actually moves**: `r` read 10 KB + `r` write 10 + `bo` read 10 + `w` read 10 + `xn16` write
+5 = **~45 KB a block** (~50 with `xn16_lo`), against a minimal accounting of ~30-35 KB for the same row.
+
+**The 1.3-1.4x is two redundancies the minimal figure does not carry:**
+
+| value | how often the kernel reads it | absorbed by |
+| --- | --- | --- |
+| `bo[t * N + d]` | **once per stream** - `HC = 4` times a token | nothing: `bo` is `T * N`, too big for L1 |
+| `w[c * N + d]` | **once per token** - `T` times a stream | **L2**, which is why 8bw's two implementations both sat at the same place - the document's own earlier note (*"the repeat reads are in all likelihood L2-absorbed"*) is what this is |
+
+**So 8bw computed the bound from the traffic the operation needs rather than the traffic the kernel issues, and
+the ratio between them is the 55-65%.**  The phase is not at 55-65% of its bound; it is at **roughly its actual
+bound**, having been measured against a smaller one.  A block-wide `block_sum` with a `__syncthreads` between the
+two passes is the rest of the distance.
+
+**Which is where the deep phase table now stands**: `qsa select` had a real 2.9x that a vacuous comparison had
+hidden (8cy, 8dk), and the residual write has no headroom - it has a bound that was computed one way and a
+kernel that moves 1.35x that, which is a different statement and the one the measurements support.
+
+**And the two are worth holding next to each other**, because they are the two ways a closed phase can be wrong:
+**8bj closed one on a comparison that could not distinguish its arms, and 8bw closed one on arithmetic that did
+not count what the kernel actually does.**  The first was a real prize; the second is not a prize at all.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
