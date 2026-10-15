@@ -1207,6 +1207,20 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
     block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    // Diagnostic (findings 8dd): the prefill reaches the selection through THIS reference implementation (its
+    // active count is below kWideMinBlocks, so qsa_block_topk takes the early return), not through the register
+    // or wide kernels - so the ids have to be read here too.
+    static const bool seq_ids_ref = std::getenv("STRATA_QSA_CALLSEQ") != nullptr;
+    if (seq_ids_ref && ids != nullptr && cap > 0 && nq > 0) {
+        int32_t probe_ids[32];
+        if (cudaMemcpy(probe_ids, ids, sizeof(probe_ids), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            std::fprintf(stderr, "QSAIDS ref nq=%lld cap=%lld:", (long long) nq, (long long) cap);
+            for (int i = 0; i < 32; ++i) std::fprintf(stderr, " %d", probe_ids[i]);
+            std::fprintf(stderr, "\n");
+        } else {
+            cudaGetLastError();
+        }
+    }
 }
 
 #if !defined(__HIPCC__)
@@ -1300,6 +1314,18 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     static const bool old = std::getenv("STRATA_TOPK_OLD") != nullptr;
     // Diagnostic (findings 8aa): the call count and nq decide whether qsa select's remaining 29% of a deep
     // chunk is a scan or a fixed per-call cost.  Aggregated by the caller; costs nothing when unset.
+    // Diagnostic (findings 8dc): the SEQUENCE of calls, not a sample - which callers reach this function at all,
+    // and which of them are inside a captured graph.  Gated so the default path pays one getenv.
+    static const bool callseq = std::getenv("STRATA_QSA_CALLSEQ") != nullptr;
+    if (callseq) {
+        static long qseq = 0;
+        cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+        const bool in_capture = cudaStreamIsCapturing((cudaStream_t) stream, &cst) == cudaSuccess &&
+                                cst != cudaStreamCaptureStatusNone;
+        std::fprintf(stderr, "QSASEQ %ld nq=%lld cap=%lld active=%lld capturing=%d", qseq++, (long long) nq,
+                     (long long) cap, (long long) active_blocks, (int) in_capture);
+        std::fprintf(stderr, "\n");
+    }
     static const bool count_calls = std::getenv("STRATA_QSA_COUNT") != nullptr;
     if (count_calls)
         std::fprintf(stderr, "QSA nq=%lld max_blocks=%lld active=%lld\n", (long long) nq,
@@ -1375,6 +1401,25 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+
+    // Diagnostic (findings 8dd): the ids the topk actually produced - read HERE, after the launches, not at the
+    // top of the function (where round 126 read the previous call's leftovers and got block ids in the billions).
+    static const bool seq_ids = std::getenv("STRATA_QSA_CALLSEQ") != nullptr;
+    if (seq_ids && ids != nullptr && cap > 0 && nq > 0) {
+        cudaStreamCaptureStatus c2 = cudaStreamCaptureStatusNone;
+        const bool cap2 = cudaStreamIsCapturing((cudaStream_t) stream, &c2) == cudaSuccess &&
+                          c2 != cudaStreamCaptureStatusNone;
+        if (!cap2) {   // a D2H inside a capture fails it
+            int32_t probe_ids[32];
+            if (cudaMemcpy(probe_ids, ids, sizeof(probe_ids), cudaMemcpyDeviceToHost) == cudaSuccess) {
+                std::fprintf(stderr, "QSAIDS nq=%lld active=%lld:", (long long) nq, (long long) active_blocks);
+                for (int i = 0; i < 32; ++i) std::fprintf(stderr, " %d", probe_ids[i]);
+                std::fprintf(stderr, "\n");
+            } else {
+                cudaGetLastError();
+            }
+        }
+    }
 
     // Diagnostic (findings 8db): the SELECTION the two scorers produce, so the "254/256 queries the same" of
     // block_scores_wmma_kernel's comment can be located rather than taken on trust - is it the residual n_kv % R

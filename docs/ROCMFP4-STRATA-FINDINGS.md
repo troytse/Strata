@@ -4782,5 +4782,53 @@ question the probe exists to answer - whether the two scorers' 2-in-256 disagree
 arithmetic - is still open, and **it is a question about whether +19.7% can be had at byte-identity, which is
 the difference between an opt-in needing the owner's tolerance decision and an ordinary win.**
 
+### 8dd. The prefill's select calls WERE there - and it takes the reference topk, by a measured rule
+
+8dc recorded "the prefill's calls are still unobserved" and proposed a call-sequence print.  Done, and **8dc's
+conclusion was wrong - the calls were there the whole time.**
+
+**The sequence** (`STRATA_QSA_CALLSEQ=1`, 8,191-token prompt, `--max-new 8`):
+
+    408 calls total
+      12  nq=256 cap=2051 active=961  capturing=0
+      12  nq=256 cap=2051 active=897  capturing=0
+      ...  (384 prefill calls, active rising 65 -> 961, none captured)
+      12  nq=4   cap=2051 active=-1   capturing=1     <- the decode window
+
+**So the prefill calls `qsa_block_topk` 384 times with `nq = 256` and a real capacity of 2051, not captured.**
+The id read was never firing for a different reason, found by reading the dispatch:
+
+    if (old || too_small) { qsa_block_topk_ref(...); return; }        // :1296
+
+with `too_small = reach > fit && active_blocks > 0 && active_blocks < kWideMinBlocks`, `kWideMinBlocks = 4608`.
+**Our prefill's `active` is 65-961, so it takes the reference implementation and returns before the register and
+wide kernels** - which is a deliberate, measured rule (*"a prompt batch below ~18K cells is faster on the ref"*),
+not an accident.  Instrumenting the ref instead makes the probe fire 384 times an arm.
+
+**Three of this round's findings are about the instrument and not the engine, and two of them are mine:**
+
+| what | what it looked like | what it was |
+| --- | --- | --- |
+| a local `bool cap` shadowing the `cap` parameter | `cap=0` for every prefill call - "the capacity is zero?" | **the print was showing the capture flag twice; the capacity was 2051 all along** |
+| the id read placed at the top of the function | block ids "in the billions" | **the topk had not run yet - it was the previous call's leftovers** |
+| 8dc's "the prefill never calls it" | a fact about the engine | **a truncating `2>` shared by two arms** |
+
+**And the ids read at the end of `qsa_block_topk_ref` - 384 an arm, after the launches - still prints values of
+order 10^9 with alternating signs, i.e. float bit patterns rather than block indices below 2051.  So the buffer's
+layout is not the flat `ids[qi * cap + c]` this assumed**, and the 5.2%-identical figure that fell out of diffing
+them is therefore meaningless.  **That is where this stops.**
+
+**Which is the honest accounting**: five rounds have now been spent on the instrument rather than on the subject
+(8db's capture trap, 8dc's truncation, this round's shadowing, ordering, and layout).  **The question it exists to
+answer is unchanged and still worth answering** - whether the two scorers' disagreement is structural (recoverable
+at byte-identity, in which case the +19.7% is an ordinary win) or arithmetic (in which case it is an opt-in
+needing the owner's tolerance decision) - **but the way to answer it is to read `block_topk_kernel`'s output
+layout first, not to add another reader of a buffer whose layout is assumed.**  That is the next step, and it is a
+read rather than a run.
+
+**Everything else about this line is unchanged**: the tensor-core scorer is 2.9x on `qsa select` and +19.7% at
+111K by measurement (8cy), it diverges from the warp kernel at the first token (8cz), and the probe is inert by
+default (8db).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
