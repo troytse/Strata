@@ -4675,5 +4675,41 @@ itemised** - `gemm gate/up` at 4,483-4,581 ms a chunk is the largest single line
 established it is latency-bound at one resident block.  **That is the next place to look for a switched-off path
 rather than an optimisation.**
 
+### 8da. 8cz's inference does not hold for gemm gate/up - and that sharpens the one that is left
+
+8cz ended by proposing that if the select scorer had been running 2.9x below what the same file knows how to do,
+the other phases 8cw itemised should be asked the same question.  Asked of the largest one, and the answer is no.
+
+**What runs.**  The `gemm gate/up` phase is marked at `prefill.cpp:3125`, inside `if (fused_nat)` - the fused
+native path, `moe_fused_iq.cu`'s `native_w11_kernel`.  (The MMQ alternative is the `mmq::Product gu` region at
+`:3927`; `blob_dequant_f16` at `:3966` is the dequant fallback.)
+
+**And both of its hot mechanisms are the fast ones by default:**
+
+| mechanism | state |
+| --- | --- |
+| the matrix instruction | `STRATA_NAT_W11` is 1 for gfx11 **including gfx1151** (`:707`), so `nw_wmma` is `wmma_i32_16x16x16_iu8_w32` - the tensor core 8cq measured at 27.3 TMAC/s |
+| the nibble-table lookup | `table16`'s **direct-selector** form (`__builtin_amdgcn_perm`, *"exhaustively bit-exact over all 2^32 inputs"*, X5) - and it is the default; `-DSTRATA_W_NO_T16` selects the slower fallback |
+
+**So there is no switched-off path here** - and the remaining headroom is the one four sections have already
+bounded: 8bu (one resident block, 256 VGPRs, spills), 8bx (8.1% operand loads + 13.3% arithmetic), 8co (the min
+term cannot move into a fragment), 8cr (the epilogue's five operations are four-plus-one against a `has_min`
+format and hipfire's two are the same two).
+
+**Which is a negative result, and worth recording as one**: 8cz's inference was that a 2.9x-wrong rate implies a
+switched-off path, and the select scorer was 2.9x wrong because `sel_gfx12_device()` **was misnamed**.  Here
+there is nothing misnamed and nothing switched off - **the generalisation was appealing and it is false**, which
+is exactly why 8cy and this section were worth measuring rather than assuming.
+
+**And it sharpens what is left to one item.**  The select scorer is +19.7% at 111K with a single defect: **its
+selection differs**.  The comment quantifies that as *"254/256 queries the same"* - **so the question is not
+whether the tensor-core scorer is right in general, but where those two differ**, and whether the difference is
+confined to something structural (the `block_scores_tail_kernel` that the wmma path launches and the warp path
+does not, or the residual `n_kv % R` blocks) or is a genuine accumulation-order effect that cannot be removed.
+**If it is the former, the +19.7% is recoverable at byte-identity and criterion (5) is not even engaged.**
+
+**That is a probe, not a guess**: dump the selected ids from both paths for one deep prefill and diff them.
+It needs a temporary diagnostic and a rebuild, and it is the next thing this line should do.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
