@@ -6162,5 +6162,30 @@ hyper-connection is architectural rather than incidental** - so the lever, if th
 layer, 48 layers) and it is the term that was missing there.  The FLOPs are the model's, not an estimate of the
 kernel's.
 
+### 8eo. `hc read` is at its own ceiling - 8en compared it to the wrong one
+
+8en computed `hc read` at 17 TFLOP/s against 8cs's fp16 WMMA instruction rate (51 TFLOP/s) and called it a third
+of the ceiling with ~4% of the prefill to reclaim.  **Reading the dispatch corrects the yardstick.**
+
+`bf16_proj` calls `Gemm::bf16`, which tries `strata_wmma_gemm_bf16` first (when `STRATA_WMMA_GEMM` is set - it is,
+in production), then hipBLASLt, then hipBLAS.  **And that kernel's own header states the rate for these shapes**:
+
+> *"S23 (opt-in STRATA_PF_GEMM=1): the prompt projections' FP16 GEMM on gfx11 (**gfx1151: 30-33 TFLOPS on the
+> 16K-row projection shapes where the tuned hipBLASLt reaches 25-27**; s23/gemm_probe4.hip)."*
+
+**So the ceiling for this work is the engine's own measured GEMM rate, 25-33 TFLOPS, not the 51 the instruction
+alone can do.**  And the 606 ms is consistent with exactly that: **10.3 TFLOP at 25.4 TFLOP/s is 406 ms**, and the
+remaining ~200 ms is `xn16` (168 MB a pass, 96 passes, ~16 GB) plus the `gated` write.  **Both halves of the phase
+are at their bounds, and there is no 4% in it.**
+
+**Which is the third time this session that reading one level further has taken an optimistic number back** - 8eg
+on the fragments, 8el on the combine window, and here.  **The pattern is worth naming**: each time the first
+number was computed against a ceiling that belonged to something else - the instruction rate rather than the
+kernel's rate, a single layer's traffic rather than the chunk's, a phase's span rather than a phase's code.
+**The check that catches all three is asking what the comparison actually bounds.**
+
+**So `hc read` is closed**, and with it the two large phases this session had not examined.  The remaining
+unexamined item of any size is `qsa proj` (6.8%, 486 ms).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
