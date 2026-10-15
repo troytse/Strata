@@ -7471,5 +7471,36 @@ changes, **nine negatives each with its own number**, the two directions' closur
 and the three things that would be needed to go further - a kernel profiler, a register-budget rewrite of the
 fused gate/up kernel, or a model-side change.  **It is written to be forwarded rather than summarised again.**
 
+### 8gc. The criterion-(2) instrument, re-run on the criterion's own workload
+
+Criterion (2) is about **agent turns**, and this session had only ever quoted a half-session ratio (`x1.061`) for
+them.  `tools/agent_turns_bench.py` is the instrument: five simulated coding-agent sessions over this repository's own
+files, 23 turns from ~2.5K to ~100K tokens with consecutive turns sharing their prefix, **the agent's own sampling
+(temperature 1, top-p 0.95, top-k 20, a fixed seed)**, 256 new tokens a turn.
+
+**It refused to start for twenty minutes, and the reason is a trap this project has recorded before**: the run
+config carried `"api_key": "bench-local-key"`, and `ab_engine.wait_ready` sends no `Authorization` header - so it
+401s, swallows the error and retries every three seconds until its 1,800-second timeout.  **`"api_key": ""` in a
+copy of the config is the fix**, and it is worth writing down again because the failure looks like a slow engine
+rather than an auth refusal.
+
+**With that, the numbers this session has never had** - the per-turn decode on the criterion's own workload, with
+everything landed:
+
+| turn | decode | prompt |
+| --- | --- | --- |
+| server-option.0 | 51.7 tok/s | 5,482 |
+| server-option.1 | 51.4 | 10,349 |
+| server-option.2 | 50.5 | 29,173 |
+| server-option.3 | 43.6 | 18,838 |
+| expert-cache.1 | 41.4 | 5,041 |
+| expert-cache.2 | 48.0 | 10,468 |
+| expert-cache.3 | 53.5 | 1,379 |
+| expert-cache.4 | 51.1 | 26,991 |
+
+**41.4 to 53.5 tok/s, per turn, on the real workload with the session's changes in** - against the criterion's 83
+greedy and 70 sampled.  **The arm that isolates `EXPERT_V2K` on this workload is still running** (33 of 92 points
+in the first twelve minutes), and this entry reports what is measured rather than what is expected.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
