@@ -5238,5 +5238,69 @@ parts of 8cv, each now with a lever attached and neither with a further one behi
 criterion (5)'s tolerance (worth 92-95% instead of 67-82%), the host lever's authorisation (worth the last
 13-16%), and whether criterion (1)'s target is 1,628 or the published 1,219.5/1,321.1/1,350.3.
 
+### 8dp. Decode is at 64% of the wall, not at it - and the pack sits outside both fast expert families
+
+8do had carried the author's *"41.7 is already at the wall"* and this document's own §8bd arithmetic.  Measuring
+the speculation window with the server's own counters says something different.
+
+**`timings` carries `draft_n` and `draft_n_accepted`**, so tokens a step and the cost a step are both available:
+
+| `--spec` | tokens/step | ms/step | tok/s | accept | bytes a step | **achieved** |
+| --- | --- | --- | --- | --- | --- | --- |
+| **4** (production) | 3.70 / 3.33 | 60.9 / 60.3 | **60.9 / 55.3** | 94% / 83% | 9.20 / 8.72 GB | **151 / 145 GB/s** |
+| 6 | 5.71 / 4.26 | 91.0 / 74.2 | 62.8 / 57.3 | 87% / 79% | 11.82 / 9.93 GB | 130 / 134 GB/s |
+| 8 | 6.90 / 4.76 | 107.7 / 88.2 | 64.0 / 54.0 | 84% / 69% | 13.37 / 10.58 GB | 124 / 120 GB/s |
+
+with the bytes a step being **4.383 GB of always-active weights (the PLE n-gram table is a sparse lookup and is
+excluded) plus 1.303 GB of experts a token** - and **the experts are per TOKEN, not per step**, because each
+verified token routes to different ones.
+
+**Three things fall out.**
+
+**First, a wider window does not help.**  Tokens a step rises 3.70 -> 6.90 and throughput does not move
+(60.9 -> 62.8 -> 64.0, all inside the spread), because ms/step rises faster; **the marginal cost of an extra
+token is 87-93 GB/s, below the 151 GB/s already achieved.**  So the amortisation §8do hoped for is capped by the
+expert read.
+
+**Second, `--lookup-chain 3` is inert in this configuration.**  `chain=3` and `chain=0` agree item for item
+(60.90 / 60.90, tokens/step 3.70 / 3.70): `o.spec = max(o.spec, min(o.mtp_max_t + o.lookup_chain, 8))` with
+`mtp_max_t = 0` evaluates to `max(4, 3) = 4`.  A production argument that does nothing.
+
+**Third, and this is the correction: the achieved bandwidth is 145-151 GB/s, i.e. 62-64% of the 236 GB/s DRAM
+figure.**  Against the ~215 GB/s that `scripts/gguf_arch.py`'s law is calibrated on - *"decode t/s ~= 215 GB/s /
+active GiB a token"*, whose header records 101% accuracy on dense models - **this MoE achieves 64% of what a dense
+read gets on the same machine.**  And the engine's own decode line agrees, with the host side ruled out:
+
+    strata decode timing: 43 windows, avg T 6.33, 4.65 tokens/window, 86.14 ms/window =
+        verify 75.77 (GPU-reach wait 0.00 + per-layer host 0.00 [CPU 0.00] + stage 0.84)
+      + commit/emit 0.01 + draft 10.35
+
+**verify is 88% of the window and it is pure GPU time** - wait, host and stage are 0.00-0.84 ms - so the deficit
+is in the kernels' memory access, not in the host or the schedule.  **`draft` is 12%.**
+
+**So the decode lever is: make the expert read as efficient as a dense weight read, worth about 1.55x** - and
+`STRATA_VERIFY_PROFILE` cannot be used to localise it, because it disables six optimisations at once (`df_branch`
+`:906`, `fuse_ab` `:1161`, `sh_fork` `:1459`, `fuse_wait` `:1643`, `fuse_rows` `:1671`, `fuse_hits` `:1686`), so
+what it measures is a different engine.
+
+**And reading the dispatch finds where to look.**  `native_expert_grouped` has two specialised families and **this
+pack is in neither**:
+
+| family | requires | this pack (12, 101) |
+| --- | --- | --- |
+| `v2` (s26) | `gu == 21 && d == 20` | no |
+| **`v2k` (s27, "stream B")** | **`(gu == 12 \|\| gu == 13) && (d == 7 \|\| d == 8)`** | **`gu` matches, `d` does not** |
+| the generic path | everything else | **here** |
+
+**The `v2k` family's gate/up condition is exactly this pack's Q4_K, and its comment records measurements on
+gfx12** (*"story +1.2% 5/5, code +0.8% 5/5, after 6K +0.2% 4/5"*), **and its default is
+`gfx_arch_is_gfx12(...) ? true : false` - i.e. off on gfx1151, the same shape 8cg found.**  What is missing is one
+specialisation: `s27_down_kernel<TD>` needs `S27<TD>`, and **`S27<T>` has exactly four (`<12>`, `<13>`, `<7>`,
+`<8>`) with no `<101>` - while `Fmt<101>` already exists** (`vec_dot_rocmfp4_fast_q8_1`).
+
+**So this is 8cc's shape a third time**: the framework is there, one specialisation is missing, and the port is a
+template rather than a rewrite.  **Unlike 8p it is on the decode side, where 8df had found no open lever** - and
+unlike 8p its measured reference point is the generic path's own 145-151 GB/s rather than an ablation.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
