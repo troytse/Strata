@@ -7230,5 +7230,40 @@ is worth **6-8% of the window** and **between -1.4% and +4.4% end to end**, and 
 response to a rounding change it was not consulted about.  **A single-depth measurement could not have shown that,
 and this is the second time in the session that the second depth was the one that mattered.**
 
+### 8fu. UD-IQ4_XS is packable by the repo's own tool - and it needs a residency table to be comparable
+
+8by's table calls 1,485 a *"same-file published figure"*.  **`UD-IQ4_XS` is not the same file** - it is the same
+model at another quantisation (`IQ3_S` gate/up, 3.4 bpw, against this pack's `Q4_K`, 4.5) - so the comparison the
+document wants is halogen on `UD-IQ4_XS` against Strata on `UD-IQ4_XS`, and **both files are on this host.**
+
+**Getting Strata to run it took three discoveries, none of them documented in one place:**
+
+1. **`--pack` is a carved pack directory** (it appends `/index.txt`), so a raw GGUF cannot be handed to it - and
+   `tools/iq_pack.py` is the carver, with `--gguf <shard 1>`, reading every shard by name pattern.
+2. **`--compat-bf16` is required**: 188 of the model's tensors are Q8_0 where the engine's default path wants BF16
+   (`blk.0.hc_attn_up.weight is Q8_0, but the engine requires BF16`).  **The hyper-connection is Q8_0 in this file
+   too**, which is 8fp's situation arriving from the other direction.
+3. **`STRATA_GGUF_PY` is required** for the conversion step, and the module is already inside the container at
+   `/root/ROCmFPX/gguf-py` - `setup.py` would have cloned llama.cpp for it.
+
+**With those, the pack is built and is small: 1.4 GB** (`conversions.json`: 460 tensors, 264 exact and 196 rounded,
+max |err| 0.0144; the experts and the PLE table stay in the GGUF and are read natively).
+
+**And then it runs - but not comparably.**  Without its own residency table the engine streams every expert from the
+host:
+
+    prefill 8191 tokens in 48191.9 ms (170.0 tok/s); experts streamed 24576
+    (0 by DMA, host 46280.5 ms), resident 0, on the CPU 0 (share 0.00)
+    --spec needs the device residency table (--expert-profile, --expert-cache and the token graph)
+
+**170 tok/s against the canonical pack's 1,094** - reproduced this round at 1,094.11 and 1,087.17 on the same
+prompt, in the same environment, which is the first clean confirmation that the ~1,086 this document has carried
+is the right level.
+
+**So the 32% question is one artifact away rather than answered**: it needs `--expert-profile` built for
+`UD-IQ4_XS`, which is a separate tool run, and until it exists **any comparison against halogen's 1,485 confounds
+the engine with the residency configuration** - the 46 seconds of host streaming in that line are 96% of the prefill.
+**The pack itself is `/tmp/iq4xs`, 1.4 GB, and it is left in place for that run.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
