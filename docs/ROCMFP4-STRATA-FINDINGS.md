@@ -6070,5 +6070,34 @@ samples are the CLI's own `prefill ... tok/s` line at 8,191 tokens, and the deco
 `predicted_per_second` over 200 tokens.  **If the criteria's harness differs, this says what these instruments
 measure**; what it establishes is which row is close, which is across, and which is not.
 
+### 8el. The combine window split - and 8ei's conclusion corrected
+
+8ei read `kPfCombine`'s 920 ms as "mostly a wait" because the kernels it could name in the span moved a few MB.
+**That was a 48x arithmetic error**: `moe_combine` reads `Dm`, which is `T x K` rows of `N` floats - **839 MB a
+LAYER at this prompt, ~40 GB across the chunk**, not the few MB of a single layer.  The instrument that settles it
+is two more marks inside the window (`kPfCmbK`, `kPfCmbTail`; diagnostic only, so `mark()` returns at once with
+`STRATA_PREFILL_TIMING` unset):
+
+| phase | ms | % | what it is |
+| --- | --- | --- | --- |
+| `combine` | **0** | **0.0** | the window's head: the CPU-pool and peer joins |
+| **`combine kernels`** | **461** | **6.5** | `moe_combine` + `gr_write_norm_rs` |
+| **`combine tail`** | **420** | **5.9** | the cvec, the PLE landing, the issuer join and the drain |
+| *and the rest of the 8K chunk* | | | `gemm gate/up` 2301 (32.2), `gdn` 742 (10.4), `qsa attn` 709 (9.9), `hc read` 617 (8.6), `qsa proj` 484 (6.8), `gdn recurrence` 396 (5.6), `gdn out proj` 385 (5.4), `router+shared` 266 (3.7), `qsa select` 99 (1.4), `ple` 91 (1.3), the rest under 30 |
+
+**So the head is nothing** - consistent with the engine's own line that every expert is in the GPU cache and the
+CPU share is not armed - **and the 461 ms is real work at roughly the memory wall**: 40 GB of `Dm` reads across
+the chunk is 170 ms at 236 GB/s, plus the `shared`/`sigm`/write traffic, and 461 ms leaves it no 4x.
+
+**Which corrects 8ei rather than extending it.**  The caveat 8ei drew stands - the phase table is wall time and a
+wait lands on the phase that waits, so `combine tail`'s 420 ms may be part wait - **but `combine` as a whole is
+not a wait, and the "48x" is the kind of error that reading a kernel's traffic without its loop nesting produces.**
+The lesson is the one 8ei was reaching for, applied one level down: **a phase's span tells you what code is in
+it, and only an instrument inside it tells you what the time is.**
+
+**The tail is now the open item**: 420 ms (5.9%) in 16 lines, of which the issuer join reports 0 ms and the PLE's
+GPU part is charged to `kPfPle` (91 ms) separately.  That is the next thing to split, and it is the same two-mark
+change.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
