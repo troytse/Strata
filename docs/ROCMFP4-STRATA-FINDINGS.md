@@ -4919,5 +4919,51 @@ which the probe already prints.**
 (8db's probe, 8dg's one-line fix) and a first measurement (86.5%) rather than five rounds of faults.  It does
 not yet have an answer.
 
+### 8dh. The answer is both - and the correlation separates them cleanly
+
+8dg left one question: is the two scorers' disagreement structural (the residual tail, fixable at byte-identity)
+or arithmetic (accumulation order, not)?  The probe already prints each call's `active` (the batch's largest
+`n_bid + 1`, i.e. its depth), so the differing calls can be placed against it.  384 prefill calls, query 0's first
+32 ids:
+
+    active  identical  differing   diff%
+    65      0          12          100.0%      <- shallowest: every call differs
+    129     12         0            0.0%       <- and then thirteen consecutive depths with none
+    193     12         0            0.0%
+    ...
+    833     12         0            0.0%
+    897     11         1            8.3%       <- from here the fraction rises with depth
+    961     11         1            8.3%
+    1025    11         1            8.3%
+    1089    10         2           16.7%
+    1153    10         2           16.7%
+    1217    8          4           33.3%
+    1281    10         2           16.7%
+    1345    9          3           25.0%
+    1409    11         1            8.3%
+
+**Three separate signals, and they answer 8db's question with "both":**
+
+| band | behaviour | reading |
+| --- | --- | --- |
+| `active = 65` | **12 of 12 differ (100%)** | **structural** - the shallowest banner, where `n_kv` is smallest and the residual `n_kv % R` tail (and the `n_kv <= width` identity path) is most of the work; this is exactly the territory 8db's hypothesis named |
+| `active = 129 .. 833` | **156 of 156 identical (0.0%)** | a clean window - if the two kernels disagreed for arithmetic reasons generally, this would not be empty |
+| `active >= 897` | **rising, 8.3% -> 33.3%** | **arithmetic** - the fraction grows with the amount accumulated, which is what an accumulation-order difference does and a structural one does not |
+
+**Which also explains 8cz.**  The greedy stream diverges at the first token, and the first token depends only on
+the *last* position of the prompt - the deepest query, `active` around 1400 - which lands in the third band.
+**The shallow structural band is not what breaks the byte-identity of the output; the deep arithmetic band is.**
+
+**So the answer to "is the +19.7% recoverable at byte-identity" is: not by fixing only the shallow band, because
+the band that decides the token stream is the deep one and it grows with depth.**  Whether the deep band is
+reducible would need the two kernels' accumulation paths compared - `block_scores_wmma_kernel` splits each
+operand three ways into bf16 for FP32-level accuracy and `block_scores_kernel` accumulates in fp32 directly, so
+they are not the same arithmetic and a bit-identical result would require reproducing the warp kernel's order
+inside the tensor-core path.  **That is a real question, and it is a different one from the one 8db posed.**
+
+**And this is where the line's value is**: five rounds of instrument faults produced a working verifier, and the
+verifier's first use replaced a comment's assertion ("254/256 queries the same") with a table that separates two
+mechanisms, locates the one that matters for the output, and says which of the two a fix would have to reach.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
