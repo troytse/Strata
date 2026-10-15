@@ -61,6 +61,13 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_MMVF_ROWS", "1"},       // bf16 multi-row GEMV, 4 rows per block (S25)
         {"STRATA_ATTN_LANECELL", "1"},   // decode attention scores, one cell per thread (S25)
         {"STRATA_EXPERT_V2", "1"},       // the grouped decode experts, IQ3_S gate/up + IQ4_NL down (S26)
+        {"STRATA_EXPERT_V2K", "1"},      // (findings 8fq) gfx1151's own measurement of the v2k expert kernels, which the
+                                         // kernel's own note leaves on for gfx12 only ("=1 turns it on elsewhere (not
+                                         // measured on other cards)").  Measured here on this pack: the expert phase
+                                         // 17.01 -> 15.90 ms a window (-6.5%), the window 50.79 -> 48.59 (-4.3%), decode
+                                         // 42.60 -> 43.90 tok/s (+3.1%) at an identical 2.49 tokens a step.  Bitwise on
+                                         // both gates: the 8,191-token greedy fingerprint is byte-identical to the record
+                                         // with it on and off, and native_expert_parity reports 0 failures.
         {"STRATA_TSUM", "1"},            // several warp sums as one transposed butterfly (S26)
         {"STRATA_LFUSE", "1"},           // fewer launches around the shared expert and the KV append (S26)
         {"STRATA_GDN_SPLIT", "1"},       // the GDN step over 4 blocks per head (S25/S26)

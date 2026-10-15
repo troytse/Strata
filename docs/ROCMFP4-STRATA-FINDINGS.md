@@ -7093,5 +7093,45 @@ incompatible by construction (a Q8_0 round trip cannot reproduce a bf16 read), i
 already accepted on gfx12, and on this card it is worth **8.9% of the window** - the largest single effect this
 session has measured on the decode side.
 
+### 8fq. The arch-defaults table is the registry to diff against - and it was missing a bitwise +3.1% expert switch
+
+8fp found `STRATA_HC_Q8` by reading one function.  **The generalisation is that `arch_defaults.cpp` already is the
+project's registry of "measured and safe" switches, so the engine's whole env surface can be diffed against it.**
+Of the 417 `STRATA_*` variables the engine reads, **sixteen carry a measured percentage in their own comment and
+are not in the table and not in the production env:**
+
+    SPLIT_OWN              +27% +5%          (multi-GPU only - a layer split's buffers)
+    SPLIT_CHUNK16K         +14 +16 +19 +4%   (multi-GPU only - a layer split's prompt chunking)
+    ADAPT_OVERLAP_RESIDENT +7.0% -2.6%       (the CPU-resident expert tier)
+    GFX12_CHUNK            +5.8%             (gfx12)
+    EMB_REUSE_ACCOUNT      +3.9%             (only "where VRAM is the limit")
+    HC_Q8                  +4%               (8fp: +8.9% of the window here)
+    EXPERT_V2K             +0.2 +0.8 +1.2%   (gfx12 only, "not measured on other cards")
+    ... and nine more with negative or single-digit-diagnostic numbers
+
+**The two largest are multi-GPU by their own comments, two are gfx12 or VRAM-limit specific, and one is 8fp's.  The
+seventh is `STRATA_EXPERT_V2K`, whose own note reads**: *"on by default on gfx12 (every output the old kernels'
+bits ...); =1 turns it on elsewhere (not measured on other cards)"* - **bitwise, and never measured here.**
+
+**So it was measured here, on this pack, 20,000 tokens:**
+
+| | unset | =1 | delta |
+| --- | --- | --- | --- |
+| the expert phase (`VRAM hits`, GDN + QSA) | 17.01 ms | **15.90 ms** | -1.11, -6.5% |
+| the window | 50.79 ms | **48.59 ms** | -2.20, -4.3% |
+| decode | 42.60 tok/s | **43.90 tok/s** | **+3.1%** |
+| tokens a step | 2.49 | **2.49** | unchanged |
+
+**And it is bitwise on both gates**: the 8,191-token greedy fingerprint is byte-identical to the record with the
+switch on and with it off, and `native_expert_parity` reports 0 failures.
+
+**So it was added to the gfx1151 table** (`{"STRATA_EXPERT_V2K", "1"}`, the table's twentieth entry) - which is the
+project's own convention for a bitwise switch, not an opt-in, and `arch_defaults_test` passes.
+
+**A note on why this matters beyond the 3.1%**: the table's entries are exactly the switches somebody measured and
+promoted, which makes the diff between it and the env surface a **standing list of measured work that was left
+unfinished for this card** - and it is a much better search key than reading kernels, which is what the previous
+nine entries did.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
