@@ -6228,5 +6228,44 @@ it is the cost of the design: 4.165 bits a weight, 512 experts of which 10 route
 rank makes two of its three GEMMs thin.**  Those are the numbers to quote back, because a phase table cannot
 move any of them.
 
+### 8eq. The two roads that remain, with the arithmetic each has to move
+
+8ep closed the phase table.  What is left is two headings and a number under each, and this is that list.
+
+**Criterion (2), the decode: 8dp's byte model is an equation, so the gap can be solved rather than estimated.**
+
+    rate  =  tokens/step  x  BW / (4.383 + tokens/step x 1.303)          [GB]
+
+with 4.383 GB of always-active weights read once a step and 1.303 GB of experts read **per token**.  At the
+measured 3.52 tokens a step, 55.9 ms a step and 160 GB/s that gives 63 tok/s, which is what the runs show
+(59-66).  Setting rate to the criterion's 83:
+
+| hold | need |
+| --- | --- |
+| BW at 160 GB/s | **tokens/step 7.0** (from 3.52 - about 2.4x the acceptance) |
+| tokens/step at 3.52 | **BW 211 GB/s** (from 160 - 89% of the 236 wall) |
+| *and the asymptote* | **BW / 1.303 = 123 tok/s at 160 GB/s** - so 83 is reachable, but only by moving one of the two |
+
+**And both were already pushed at this session.**  The spec sweep took tokens/step to 6.9 and the achieved
+bandwidth *fell* to 124 GB/s, so the throughput did not move (8dp) - **widening the window is measured not to
+work**, because the marginal cost of a token is its own expert read.  And the bandwidth side has had four
+attempts: the s27 family (8dq, proven bitwise and worth nothing), the group gather (8dr, refuted by reading the
+builder), the word assembly (8ej, bitwise and neutral), and the table lookup that did work (8dt/8du, +26% on the
+kernel, x1.061 on the agent turns).  **What is left there is the 17-byte block layout, which is a pack-format
+change rather than a kernel one.**
+
+**Criterion (1) and the 8K row of (4), the prefill: 6% short, and its lever is measured but unavailable.**  8ep
+closed every phase; the only one above its bound is `gemm gate/up` (32% of the shallow prefill), whose epilogue
+is 21.4% of the phase (8bx) and which sits at the 256-VGPR cap with **zero** spill.  8p would take 544 bytes of
+that back per thread and costs 31% instead (8eg).  **What has not been ruled out**: a narrower B fetch than a
+whole stage, so the fp16 fragments need fewer registers; or `NW_ROWS` / `kTileRows` changed to free them -
+**and `NW_ROWS` is pinned by an ALIAS `static_assert` at `:744`**, so that is a kernel-geometry change with a
+measured occupancy cost behind it (the `occ_gu`/`ALIAS`/`NW_LB` variants, 8ez's 2572 against 2481 ms).
+
+**So the honest summary of the two headings is**: criterion (2) needs either 2.4x the acceptance or a
+pack-format change; criterion (1) needs a kernel-geometry change that the register file currently refuses.
+**Neither is a phase that was missed, and both are larger than anything this session landed** - the three
+decode wins were x1.061, +30% on one kernel and a no-op, and the prefill win was +1.8%.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
