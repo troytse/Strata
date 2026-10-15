@@ -5685,5 +5685,39 @@ that disagrees with "the gemm is done", and 8bj is the reason to say so: **a lin
 new instrument, not a citation.**  So the next step is to read that kernel - its tiling, its occupancy, and above
 all whether it is issuing `wmma` at all at these shapes - rather than to assume either way from here.
 
+### 8dz. 8dy's estimate is explained - and 8dy's framing was the wrong yardstick
+
+8dy read the fused gate/up, found no arithmetic codebook (the q4 nibbles have been on `table16` for a while), and
+then measured the phase at **5.58 TMAC/s against 8cs's 26.4-27.3 TMAC/s int8 WMMA ceiling - about 21%** - and
+called the gap "neither DRAM nor the tensor cores at their measured rate".  **Reading the rest of the same kernel
+explains it, and the answer was already in this document.**
+
+The kernel **does** issue WMMA (`nw_wmma(A0, B0, m)` on `nw_i8` accumulators), 8 waves a block, 10 work items a
+tile of 128 weight rows - so the tensor cores are being asked.  What stops them is the epilogue, and **8bx already
+measured its size with a 2x2 ablation**:
+
+| ablation | `ws` loads | arithmetic | `gemm gate/up` | prefill |
+| --- | --- | --- | --- | --- |
+| baseline | kept | 5 ops | 3,829 ms | 1,075.6 tok/s |
+| 8br, reassociated | kept | 3 ops, **rescheduled** | 3,905 (**+2.0%**) | 1,064.0 |
+| 8bx, loads only | **removed** | 5 ops kept | **3,519 (-8.1%)** | 1,089.8 |
+| 8at, both | removed | removed | 3,010 (**-21.4%**) | **1,217.8 (+13.2%)** |
+
+**The epilogue is 8.1% operand loads plus 13.3% arithmetic, and 8at's removal buys 13.2% of the prefill.**
+
+**So "21% of the tensor-core ceiling" is the wrong lens**: the phase is not tensor-core-bound, it is epilogue-bound,
+and a kernel at 21% of a ceiling it is not competing for has no 4.7x in it.  **What it has is the ceiling 8bs
+computed** - the 21.4% of this phase, minus the new decode.  **8dy's caution about a "closed line" was therefore
+itself too hasty**: 8av/8at/8br/8bt/8bu/8bx are a real 2x2 with controls, not a null result being cited, and this
+line's closure is the kind 8bj asked for.  The estimate stands as arithmetic; the conclusion drawn from it does not.
+
+**And the lever that 8bx's decomposition implies is already specified** - 8p's fp16 WMMA path, where the decode
+produces the fragment in registers (`16 fma` a lane) and **the epilogue and its `ws` loads both disappear**, for a
+ceiling of that same 21.4% minus the decode.  **What blocks it is not a measurement but a question for the owner**:
+by construction it cannot be byte-identical (rounding `(d*sc)*q - dmin*m` to fp16 is not "int32 dp4a then apply
+scales"), so it can only be opt-in, and **criterion (5) as written admits no opt-in with a tolerance**.  That is
+the same question that has been open since 8by - *does criterion (5) admit an opt-in with a bounded numerical
+tolerance?* - and it is now the only thing standing between this engine and the largest single measured lever in it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
