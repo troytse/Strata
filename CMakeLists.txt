@@ -1600,6 +1600,8 @@ if(STRATA_NATIVE_EXPERTS)
     set_tests_properties(hip_prefill_fused_moe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     list(APPEND _strata_hip_tests hip_prefill_fused_moe)
     add_executable(hip_prefill_fused_iq tests/cuda/prefill_fused_iq_test.cpp)
+    # (findings 8p) the fp16 fragment decode's tolerance, measured before the kernel it would rewrite exists
+    add_executable(q4k_f16_frag_test tests/cuda/q4k_f16_frag_test.cpp)
     target_include_directories(hip_prefill_fused_iq PRIVATE "${_strata_gg}/include")
     target_link_libraries(hip_prefill_fused_iq PRIVATE strata_mmq ggml-base strata_hip_runtime)
     add_test(NAME hip_prefill_fused_iq COMMAND hip_prefill_fused_iq)

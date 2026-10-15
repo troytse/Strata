@@ -5744,5 +5744,39 @@ gate/up inner loop, so 8by's scope note stands: **a known shape is not a small c
 **+13.2% prefill at 8K** as an unreachable bound and 8bs's **~6% of a deep chunk** realistically, **minus the new
 decode's 16 fma a lane** - and it is now a thing that may be built.
 
+### 8eb. 8p's first step: the tolerance is measured before the kernel exists - and it fits
+
+8ea unblocked 8p; the plan was to build the one part that is genuinely new - the per-lane register decode - and
+measure what its fp16 rounding costs **before** rewriting anything.  That is `tests/cuda/q4k_f16_frag_test.cpp`
+(target `q4k_f16_frag_test`), 8,192 random Q4_K blocks with the fused test's own scale distribution, three orders
+side by side per block:
+
+| order | what it is |
+| --- | --- |
+| **ref** | `s0*q + s1` per element in fp32 - what `ggml`'s `to_float` produces |
+| **int8** | the kernel's: an int32 dot and an activation sum per 32-value sub-block, then `s0*dot + s1*bsum` |
+| **f16** | 8p's: the fragment *is* `(half)(s0*q + s1)`, so the MMA accumulates the scales |
+
+| activations | f16 vs int8, worst relative | rms | elementwise rounding |
+| --- | --- | --- | --- |
+| 64 tokens | **2.757e-04** | 6.148e-05 | 0.0018, 32 of 8,192 blocks over 1e-3 |
+| 512 tokens | **2.004e-04** | 4.307e-05 | 0.0018, 32 of 8,192 over 1e-3 |
+
+**So the fragment's rounding costs about 2.8e-4 worst case - below the 6.6e-4 `hip_prefill_mmq_parity` already
+accepts as passing, and two orders below `native_expert_parity`'s 1.24e-2.**  And it does not drift with the
+activation sample, which is what a rounding error should do.
+
+**Two of this file's own errors are worth keeping, because both produced confident wrong numbers.**  The first
+applied `s0` and `s1` to different halves of the sub-block and reported 3.1e-1; **Q4_K's element is
+`d*sc*q - dmin*m`, one multiplicative and one subtractive term on the SAME values**, which is why the kernel
+writes `w0*dot + w1*bsum` and why the doc's formula is `(d*sc)*q - (dmin*m)`.  The second divided the dot error by
+the dot itself - and a random block's dot cancels toward zero, so it reported 5.7e+00 and "grew" with the token
+count.  **Both are the same mistake in different clothes: a denominator chosen for convenience rather than for
+meaning.**  The metric is now the L1 magnitude of the terms, the rel-L2 style the project's harnesses already use.
+
+**What is still not built is the kernel.**  8p replaces the int8 weight stage, the LDS fragment read, the
+activation quantisation and the epilogue together; this file only says the arithmetic it would introduce is
+acceptable.  The scope note 8by wrote stands.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
