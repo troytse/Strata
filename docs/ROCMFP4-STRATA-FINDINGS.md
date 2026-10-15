@@ -7057,5 +7057,41 @@ of the wall" to "a reproducible 2x, measured by two instruments, whose cause nee
 **The instruments are built, the arithmetic is settled, and the remaining question is one a kernel profiler
 answers and a stamp cannot** - which is a smaller claim than 8ff's, and a much more useful one than 8fn's.
 
+### 8fp. `STRATA_HC_Q8=1` on gfx1151 is a controlled -8.9% on the decode window
+
+8fo closed the hyper-connection line with a reproducible 2x whose cause needed a profiler.  **It did not need one -
+it needed the env var one function above the code that was being read.**  `hc_q8_env()` (`native_dense.cpp:46`)
+turns the Q8_0 hyper-connection read on for gfx12 by default and **off everywhere else**, on the strength of a
+measurement on the R9700: *"the R9700 decode +2.5 to +4%, KL 0.0003-0.0010"*.  **On gfx1151 the pack's own Q6_K and
+Q8_0 projections are what the read touches - 6.28 MB a call against the 13.2 MB bf16 the default path reads - and
+the switch was simply off.**
+
+**Same request, 20,000 tokens, both arms:**
+
+| | HC_Q8 off | HC_Q8 on | delta |
+| --- | --- | --- | --- |
+| the six GDN hyper-connection rows | 7.96 | **4.85** | -3.11 |
+| the six QSA ones | 2.52 | **1.46** | -1.06 |
+| **the hyper-connection** | **10.48 (21.2% of the window)** | **6.31 (14.0%)** | **-4.17, -40%** |
+| **the window** | **49.52 ms** | **45.11 ms** | **-4.41, -8.9%** |
+| decode | 41.00 tok/s (58.4 ms a step) | 42.50 tok/s (53.6 ms) | +3.7% |
+
+**And every other row is identical to the hundredth** - `q8+qkv/q-idx gemv` 4.22/4.22, `z` 2.70/2.70, `VRAM hits`
+12.75/12.44, `attention` 1.36/1.34 - so the whole 4.41 ms is the hyper-connection halving its bytes, which is as
+controlled a result as this session has produced.  The engine says so itself on startup: `STRATA_HC_Q8=1: 0.62 GiB
+of Q8_0 hyper-connection projections for the verify read`.
+
+**It also settles the line above it.**  `hc0 down` falls 1.97 to 1.02 as its bytes halve, so the phase is
+**bandwidth-bound** and the 2x against `fused_gr_bench` is a **bandwidth-efficiency** gap (the engine's ~110 GB/s
+against the instrument's 240), not a per-call overhead and not a wait.  Halving the bytes halves the time, which
+is what a bandwidth bound does.
+
+**The end-to-end gain is smaller than the window's because the read is not bitwise**: `tokens a step` moved 2.40 to
+2.28 across the arms, which is the *"answers differ slightly"* of the switch's own note showing up as a change in
+the drafter's acceptance.  **So this is a candidate for the owner, not an adoption**: it is criterion-(5)
+incompatible by construction (a Q8_0 round trip cannot reproduce a bf16 read), it is the same trade the project
+already accepted on gfx12, and on this card it is worth **8.9% of the window** - the largest single effect this
+session has measured on the decode side.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
