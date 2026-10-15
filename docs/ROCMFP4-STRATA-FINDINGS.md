@@ -7265,5 +7265,35 @@ is the right level.
 the engine with the residency configuration** - the 46 seconds of host streaming in that line are 96% of the prefill.
 **The pack itself is `/tmp/iq4xs`, 1.4 GB, and it is left in place for that run.**
 
+### 8fv. The same-file gap is reproduced with the repo's own tooling: 1,122 against halogen's 1,485
+
+8fu got `UD-IQ4_XS` packable and then hit the residency wall.  **It is not a wall: the two files are the same
+model, so the canonical pack's residency table is valid for this one** - the profile ranks experts by how often a
+user's tokens need them, and the routing is the model's, not the quantisation's.  With
+`--expert-profile /root/Strata/data/expert-profile.bin`:
+
+| 8,191-token prompt, one environment | prefill |
+| --- | --- |
+| **`UD-IQ4_XS` on Strata** | 1,122.00 / 1,059.40 / **1,131.63** -> **median ~1,122** |
+| this project's ROCmFP4-FAST pack | 1,094.11 / 1,087.17 -> ~1,090 |
+| **halogen, published, same file** | **1,485** |
+
+**`1,485 / 1,122` is 1.32**, so Strata runs that file at **76% of the published figure** - **which is the
+document's own `0.74-0.76x` reproduced from scratch, on a setup built this round.**
+
+**And it is not the quantisation.**  `UD-IQ4_XS`'s gate/up is IQ3_S at 3.4 bpw against this pack's Q4_K at 4.5 -
+**about 30% fewer weight bytes in the phase that dominates the chunk - and the same engine, same prompt, same
+flags reads 1,122 against 1,090, a factor of 1.03.**  So the format is worth 3% and the gap to halogen is 32%.
+
+**What that leaves is the engine, and for the first time it is chaseable without an owner decision or a
+cross-checkpoint caveat**: `/tmp/iq4xs` (1.4 GB) plus the canonical profile reproduces the published comparison,
+`STRATA_PREFILL_TIMING=1` works on an IQ pack, and **the phase table of this configuration against the canonical
+pack's is the next measurement** - because a 32% gap that is not the weights has to be in a phase, and the two
+packs' phase tables differ by the format alone.
+
+**One caveat stated rather than hidden**: the residency table is borrowed, so the two runs' *cache states* are
+matched by construction but neither is `UD-IQ4_XS`'s own.  That is the right control for a prefill comparison -
+prefill does not read the cache the way decode does - and it is the wrong one for a decode comparison.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
