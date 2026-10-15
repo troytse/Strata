@@ -6592,5 +6592,37 @@ member of it already in the tree and off (`STRATA_PF_FUSED_F16`), plus **three i
 before**: `nvfp4_decode_bench_hip`, `qsa_prompt_attn_parity_hip`, and `STRATA_VERIFY_TIMELINE` - the last of
 which profiles the production engine rather than a reduced one.
 
+### 8fb. The decode's depth behaviour is the DRAFT COUNT, not the step cost - and 83 is exactly four drafts
+
+8fa left the decode as "the model's byte count".  A sweep of prompt length on one server - so nothing but the
+prompt changes - says something narrower and more useful:
+
+| words | prompt tokens | decode tok/s | **tokens/step** | ms a step |
+| --- | --- | --- | --- | --- |
+| 20 | 31 | **61.00** | **3.39** | 55.6 |
+| 200 | 250 | 44.10 | **2.36** | 53.5 |
+| 1000 | 1106 | 43.30 | 2.35 | 54.3 |
+| 4000 | 4261 | 39.50 | 2.15 | 54.4 |
+| 8000 | 8459 | 39.30 | 2.11 | 53.7 |
+| 16000 | 16913 | 43.10 | 2.42 | 56.1 |
+| 20000 | 21111 | 43.20 | 2.37 | 54.9 |
+| 46000 | 48468 | 40.90 | 2.34 | 57.2 |
+
+**`ms a step` is flat - 53.5 to 57.2, a 7% band across a 1,500x range of prompt length** - which is 8eh's "the
+decode does not decay with depth" seen from the cost side.  **So the rate is not depth-limited at all; it is
+`tokens/step`, and that is 3.39 on a 31-token prompt against 2.35 on every prompt past 200 tokens.**
+
+**And the criterion's own number falls out of it.**  83 tok/s at 57 ms a step needs **tokens/step 4.73**.  With
+`tokens/step = 1 + a N`, 8dp's counters on the short prompt read 155 drafts and 146 accepted over 54 steps -
+**2.87 drafts a step at 94% each**, giving 3.70.  **So four drafts at that acceptance is `1 + 4 x 0.94 = 4.76`, or
+83.5 tok/s at 57 ms.**  **Criterion (2) is exactly "make the drafter use its window".**
+
+**Which reframes it completely**: not the expert bytes (8ex put that read at 94% of the wall), not the window's
+convexity (8ez measured it at short prompts, where `tokens/step` is already 3.39), and not the pack - **it is the
+draft chain, which currently issues about 2.9 of its 4 and, on long prompts, 2.35.**  **And 8ez's convexity was
+measured in the regime where the chain is already long: at 2.35 tokens a step the window has more room before the
+marginal token turns negative, which is why the sweep needs to be redone on a long prompt before anything is
+concluded from the short one.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
