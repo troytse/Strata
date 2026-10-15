@@ -4581,5 +4581,55 @@ behind an environment variable, check it against the parity harness the way 8cg 
 then measure.  **The measurement itself is now cheap to state: 4,861 ms of an 18,845 ms chunk at 111K, and
 anything that moves it moves criterion (1)'s deepest row by the same fraction.**
 
+### 8cy. The WMMA scorer delivers 2.9x on qsa select and +19.7% at 111K - correctness NOT yet verified
+
+8cx ended with "a compile test rather than a rewrite".  It turned out to need **no code change at all**:
+`sel_gfx12_device()` is misnamed - it is
+
+    std::strncmp(prop.gcnArchName, "gfx1200", 7) == 0 || std::strncmp(prop.gcnArchName, "gfx1201", 7) == 0 ||
+    strata::kernels::gfx_arch_is_gfx11_wmma(prop.gcnArchName)
+
+and `gfx_arch_is_gfx11_wmma` (`gfx_arch.hpp:23`) lists **gfx1151 explicitly**.  So the only gate was
+`STRATA_SELECT_WMMA=1`, and the A/B was one environment variable.
+
+**The same 111K prompt, `STRATA_PREFILL_TIMING=1`, both arms:**
+
+| chunk | baseline `qsa select` | **WMMA `qsa select`** | baseline timeline | **WMMA timeline** |
+| --- | --- | --- | --- | --- |
+| 1 | 393 | **170** | 14,054 | **13,853** |
+| 2 | 1,382 | **655** | 15,158 | **14,370** |
+| 3 | 1,935 | **723** | 15,738 | **14,546** |
+| 4 | 2,649 | **931** | 16,537 | **14,796** |
+| 5 | 3,384 | **1,163** | 17,347 | **15,155** |
+| 6 | 4,130 | **1,415** | 18,149 | **15,403** |
+| **7** | **4,861** | **1,688** | **18,845** | **15,730** |
+| tail | 652 | **231** | 2,695 | **2,259** |
+
+**So `qsa select` goes 4,861 -> 1,688 ms at the deepest chunk - 2.9x - and its depth growth goes
+4,468 -> 1,518 ms, i.e. 66% of the thing 8cw identified as 93% of the whole depth effect is gone.**  And the
+end-to-end number: **111K prefill 908.4 -> 1,087.6 tok/s, +19.7%** - from 67% of halogen's 1,350.3 to **81%**,
+with no host change and no kernel written.
+
+**Against 8cv's decomposition this is larger than either part alone** (closing `qsa select` was worth ~1,172,
+part (a) ~1,036; here the measured result is 1,087.6, which is the same order and the *combination* of arms is
+now the open question rather than either one).
+
+**AND THE CORRECTNESS GATE DID NOT RUN.**  The CLI arm printed no `output` line at all - it was started while
+the server held the GPU, so it very likely never ran, and **nothing here establishes that this path computes
+what the warp kernel computes.**  That is not a formality, because the kernel's own comment says so:
+
+> it selects slightly differently from the warp kernel (**254/256 queries the same**), so the default keeps the
+> warp kernel
+
+**So this is not byte-identical by design, it is byte-identical for 254 of 256 queries** - which makes it an
+**opt-in** under criterion (5) exactly as 8p was, with two differences that matter: it is a leaf of an existing
+kernel rather than a rewrite, and **its measured value is +19.7% at 111K against 8p's ~2.5-3%.**
+
+**What must happen before this is called a result**: the greedy stream must be compared with the scorer on
+(8cg's gate 1), and then the *selection* itself must be compared against the warp kernel over a real 111K
+prefill, to see whether the 254/256 figure holds here or is worse at depth - the comment's number was measured
+on some other input.  **Until then this document has a number and not a change**, and that distinction is the
+one this session has been wrong about before.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
