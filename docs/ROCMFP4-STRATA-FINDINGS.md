@@ -6427,5 +6427,29 @@ QA_LAYER=n` reads them back in (`:151`), and `STRATA_QSA_DUMP_IDS` was added to 
 **If the real indexer selects coarser units than one cell, the real per-pair cost is nearer 1.83 than 3.4, and the
 seven-shape table is describing the harness rather than the model.**
 
+### 8ew. `qsa attn` closes as "at its kernel's cost" - the sparsity question is secondary, and its instrument is a rewrite
+
+8ev ended with a measurable question: are the engine's real selections as sparse as the harness models, or coarser
+- which decides whether the phase's per-pair cost is nearer 1.83 ns or nearer 3.4.  **The tree cannot answer it
+today, and the reason is a format mismatch worth recording.**  The engine already has a dump -
+`STRATA_QSA_DUMP_IDS`, added earlier as a diagnostic - but it writes **text** (`call N nq=.. cap=.. active=..: id
+id id ...`) and only **8 queries x 24 cells**.  The harness's `QA_DUMP` reader wants **binary** records of
+`{layer, pos0, T, cap}` followed by `T x cap` int32, and checks `h[1] + h[2] == ctx` and `h[3] == cap`.  **Feeding
+one to the other is a new dump, not a flag.**
+
+**And measuring whether that rewrite is worth it says no**, because 8et already closed the phase on the question
+that matters: **the engine's per-layer cost (59.1-64.1 ms) matches the isolated kernel (56.486 ms) within 13.5%.**
+So the engine is not losing time here, and the sparsity question only decides **which** bound the phase is at - 1.83
+or 3.4 ns a pair - never whether there is a lever, because **`min(top_k, ctx)` is the model's indexer setting and
+`top_k = 2048` is in the GGUF's metadata.**  A coarser selection would be a model change; a finer one would make
+the phase slower.  **Either way the engine's side of it is done.**
+
+**So the prefill ledger stands complete and closed**: every phase at a bound established by measurement or by the
+engine's own documented rate, `gemm gate/up` the only one above its bound and its lever (8p) measured to fail by
+544 bytes of spill, and `qsa attn` at its kernel's cost with the kernel itself 4.26x the alternative it replaced.
+**The two things that would move it further are the ones 8eq named and neither is a phase**: the pack's 17-byte
+block layout, and `NW_ROWS`'s pin - both of which need the owner, and neither of which this session may take on
+its own.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
