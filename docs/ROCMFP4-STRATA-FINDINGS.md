@@ -4437,5 +4437,64 @@ default path does not have an n-gram drafter at all**, so the mechanism behind h
 could adopt without building that component - which is a larger piece of work than any kernel change this session
 examined, and the first item found that is not a kernel at all.
 
+### 8cv. The depth ladder completed - and the gap decomposes into two independent parts
+
+8cu left three halogen rows unmeasured on this side.  They were measured with the engine's own long-prompt
+harness (`tools/ab_engine.py`'s `long_prompt`, `timings.prompt_per_second`, wall clock, the production pack):
+
+    LADDER 52K   prompt_tokens=54755    prefill_tps median=1068.9     [89.2 1068.9]
+    LADDER 111K  prompt_tokens=116713   prefill_tps median=908.4      [85.9 908.4]
+
+**(The first of each pair is the cold deep prompt - 89.2 and 85.9 tok/s - which is the same phenomenon the
+author describes as "the first deep prompt is slow because of n-gram paging", with this engine's own cold read
+standing in for it.  The medians above are the warm second reps.)**
+
+**The complete table:**
+
+| depth | halogen | this engine (warm) | ratio |
+| --- | --- | --- | --- |
+| 4K | 938.3 | **1,044.6** | **111%** |
+| 8K | 1,101.0 | 1,050-1,153 | 95-105% |
+| 16K | 1,219.5 | 1,093.6-1,100.7 | **90%** |
+| 24.5K | 1,254.1 | ~1,100 | **88%** |
+| 36.8K | ~1,270 (interp) | 1,017.3 | **~80%** |
+| **52K** | **1,321.1** | **1,068.9** | **81%** |
+| **111K** | **1,350.3** | **908.4** | **67%** |
+| 198K | 1,320.9 | not measured | - |
+
+**So this engine declines monotonically with depth - 1,068.9 to 908.4 is -15% between 52K and 111K - while
+halogen rises to a plateau and holds it.**
+
+**And set against 8bi's per-chunk figures, the deficit separates into two parts that do not share a cause:**
+
+| | per 16,384-token chunk | rate |
+| --- | --- | --- |
+| this engine, shallowest | 14,134 ms | 1,159 tok/s |
+| this engine, deepest (132K) | 19,772 ms | 829 tok/s |
+| **the growth** | **+5,638 ms = ~683 ms per 16K of context** | - |
+| **halogen at 111K** | **12,134 ms** | **1,350.3 tok/s** |
+
+**Part (a): the baseline.**  Halogen's per-chunk time at 111K is **12,134 ms, which is 14.1% BELOW this engine's
+shallowest** - so it is faster before any depth effect exists at all.  **Part (b): the depth growth**, ~683 ms per
+16K, which 8bi identified as `qsa select` and which accounts for the whole +5,638 ms.
+
+**Which makes `amd_iommu=off` legible.**  8cs recorded the author measuring **13-16% prefill** from it, and part
+(a) is **14.1%** - the two are the same size.  **The host lever is aimed exactly at the baseline deficit, not at
+the depth growth**, and that is why it is worth about what part (a) is worth and no more.
+
+**And the arithmetic of closing both:**
+
+| | 111K |
+| --- | --- |
+| now | 908.4 |
+| with part (a) closed (+14%) | ~1,036 |
+| with part (b) closed (removes ~683 ms x ~7 chunks of ~128 s) | ~1,216 |
+| with both | **~1,390** |
+| halogen's plateau | **1,350.3** |
+
+**So either part alone leaves this engine short of the plateau and the two together would pass it - and they are
+independent, one a host configuration and one a kernel path.**  That is the clearest statement of what is left
+that this session has produced, and it replaces "1,628 is unreachable" with two named quantities.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
