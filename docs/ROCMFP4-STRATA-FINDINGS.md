@@ -5974,5 +5974,39 @@ agent turns rather than `long_prompt` - then this says what *this* instrument me
 is that the 20% is not a property of this pack and this build, and that criterion (3) should be re-derived
 before it is used to direct work.
 
+### 8ei. "combine" is not the kernel its name suggests - the phase table is wall time, and this one is mostly a wait
+
+8eh left the plan as "read `combine`'s memory pattern the way 8dt's line read the codebooks".  Reading it first
+changed what the number means.
+
+`kPfCombine` is marked at `prefill.cpp:4038` and the **next** mark is at `:4182` - **so the phase spans 144 lines,
+not one kernel**.  Inside that span are `moe_combine` (`:4076`, the experts' outputs combined by routing weight
+into `bo`), the CPU pool's host join, and then `gr_write_norm_rs` / `gr_write_cvec_norm_rs` (`:4162`, the
+hyper-connection write and the norm).
+
+**And the timer says what it is measuring, in its own header comment:**
+
+> *"The time between two consecutive marks is charged to the phase of the first, so **a gap where the GPU waits
+> (for the host's expert grouping, or for an expert's copy) lands on the phase that was waiting.**"*
+
+**So the phase table is an attribution of WALL TIME, and a phase can be mostly a wait.**  That reconciles the
+arithmetic: `moe_combine` reads `Dm` (T x K x N floats, 839 MB at this prompt) and `gr_write_norm_rs` moves about
+1.6 GB, which together are single-digit milliseconds at 236 GB/s - **against 920 ms measured.**  The phase is not
+doing 920 ms of work.
+
+**Which is a caveat on 8dx and 8dy rather than a new finding**: those read the 8K phase table as if each row were
+GPU work, and while the sixteen rows do sum exactly to the GPU timeline (so the accounting is complete), **an
+attribution that is complete is not the same as one that is causal.**  The largest row in it, `gemm gate/up`, is a
+kernel and was read as one; `combine` is not.
+
+**Two diagnostic blocks inside the span were checked and are off by default** (`STRATA_DBG_NAN` at `:4078` and
+`STRATA_CVEC_FUSE_CHECK` at `:4129`), so the phase is not paying for them.
+
+**And this round's concrete step is deployment rather than another experiment**: the host's engine predated every
+change this session made.  `/home/troy/rocm-10.0/containers/strata/strata` is now
+**`edba88460ccf723c188460fe238effd5`, 33,296,032 bytes** - the build container's current binary, md5-verified on
+both sides - with the previous one kept as `strata.bak-20261015-1856`.  **The image still needs its `podman
+build` for the binary to take effect** (owner-side, and not run here).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
