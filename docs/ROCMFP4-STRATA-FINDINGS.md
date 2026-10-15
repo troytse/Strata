@@ -2938,6 +2938,12 @@ published figure - which is the size of what is left on the deep end.
 
 ### 8bj. `qsa select` closed end to end: the work is inherent, and neither kernel choice is a lever
 
+> **WITHDRAWN IN PART (see 8dk).**  The section's second half compared "default (tensor-core scores)" against
+> `STRATA_SELECT_OLD=1` and found them 0.15% apart.  On gfx1151 the default arm was **not** the tensor-core
+> scorer: `qsa_block_scores_tc` returns false there unless `STRATA_SELECT_WMMA=1`, and that switch was not found
+> until 8cx.  **Both arms ran the warp kernel.**  8cy then measured the real tensor-core scorer at **2.9x** on
+> this phase.  The first half - the causal bound on the *work* - still stands and is not affected.
+
 8bi left one question - whether a prompt chunk is asked to score more KV than it needs - and one switch that
 had never been run.  Both are answered by reading the call and then measuring it.
 
@@ -5043,6 +5049,48 @@ within that of each other, while leaving everything else in place.
 assume "not byte-identical" refers to - a behavioural or quality difference - is not what is happening here, and
 it took the depth correlation (8dh), the task check (8di) and the logit dump (here) together to say so with
 numbers rather than with an assurance.
+
+### 8dk. 8bj's "neither kernel choice is a lever" was measured against itself - the sixth instance
+
+Re-reading 8bj against 8cy's result: **8bj reported that the tensor-core and warp scorers cost the same**, and
+8cy measured them **2.9x apart**.  Both cannot hold, and the resolution is in 8cx's discovery.
+
+**8bj's own table:**
+
+| arm | prompt_ms | prefill tok/s | `qsa select` a chunk |
+| --- | --- | --- | --- |
+| default (tensor-core scores) | 67,125.2 | **1,035.0** | 390, 1,383, 1,989, 2,666 |
+| `STRATA_SELECT_OLD=1` (warp) | 67,221.7 | **1,033.5** | 393, 1,384, 1,954, 2,662 |
+
+**The default arm is labelled "tensor-core scores", and on gfx1151 it was the warp kernel.**  `prefill.cpp:2832`
+calls `qsa_block_scores_tc` and falls back to `qsa_block_scores` when it returns false, and
+`qsa_block_scores_tc` returns false unless `STRATA_SELECT_WMMA` is set and `sel_gfx12_device()` - misnamed, and
+true for gfx1151 - passes.  **8bj set neither, so both its arms ran `block_scores_kernel`.**  The measurement was
+the warp kernel against itself, and the 0.15% it found is the run-to-run noise one would expect from that.
+
+**And the 0.15% was the tell.**  A comparison whose two arms differ by 0.15% is more likely to be two runs of one
+thing than two implementations, and the table's own numbers say so: 390/393, 1,383/1,384, 2,666/2,662 - the same
+series twice.
+
+**So 8bj's second half is withdrawn** (marked in place above), and with it the conclusion that `qsa select` had no
+lever left on the kernel side.  **8cy's 2.9x, 8de's depth table and 8di/8dj's acceptance all rest on the thing
+8bj had declared closed** - which is why the +19.7% was findable at all: the line had been closed by a
+measurement that could not have detected the effect it was testing for.
+
+**This is the sixth instance of the document's recurring failure**, and the list is now worth reading as a set:
+
+| | what it looked like | what it was |
+| --- | --- | --- |
+| 8bk | `hip_prefill_mmq_parity` passed | it **skipped Q4_K** - a runtime `supported()`, not `#ifdef` |
+| 8bl | `native_expert_parity` 0 failures | it ran a **non-shipping type pair** |
+| 8ca | a type gate "in an uncompiled region" | the region **was** compiled for the wrong arch |
+| 8cg | `Split<12>` "undefined" | the condition excluding gfx11 was **misnamed** |
+| 8cm/8cn | the fused harness on the shipping pair | it **skipped Q4_K by a ternary** and needed the engine's env |
+| **8bj** | **"the two scorers cost the same"** | **both arms were the same scorer** |
+
+**Every one is a verdict about something other than what its reader would assume, and every one was found by
+running the instrument rather than reading it.**  **8bj is the most expensive of them**, because unlike the
+others it did not merely fail to verify a change - it **closed a line**, and a closed line is not revisited.
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
