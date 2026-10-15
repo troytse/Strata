@@ -7578,5 +7578,37 @@ problem, and reordering does not reduce total GPU time"* - is the same conclusio
 **The 31% is shared-resource competition between the expert stream and everything else, and the engine's own
 scheduling knobs were already measured not to move it.**
 
+### 8gg. The 3.51-bpw pack, tested end to end: +1..2% prefill, +4% decode, and the acceptance eats the rest
+
+`Qwen3.8-Flash-Next-UD-Q2_K_XL` is 78,869,128,864 B over 179.55 B parameters = **3.51 bpw** against this pack's
+4.165 - **only 16% fewer bytes, not half**, because every one of Unsloth's dynamic quants keeps the important
+layers high.  `tools/iq_pack.py` accepts it (`Q2_K` is not in its docstring's list, but it packs: 1,079 tensors,
+303 native, a 1.4 GiB pack), and with the canonical residency table it runs.
+
+**Prefill, 8,191 tokens:** 1,088.61 / 1,117.34 / 1,152.26 -> **~1,117** against the canonical pack's 1,090-1,106.
+**+1..2%, inside the band.**  **16% fewer bytes buy 1% of prefill**, which is 8fw's result arriving a second way.
+
+**Decode, isolated (no drafter, so 1.00 tokens a step)**: 36.0 -> 33.0 ms a step, **-8.3%** for -15.6% of bytes.
+The arithmetic closes: 4.383 GB of trunk + 1.303 GB of experts = 5.686 GB at the 236 GB/s wall is 24.1 ms, and
+36.0 - 24.1 = **11.9 ms a step is not memory at all** (33%).  At 0.844x the bytes: 20.3 + 11.9 = 32.2 against
+**33.0 measured** - the model holds, and it says why the format converts at all.
+
+**Decode, production config (drafter on), 19K prompt, 200 tokens:**
+
+| arm | rep | decode | ms/step | tokens/step | drafts/step | accept |
+| --- | --- | --- | --- | --- | --- | --- |
+| ROCmFP4 | **1** | 25.90 | **90.4** | 2.35 | 3.05 | 44.0% |
+| `UD-Q2_K_XL` | 1 | 40.20 | 54.2 | **2.18** | 3.00 | **39.3%** |
+| ROCmFP4 | **2** | 38.50 | **60.9** | 2.35 | 3.05 | 44.0% |
+| `UD-Q2_K_XL` | 2 | 40.20 | 54.3 | 2.18 | 3.00 | 39.3% |
+
+**The first measurement of the sequence is cold** - ROCmFP4's 90.4 ms a step against 60.9 on its own second pass,
+a 49% spread - so only the two second passes are comparable, and they say **60.9 -> 54.3 ms (-10.8%) with the
+acceptance falling 44.0% -> 39.3%, so tokens a step fall 2.35 -> 2.18 (-7.2%) and the rate is 38.50 -> 40.20,
++4.4%.**
+
+**Which is 8fp's `HC_Q8` result in a different costume**: the byte saving shows up in the step time and is then
+half-spent by the drafter's acceptance.  **A lighter format pays in the window and pays back in the draft.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
