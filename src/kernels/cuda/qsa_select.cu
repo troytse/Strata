@@ -1375,6 +1375,40 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+
+    // Diagnostic (findings 8db): the SELECTION the two scorers produce, so the "254/256 queries the same" of
+    // block_scores_wmma_kernel's comment can be located rather than taken on trust - is it the residual n_kv % R
+    // blocks (which the wmma path routes through block_scores_tail_kernel and the warp path does not), or is it
+    // accumulation order?  Appends one line per call - the ids of the first DPQ queries - so two runs (warp vs
+    // STRATA_SELECT_WMMA=1) can be diffed call by call.  Costs nothing when unset.
+    static const char* dump_path = std::getenv("STRATA_QSA_DUMP_IDS");
+    // NOT during stream capture: this does a synchronous D2H copy, and the engine captures a CUDA graph for the
+    // decode window - a memcpy inside the captured region fails the capture ("operation failed due to a previous
+    // error during capture", round 124).  The prefill this is for is not captured.
+    if (dump_path != nullptr && dump_path[0] != '\0') {
+        cudaStreamCaptureStatus cs_status = cudaStreamCaptureStatusNone;
+        const bool capturing = cudaStreamIsCapturing((cudaStream_t) stream, &cs_status) == cudaSuccess &&
+                               cs_status != cudaStreamCaptureStatusNone;
+        if (nq > 0 && cap > 0 && !capturing) {
+        static FILE* df = nullptr;
+        static long dcalls = 0;
+        if (df == nullptr) df = std::fopen(dump_path, "w");
+        if (df != nullptr) {
+            const int64_t DPQ = nq < 8 ? nq : 8, DPC = cap < 24 ? cap : 24;
+            std::vector<int32_t> h((size_t) (DPQ * cap));
+            if (cudaMemcpy(h.data(), ids, (size_t) (DPQ * cap) * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess) {
+                std::fprintf(df, "call %ld nq=%lld cap=%lld active=%lld:", dcalls++, (long long) nq, (long long) cap,
+                             (long long) active_blocks);
+                for (int64_t q = 0; q < DPQ; ++q)
+                    for (int64_t c = 0; c < DPC; ++c) std::fprintf(df, " %d", h[(size_t) (q * cap + c)]);
+                std::fprintf(df, "\n");
+                std::fflush(df);
+            } else {
+                cudaGetLastError();
+            }
+        }
+        }
+    }
 }
 
 }  // namespace strata::kernels

@@ -4711,5 +4711,44 @@ does not, or the residual `n_kv % R` blocks) or is a genuine accumulation-order 
 **That is a probe, not a guess**: dump the selected ids from both paths for one deep prefill and diff them.
 It needs a temporary diagnostic and a rebuild, and it is the next thing this line should do.
 
+### 8db. The ids probe: built, and it found a trap in itself before it found anything else
+
+8da's next step was a probe - dump the selected ids from both scorers and diff them, to answer whether the
+"254/256 queries the same" difference is structural (the residual `n_kv % R` blocks that `block_scores_tail_kernel`
+handles and the warp path does not) or is accumulation order.
+
+**The probe is in `qsa_block_topk` (`qsa_select.cu`), behind `STRATA_QSA_DUMP_IDS`**: one line per call with the
+first 8 queries' first 24 ids, appended to a named file, so two runs (warp, and `STRATA_SELECT_WMMA=1`) can be
+diffed call by call.  **Its whole body sits inside the environment guard, so the default path pays one `getenv`.**
+
+**And it failed twice before it ran, in a way worth recording.**
+
+**First failure: the engine captures a CUDA graph for the decode window**, and a synchronous `cudaMemcpy`
+device-to-host inside a captured region is illegal - the run died with
+
+    strata verify: capturing the 1-token window (28836 MiB of VRAM free)
+    qsa_decode_attn_batch: operation failed due to a previous error during capture
+
+which says nothing about the probe.  **`qsa_block_topk` is called 48 times a decode window, once a layer, with
+`nq = 1`** - so all 48 of its calls are inside the capture and all 48 have to be skipped.  The probe now checks
+`cudaStreamIsCapturing` first, and the check itself is inside the environment guard so the default path does not
+pay for it either.
+
+**Second failure, and this one is not the code's**: the two arms were run with `2>/tmp/ids.err`, which
+**truncates** - so only the second arm's stderr survived, and "the prefill never called the probe" was an
+artefact of the harness rather than a fact about the engine.  `prefill.cpp:2830-2839` shows the prefill does
+call `qsa_block_topk` unconditionally, after `qsa_block_scores_tc` (3xTF32) or, with `STRATA_SELECT_OLD=1`, the
+warp kernel.  **So what the probe saw - 48 calls, all `nq=1` - is what survived the truncation, and the
+prefill's calls are unobserved rather than absent.**
+
+**Which is the same failure this document has recorded twice before** (8bk, the harness reporting on a
+configuration that did not cover what ships; 8bl, a type pair that was not the shipping one): **not a bug in the
+engine, but the instrument reporting about something else.**  It is worth naming that this one was mine and in a
+shell redirection.
+
+**What is verified**: the probe is inert by default - the 8,191-token greedy stream with it compiled in is
+byte-identical to the record (8cg's gate 1).  **What is not yet done**: the diff, because the prefill's calls
+have not been observed.  The next run gives each arm its own stderr and its own file.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
