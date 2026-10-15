@@ -5007,5 +5007,42 @@ inside the tensor-core path.**
 6/6 recall preserved, for a selection that differs from the current path's, caused by the arithmetic of the
 faster kernel rather than by a defect.*
 
+### 8dj. What the byte-identity difference actually is: KL 0.008 nats and a swapped top two
+
+8di gave the task-level answer.  This is the distributional one, from the engine's own first-logit dump
+(`STRATA_DUMP_FIRST_LOGITS=<path>`, one token over the 248,320-wide vocabulary, 993,280 bytes) on the same
+8,191-token prompt both ways:
+
+    logits: base 248320, wmma 248320
+    KL(base || wmma) = 7.992369e-03
+    top1 base = 8   wmma = 26   match = False
+    top5 base = [8, 26, 553, 1590, 1174]
+         wmma = [26, 8, 1590, 553, 1174]     overlap 5/5
+    max |dlogit| = 1.5317     mean |dlogit| = 0.192608
+
+**Three readings, and they agree with each other:**
+
+| | |
+| --- | --- |
+| **KL 0.008 nats** | for scale, a distribution shift that matters is 0.1-1.0 nats; this is two orders below that |
+| **top-5 overlap 5/5** | **the same five tokens** - and only the first two are swapped; 1590, 553 and 1174 keep their order |
+| **max logit difference 1.53, mean 0.19** | the magnitude of two near-tied candidates exchanging places, not of a distribution moving |
+
+**So the "not byte-identical" of 8cz, which is true, is the reordering of a near-tie** - which is exactly what
+8dh's mechanism predicts: the tensor-core path accumulates the same dot products with a different splitting
+(3-way bf16 against direct fp32), so scores that differ by ~1e-3 relative can invert a top-1 whose top two are
+within that of each other, while leaving everything else in place.
+
+**Which completes the one-line statement of the decision**:
+
+> **+13.9% end to end on a real 125K retrieval, 6/6 recall preserved, KL 0.008 nats against the current path with
+> an identical top-5 - for a selection whose top two swap because the faster kernel's arithmetic is a different
+> splitting of the same dot products.**
+
+**And this is the shape the whole 8b-8d line has been converging on since 8bg**: the quantity a reader would
+assume "not byte-identical" refers to - a behavioural or quality difference - is not what is happening here, and
+it took the depth correlation (8dh), the task check (8di) and the logit dump (here) together to say so with
+numbers rather than with an assurance.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
