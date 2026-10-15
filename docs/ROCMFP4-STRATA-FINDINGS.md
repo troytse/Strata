@@ -7201,5 +7201,34 @@ instance, it is a `_BUILD` flag rather than a gate or a table entry, and unlike 
 cannot be enabled on its own - the variant it selects is not portable.  **Both of the sweeps 8l named are now run;
 the arch-gate line has one win (`EXPERT_V2K`, 8fq), one measured opt-in (`HC_Q8`, 8fp) and one dead end.**
 
+### 8ft. 8fp's recommendation, taken back by two depths: `HC_Q8`'s window win is spent on the drafter
+
+8fp measured `STRATA_HC_Q8=1` at one depth and recommended it.  **The decision material - both depths of the
+criterion's own pair, and the three gates - is what takes that back.**
+
+**The gates, all with the switch on**: `native_expert_parity` 0 failures, `hip_prefill_mmq_parity` passed,
+`hip_prefill_fused_iq` passed.  So nothing else moves, as 8fp's phase tables already suggested.
+
+**And the effect at two depths:**
+
+| prompt | off | on | decode | window |
+| --- | --- | --- | --- | --- |
+| 20,059 | 42.80 tok/s (57.8 ms a step, 2.48 a step) | **44.70** (53.8, 2.41) | **+4.4%** | 48.98 -> 45.87, **-6.3%** |
+| 46,355 | 43.80 tok/s (59.0 ms, 2.58) | 43.20 (55.2, 2.38) | **-1.4%** | 49.19 -> 45.18, **-8.2%** |
+
+**The window falls consistently - 6.3% and 8.2% - because the kernel is reading half the bytes, and that is as
+robust as 8fp's single measurement suggested.  What does not hold is the end-to-end number**: at 20K the
+acceptance barely moves and the win is real; at 46K `tokens a step` falls 2.58 to 2.38, **7.8%, against the
+window's 8.2%, and the two cancel to -1.4%.**
+
+**And it degrades the property criterion (3) is about**: without it the decode runs 42.80 at 20K and 43.80 at 46K -
+faster deep - and with it 44.70 against 43.20, slower deep.  So the switch buys window time with drafter yield and
+a worse depth profile.
+
+**Which makes it, on this card, a marginal opt-in rather than the +8.9% of 8fp**: the honest statement is that it
+is worth **6-8% of the window** and **between -1.4% and +4.4% end to end**, and the difference is the drafter's
+response to a rounding change it was not consulted about.  **A single-depth measurement could not have shown that,
+and this is the second time in the session that the second depth was the one that mattered.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
