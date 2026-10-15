@@ -6392,5 +6392,40 @@ what sorting them would cost: a top-k over 8,192 cells a query is not free, and 
 blocks in order the fix may be to preserve that order rather than to impose one.  **Both are answered by the same
 instrument, by giving it sorted ids and re-running the seven shapes.**
 
+### 8ev. 8eu's lever does not exist - the harness's ids are already sorted, and the split is density
+
+8eu read the seven-shape table as "contiguous 1.83 ns a pair against scattered 2.8-3.7, so make the gather
+contiguous" and proposed sorting the selected cells.  **Reading the harness's selection builder refutes that in
+four lines**:
+
+    std::sort(v.begin(), v.end());                       // :125
+    std::copy(v.begin(), v.end(), sel);
+    ...
+    std::sort(v.begin(), v.end());                       // :143
+    for (int64_t c = 0; c < w; ++c) ids[i * cap + c] = (int32_t) (base + c);   // :148 - every cell, sequential
+    std::sort(u.begin(), u.end());                       // :177
+
+**Its ids arrive sorted already.**  So the 1.83 against 2.78-3.66 is not an ordering effect at all - it is
+**density**: the two cheap shapes select *every* cell (1,500 of 1,500; 2,048 of 2,048) and the five expensive ones
+select 2,051 out of 2,100 to 16,384, i.e. one cell in two to one in eight.  **The mechanism is the ordinary
+sparse-gather one**: the address range is walked either way, a quarter of it is used, and the cache lines fetched
+per useful cell rise accordingly.  **Sorting already-sorted ids cannot help, and the 4.5% 8eu offered is not
+there.**
+
+**Which is the fourth time this session that reading one level further has taken a number back** (8eg's register
+count, 8el's 48x, 8eo's ceiling, and here), and the second where the first reading was of a *measurement* rather
+than of code.  **The measurement was right; what was inferred from it was not.**
+
+**What survives is narrower and still worth having**: at a fixed number of selected cells, a sparser selection
+costs **1.5x to 2.0x** a pair - so the phase's cost is `queries x min(top_k, ctx) x per-pair(sparsity)`, and the
+sparsity term is set by the indexer's `top_k` against the context.
+
+**And the question that decides whether even that matters is now measurable rather than arguable**: the harness's
+selection shape is its own model ("the 2,051 widest, a recent window plus older cells that drift ~3% a query"),
+**and the engine's real selections are a different thing that the tree can already dump** - `QA_DUMP=<file>
+QA_LAYER=n` reads them back in (`:151`), and `STRATA_QSA_DUMP_IDS` was added to the engine for the same purpose.
+**If the real indexer selects coarser units than one cell, the real per-pair cost is nearer 1.83 than 3.4, and the
+seven-shape table is describing the harness rather than the model.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
