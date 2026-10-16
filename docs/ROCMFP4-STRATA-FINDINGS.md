@@ -8886,5 +8886,35 @@ compared against.  **Against that, this engine is at 94% and 90%**; against the 
 figure, and on the harder by-kind rows it is at about 70%.**  Both are in this document with their instruments
 attached, which is the only way the difference means anything.
 
+### 8i1. Criteria (1) and (3) under the final configuration, and a label that had been wrong
+
+Both rows, the final configuration, the same instrument as the rest of this document.
+
+**Criterion (3), three reps an arm, greedy:**
+
+| depth | the three reps | median |
+| --- | --- | --- |
+| "19k" (prompt **20,057 tokens**) | 40.50 / 41.10 / 41.10 | **41.10** |
+| "44k" (prompt **29,969 tokens**) | 43.40 / 43.40 / 43.40 | **43.40** |
+
+**Deep is faster, so the decay is -5.6%** - criterion (3) asks for no more than 7% and this is not decay at all.
+**And the labels have been wrong the whole time**: `long_prompt(n)`'s argument is not a token count, so what this
+document calls 19k and 44k are **20,057** and **29,969** tokens.  The comparison is internally consistent - every
+depth row in this session used the same helper - **but the labels should be read as prompt sizes, and this is the
+only place the real ones are written down.**
+
+**Criterion (1), three reps, the 8K real-text prompt:**
+
+| rep | rate |
+| --- | --- |
+| 1 | 1,019.95 |
+| 2 | 1,058.13 |
+| 3 | 1,046.78 |
+| **median** | **1,046.78** |
+
+**So the same-configuration figure is ~1,047 against the published 1,821, i.e. 57%** - a little below the ~1,090 this
+document has been quoting, which was an eight-sample median taken before the last two adoptions and sits inside the
+1,019-1,058 spread of these three.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
