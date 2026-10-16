@@ -7781,5 +7781,36 @@ DRAM fill (58 us) - which is what half the wall looks like for a burst this size
 That leaves the draft - 1.85 ms per drafted token, 12.6% of the window - as the one inefficiency this session has
 found that is not demonstrably at a bound.**
 
+### 8gm. The draft is a whole MoE layer, not a head, and its 7.57 ms is spread across it
+
+8gk left the `draft` as the one window item not demonstrably at a bound, at 1.85 ms a drafted token.  **The
+engine's own stamp array answers what it is** - `STRATA_MTP_PROFILE=1` records GPU stamps between the draft layer's
+stages, and `kMpNames` in `core/mtp.cpp:1483` is the list:
+
+    embed+fc_emb  hnorm+fc_hidden+add  hc-read attn  k/v+append  q+norm-rope  attention
+    gate+o_proj  hc-read mlp  router  experts  shared  combine+write  hc-read mixer
+    head gemv  argmax+prob  select
+
+**The "draft head" is a full MoE transformer layer** - three hyper-connection reads, attention, a router, experts,
+a shared expert, a combine - which is what 1.85 ms a drafted token buys.  Measured on a 19K prompt at the
+production settings:
+
+    strata mtp: draft head over 106299 tokens (212.9 MiB)
+    strata mtp: --mtp-q4: draft head over 106299 tokens as Q4_0 (146.0 MiB read per step, was 212.9)
+    strata draft kv: 20052 cells from 0, batch 14272: drafter idle 0.0 ms, the batches 144.9 ms, all 144.9 ms
+    strata decode timing: 69 windows, avg T 3.96, 2.49 tokens/window, 58.89 ms/window = verify 51.31 + draft 7.57
+    strata serve: 172 generated in 4063 ms (42.3 tok/s), drafts accepted 106 of 204
+
+**So the 7.57 ms is: the draft head's own gemv, 146 MiB read a step (~1.25 ms at the cold rate, and `--mtp-q4 all`
+has already cut it from 212.9), plus the layer's hc reads, attention, router, experts (its `experts.bin` is 708 MB)
+and combine.**  **And the `draft kv` line's 144.9 ms is a PER-REQUEST cost - 20,052 cells batched once - so it
+amortises away over a long generation and is 2.1 ms a window only at this request's length.**
+
+**There is no single dominant item in the draft, which is the difference between it and the prefill's epilogue.
+And that leaves the window's 58.89 ms as: experts 17.62 (at its bound), trunk 13.53 (at its bound),
+hyper-connection 10.84 (at the cold-read bound, 8gl), draft 7.57 (spread over a whole MoE layer), head 3.00,
+attention 2.78, router 2.76 - every one at or near a measured bound, with the criterion needing a 40% cut that
+has no single source left.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
