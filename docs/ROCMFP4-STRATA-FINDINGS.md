@@ -8069,5 +8069,27 @@ is available in this container, and the entry that said otherwise should not be 
 can be answered directly, and every "needs a profiler" conclusion in this document (8b, 8fo, 8g, 8bs) inherits a
 first step that is now known to exist.
 
+### 8gw. 8gv needs a correction: the tools exist and tracing works, but counter collection does not complete
+
+8gv said 8b was wrong because `rocprofv3` exists and collects.  **The first half holds, the second does not survive
+contact with the engine.**  Checked on a real prefill, filtered to the kernel of interest:
+
+    rocprofv3 --pmc GRBM_COUNT SQ_WAVES SQ_INSTS_VALU SQ_INSTS_LDS SQ_INSTS_FLAT SQ_BUSY_CYCLES SQ_WAIT_ANY \
+      --kernel-include-regex native_w11_kernel -f csv -o w11 -- <engine, 1023-token prefill>
+    rc=0 ... but no counter csv, and:
+
+      W queue.cpp:1031] Timeout while waiting for queue sync: 48 kernels still active   (repeated)
+      prefill 1023 tokens in 4088.0 ms -> 250.24 tok/s        (normally ~1,000+)
+
+**The counter collection deadlocks against this workload, produces nothing, and slows the prefill four-fold.**  An
+unfiltered run collected counters for the DECODE phase's small-grid kernels and none of the prefill's (grid >= 13,120
+for the expert kernel), which is the same failure seen from the other side.  **The trivial-kernel check that 8gv
+leaned on - `rocprofv3 --pmc SQ_WAVES GRBM_COUNT -- /tmp/k` - reported rc=0 and wrote the rocpd tables, but its
+counter VALUES were never verified**, so it is not evidence that collection works on anything but an empty loop.
+
+**So the accurate statement of the blocker is narrower than 8b and wider than 8gv**: the ROCm profiling stack is
+installed, `--kernel-trace` works, and **hardware counter collection does not complete on this engine's prefill** -
+which is the attribution the expert kernel needs and still does not have.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
