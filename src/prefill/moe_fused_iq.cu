@@ -75,6 +75,12 @@ __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
 #ifndef STRATA_NAT_ABLATION_DECODE
 #define STRATA_NAT_ABLATION_DECODE 0
 #endif
+// (findings 8hg) and the last one: the A fragment's LDS read.  8hf's two ablations and 8bx's epilogue together
+// price only ~26% of the gate/up phase, against 2,452 ms measured and ~480 ms of pure MMA at the measured 26.8
+// TMAC/s - so the operands are where the rest is, and the A side comes from shared memory once per (stage, h, mt).
+#ifndef STRATA_NAT_ABLATION_LDS_A
+#define STRATA_NAT_ABLATION_LDS_A 0
+#endif
 #ifndef STRATA_EPILOGUE_REASSOC
 #define STRATA_EPILOGUE_REASSOC 0
 #endif
@@ -977,7 +983,13 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #pragma unroll
                     for (int mt = 0; mt < 2; ++mt) {
                         const int rb = 32 * wm + 16 * mt;
-#if STRATA_NAT_W12
+#if STRATA_NAT_ABLATION_LDS_A
+                        // (findings 8hg) timing-only: the A fragment's LDS read replaced by a constant, so the
+                        // WMMA and the whole epilogue below are unchanged.  Results are WRONG.
+                        (void) rb; (void) l16; (void) h;
+                        const nw_ab A0 = nw_ab{0x01010101, 0x01010101, 0x01010101, 0x01010101};
+                        const nw_ab A1 = A0;
+#elif STRATA_NAT_W12
                         // k 32 h + 8 hi .. + 7 (A0) and 32 h + 16 + 8 hi .. + 7 (A1) of row rb + l16
                         const uint2* ap = reinterpret_cast<const uint2*>(&wt[bf][rb + l16][32 * h + 8 * hi]);
                         const nw_ab A0 = nw_v(ap[0]), A1 = nw_v(ap[2]);
