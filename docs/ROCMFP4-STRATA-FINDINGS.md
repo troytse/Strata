@@ -8841,5 +8841,29 @@ threshold, found by reading what the engine prints about itself rather than what
 the deep row's own number is now **605-680 tok/s at 111K** against ~950 at 32K and ~1,100 at 8K, with the +14.9%
 already banked.
 
+### 8hz. The nine adoptions, accepted together: four gates and a fingerprint to compare against
+
+Each of the nine was verified against its own A/B as it was adopted.  **This is the consolidated run**, against the
+production configuration (`--expert-cache-per-layer`, `--adapt-min-gain 25`, `--mtp-max-t 3`, and the seven compiled
+in), so that criterion (5) has one record rather than nine scattered ones:
+
+| gate | result |
+| --- | --- |
+| `native_expert_parity` (layers 3, 20, 47 and the synthetic form) | **0 failures** |
+| `hip_prefill_mmq_parity` (the whole ROCmFP4 / FPX / I4 type family) | **MMQ parity screen passed**, every type at rel_l2 ~6.7e-4 |
+| `native_grouped_parity` | **0 failures**, every row *"bitwise equal to v1"* |
+| `qsa_prompt_attn_parity_hip` | **FAILURES: 0**, and the HIP WMMA path is **4.41-4.90x faster per chunk** than the one it replaces |
+
+**And the fingerprint any future change can be diffed against** - the production configuration, 200 greedy tokens on
+`prompt-real-8192.txt`:
+
+    output  :  888 bytes   sha256 da81a5237335131623486c3d58ca0a74
+    prefill   8191 tokens in 7671.2 ms  ->  1067.76 tok/s
+    decode     200 tokens in 4623.2 ms  ->    43.26 tok/s   (one 8K prompt; not the agent-turn figure)
+
+**The decode figure there is deliberately not the criterion's**: it is a single prompt through the CLI, while the
+criterion's row is the agent-turn suite at **49.1**.  Recording both, with the difference stated, is the point -
+8hd and 8hv both exist because a number was quoted without its instrument.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
