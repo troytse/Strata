@@ -8761,5 +8761,32 @@ or 12, and the deep-prefill search needs either the agent-turn instrument's +-0.
 dose-response had.**  That is the same lesson as 8hd, one level deeper: **know the noise floor before reading a
 delta.**
 
+### 8hw. The startup-output sweep closes: `--aux-cpus` is neutral, `--pool-tasks`' automatic value stands
+
+8hv said the deep rows cannot resolve the remaining candidates and named the instrument that can.  **The engine's own
+startup output listed four decisions it had made for us** - `CPU pool tasks/phase: 48 (automatic)`, `15 pool workers
+on logical processors 1..15, the host thread on 0`, `aux cpus: ... to CPUs 16 (off at start)`, and `routing-aware
+prefetch on` - and the harness base was first brought up to the current production configuration so the comparisons
+are against what actually runs.
+
+**`--aux-cpus auto`, on the agent-turn suite:**
+
+| arm | median | range | n |
+| --- | --- | --- | --- |
+| base (the current production config) | **49.1** | 39.1 - 60.1 | 23 |
+| `--aux-cpus auto` | **49.2** | 39.3 - 59.4 | 23 |
+
+**+0.2%, which is this instrument's own repeatability, so it is neutral** - and that is the expected result for a
+flag whose help says *"Moves threads only, never a result"*: **the placement of the auxiliary threads is not what
+limits this workload.**
+
+**With that, the startup-output sweep is closed**: `--adapt-min-gain` was the win (+14.9% at 111K, byte-identical,
+neutral here), `--pool-tasks`' automatic 48 is not beaten by 96 or 12, and `--aux-cpus` is a wash.
+
+**And the base reading is itself the record of the adopted changes.**  The same instrument read **47.3 / 47.5 / 48.1**
+before this session's two decode-side adoptions and **49.1 / 49.2 / 49.0** after - when the harness base was updated
+to carry `--expert-cache-per-layer` and `--adapt-min-gain 25`, it moved to where the per-layer A/B arms had already
+been.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
