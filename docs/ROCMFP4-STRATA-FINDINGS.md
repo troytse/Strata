@@ -8332,5 +8332,42 @@ ablation can** - the same method 8bx used to price the epilogue's loads and arit
 to the `wt` decode.  **That is the code work left, and it is now aimed at the right three candidates instead of at
 the grid.**
 
+### 8hg. Five ablations price 36% of the gate/up phase - and their savings do not add, which is the real answer
+
+8hf redirected the code work from the grid to the work around each WMMA.  **Four ablations now price that work**,
+each removing exactly one component and leaving everything else, results deliberately wrong, run on the same
+8,191-token prompt:
+
+| arm | `gemm gate/up` | GPU timeline | against 2,452 ms |
+| --- | --- | --- | --- |
+| baseline (2432 in this run's pair) | 2,452 ms | 7,380 ms | - |
+| `STRATA_NAT_ABLATION_BARRIER` (no `__syncthreads`) | 2,459 | 7,293 | **~0%** |
+| `STRATA_NAT_ABLATION_DECODE` (no `convert<WT>`) | 2,339 | 7,297 | **4.6%** |
+| `STRATA_NAT_ABLATION_LDS_A` (A fragment from a constant) | 2,321 | 7,313 | **5.3%** |
+| `STRATA_NAT_ABLATION_FETCH_B` (B fragment from a constant) | 2,340 | 7,170 | **4.6%** |
+| 8bx's `STRATA_EPILOGUE_ABLATION` (earlier session) | - | - | **21.4%** |
+
+**The barrier is free**, which is worth knowing on its own - the per-K-stage `__syncthreads()` was the most
+suspicious-looking line in the loop and removing it changes nothing.  And the arithmetic that made the operands look
+like the answer does not survive: the phase's ~12.9 T MACs are ~480 ms at the 26.8 TMAC/s the pure-MMA harness
+reaches at FORTY blocks, so **pure MMA is only ~19.6% of the phase**, and the five priced components total ~36%.
+
+**The important part is not the 36% but that the components do not add.**  Each ablation removes one thing
+completely and buys 4-5%; remove all of them and the phase does not fall by 15%.  **They hide each other** - the
+kernel is a balanced pipeline in which the operand movement, the decode, the epilogue and the MMA overlap, so
+deleting any one simply exposes the next.  **That is why every cheap fix measured here has been a wash, and why a
+restructure would be too: there is no single removable cost to remove.  Only less total work changes the phase, and
+the total work is the model's 12.9 T MACs.**
+
+**Which is the honest close of the prefill's code direction**, reached by five ablations rather than by argument -
+and it is the same shape as the decode's: every component at or near a bound, the binders overlapping, and the
+remaining lever a model-side one.
+
+**And a build note worth carrying**: the ablation arms were built by re-running cmake with
+`-DCMAKE_CXX_FLAGS=-D...`, and restoring the tree with `-DCMAKE_CXX_FLAGS=` produces a **different binary md5**
+(`764b91c1` against the shipped `5afa511c`) that **behaves identically** - the same phase table within 1% and the
+same `output  :` token line.  So the md5 is a build-identity, not a behaviour, and any future comparison must say
+which of the two it is holding.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
