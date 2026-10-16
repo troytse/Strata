@@ -8174,5 +8174,27 @@ Swept on the same 19K prompt with the rest of the production config fixed:
 worth 2.0% - small, but it is real and it was found by sweeping a knob the document had never separated from
 `--spec`.
 
+### 8ha. `--mtp-max-t 3` is byte-identical and is now in the production config
+
+8gz measured the knob and left the byte-identity as the condition for adopting it.  **The CLI prints the completion
+as token ids - `output  :` - and that line is the same 767 bytes with the cap at 3 and at the default**, same
+prompt, same seed, everything else fixed:
+
+    --mtp-max-t 0 (the default)   decode 52.34 tok/s   mtp 6.101 ms/round drafting (61 rounds)
+    --mtp-max-t 3                 decode 52.91 tok/s   mtp 4.581 ms/round drafting (71 rounds)
+    output line: BYTE-IDENTICAL (767 bytes, cmp clean)
+
+**The engine's own drafting line says the mechanism**: each round is **25% cheaper** with the cap at 3 and there are
+**17% more** of them, which is what a shorter but better-accepted window looks like.
+
+**So `start.sh` now carries `--mtp-max-t 3` beside `--spec 4`**, and it is the seventh accepted change of the
+session - the first on the drafter side since `--spec-min-p`, and the first found by separating two knobs the config
+had treated as one.  It is worth **1-2%** on the decode (44.50 -> 45.40 in the sweep, 52.34 -> 52.91 in this pair),
+which is small and real.
+
+**And the same measurement prices speculation itself for the first time on this workload**: `--mtp-max-t 1` takes
+the drafts to 0.00 a step and 1.00 tokens a step, and the decode to **28.00 tok/s** against the default's 44.50 -
+**+59%**, which is what the drafter is worth here and what any model-side change to it would be trying to beat.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
