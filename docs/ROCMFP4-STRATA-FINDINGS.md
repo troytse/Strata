@@ -8664,5 +8664,26 @@ the part the GPU does not hold is ~37 GiB, so the placement cannot happen and wh
 four runs now, with the residency pinned at 9,984 of 24,576 - and the three ways to change that (a bigger GPU cache,
 a host-resident remainder, a different memory model) are the engine's VRAM budget, this host's RAM, and Phase 3.
 
+### 8hs. The Phase-3 items written up as an executable document
+
+8hk listed three host-layer items and 8hn/8hm/8hq/8hr gave each its number.  **They are now a document that can be
+acted on rather than a list**, `strata-container/PHASE3-HOST.md`, with for each item: what was measured here, the
+exact state of this host, the steps, the check that it worked, and the rollback.
+
+It carries three items and one correction:
+
+- **`amd_iommu=off`** — halogen's own 13-16% of prefill, against the 40% criterion (1) gap; this host's IOMMU is on,
+  none of the three parameters is in the command line, `ttm.pages_limit` is 15.5 GiB against their 120 GiB, and
+  **`amdgpu.gttsize` is not settable on kernel 7.0.0-38** — so two of their three lines transfer and one does not.
+- **`STRATA_SELECT_WMMA=1`** — +1.2% at 8K, +3.2% at 32K, +12.8% at 111K on natural text, **with the 111K row
+  flagged as configuration-dependent** because a later pair under the residency-bound state came out -5.1%.
+- **The memory model** — 14,592 streamed expert reads and 105-166 s of host time at 111K, with the two things that
+  do not fix it (`--expert-cache 24576`, `--resident-cpu-experts`) and why.
+
+**And it closes with what is *not* on the list and how each route was closed** - the two-dimensional occupancy
+sweep, the five ablations whose savings do not add, the forty-block MMA measurement, the fp16 and iu4 routes, the
+vendor's kernels, the missing counters, the drafter's four knobs, and the help-text sweep.  **A handover that says
+only what is left is harder to trust than one that also says what was tried and how it ended.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
