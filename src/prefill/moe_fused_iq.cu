@@ -67,16 +67,14 @@ __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
 // is the work around each WMMA, and 8bx already took the epilogue's 21.4%.  That leaves the per-K-stage
 // __syncthreads() and the pass that decodes the pack's blocks into `wt`, and with no counters on this chip
 // (8gx: PC sampling and SPM both unsupported) removal is the only way to price them.  Results are WRONG in both
-// arms; they exist to be timed.  Runtime knobs rather than -D because each run needs a different arm and a full
-// rebuild per arm would cost more than the measurement.
-static inline bool nat_abl_barrier() {
-    static const bool v = std::getenv("STRATA_NAT_ABLATION_BARRIER") != nullptr;
-    return v;
-}
-static inline bool nat_abl_decode() {
-    static const bool v = std::getenv("STRATA_NAT_ABLATION_DECODE") != nullptr;
-    return v;
-}
+// arms; they exist to be timed.  Compile-time (-D) rather than a runtime knob because std::getenv is not
+// device-callable and these sit inside the kernel; `#if`, never `#ifdef` (8aw).
+#ifndef STRATA_NAT_ABLATION_BARRIER
+#define STRATA_NAT_ABLATION_BARRIER 0
+#endif
+#ifndef STRATA_NAT_ABLATION_DECODE
+#define STRATA_NAT_ABLATION_DECODE 0
+#endif
 #ifndef STRATA_EPILOGUE_REASSOC
 #define STRATA_EPILOGUE_REASSOC 0
 #endif
@@ -890,15 +888,15 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         auto put = [&](const uint32_t (&raw)[raw_words(WT)], int buf) {
             uint32_t q[8];
             float s0, s1;
-            if (nat_abl_decode()) {
-                // (findings 8hf) timing-only: the decode into `wt` removed, the LDS stores and everything
-                // downstream kept, so the phase's remainder is priced against the same memory traffic.
-                (void) raw;
-                q[0] = q[1] = q[2] = q[3] = q[4] = q[5] = q[6] = q[7] = 0x01010101u;
-                s0 = 1.0f; s1 = 0.0f;
-            } else {
-                convert<WT>(raw, sgrid, kv, q, s0, s1, ssign);
-            }
+#if STRATA_NAT_ABLATION_DECODE
+            // (findings 8hf) timing-only: the decode into `wt` removed, the LDS stores and everything downstream
+            // kept, so the phase's remainder is priced against the same memory traffic.  Results are WRONG.
+            (void) raw;
+            q[0] = q[1] = q[2] = q[3] = q[4] = q[5] = q[6] = q[7] = 0x01010101u;
+            s0 = 1.0f; s1 = 0.0f;
+#else
+            convert<WT>(raw, sgrid, kv, q, s0, s1, ssign);
+#endif
             uint4* d = (uint4*) &wt[buf][ur][32 * uj];
             d[0] = make_uint4(q[0], q[1], q[2], q[3]);
             d[1] = make_uint4(q[4], q[5], q[6], q[7]);
@@ -965,7 +963,9 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         };
         if (on) { if constexpr (F16) fetch_b16(0); else fetch_b(0, bq, bx, bsum); }
         for (int s = 0; s < NS; ++s) {
-            if (!nat_abl_barrier()) __syncthreads();              // stage s's weights are in buffer s & 1
+#if !STRATA_NAT_ABLATION_BARRIER
+            __syncthreads();                                      // stage s's weights are in buffer s & 1
+#endif
             nw_frag nbq[2][4];
             float2 nbx[2], nbsum[2];
             if (on && s + 1 < NS) { if constexpr (F16) fetch_b16(s + 1); else fetch_b(s + 1, nbq, nbx, nbsum); }
