@@ -7758,5 +7758,28 @@ that entry's conclusion is withdrawn.
 **Both are reachable and neither changes the arithmetic**, which is the opposite of what 8gi concluded and a better
 place to be: one is a 2x on a phase worth 18% of the window, the other is 1.85 ms a draft token.
 
+### 8gl. 8gh's "3.6x" was the wrong arm of the instrument: cold, the hyper-connection matches the engine exactly
+
+8gh priced the hyper-connection at 10.84 ms a window against "the isolated `fused_gr_bench` reads 13.2 MB in 62 us
+at T=4 = 213 GB/s", i.e. 2.98 ms, and called the difference a 3.6x.  **`fused_gr_bench` has the arm that settles
+it and says so in its own header - `[iters] [T min] [T max] [cold sets]`, "with cold sets > 1 it also times the
+read with the weights rotating over that many copies (a layer's weights are cold in the engine)".**
+
+| T=4 | read | rate |
+| --- | --- | --- |
+| warm, one copy (L2-resident) | 53.1 - 57.7 us | **240 GB/s** |
+| **cold, rotating 64 copies (845 MB)** | **116.5 / 112.4 us**; stamps `norm 11.3 + down 65.8 + up 41.4 = 118.5 us` | **~117 GB/s** |
+
+**So the number 8gh compared against was the warm arm, and the engine reads 48 DIFFERENT layers - 634 MB, never
+reused - which is the cold arm.  117 GB/s against the engine's ~115 GB/s is a match, not a gap.**
+
+**And the mechanism closes**: 48 layers x 118 us = **5.7 ms**, which is exactly the ~5.5 ms T-independent part the
+8gk sweep attributed to the hyper-connection.  **A 13.2 MB read that misses takes the warm read (55 us) plus the
+DRAM fill (58 us) - which is what half the wall looks like for a burst this size.**
+
+**So there is no 2x here, and the second of 8gk's two targets is closed by measurement rather than by argument.
+That leaves the draft - 1.85 ms per drafted token, 12.6% of the window - as the one inefficiency this session has
+found that is not demonstrably at a bound.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
