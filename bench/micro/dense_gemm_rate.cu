@@ -18,6 +18,7 @@
 // It links the built library rather than including wmma_gemm.cu: the source defines strata_pf_hcdown_bf16
 // twice (once in its gfx11 branch and once in the fallback), which a direct include trips over.
 #include <hip/hip_runtime.h>
+#include <hipblas/hipblas.h>
 
 #include "../../src/prefill/wmma_gemm.h"
 
@@ -114,11 +115,62 @@ static double run_padded(const char* tag, int64_t T, int64_t N, int64_t K, int r
     return tmac;
 }
 
+// The yardstick this harness never had: the same shape through hipBLAS, which on this platform routes to
+// rocBLAS's Tensile kernels - the per-arch assembly GEMMs (2153 .hsaco files ship for gfx1151 alone).  If the
+// engine's S23 kernel is genuinely at the hardware ceiling then Tensile cannot beat it; if Tensile is faster,
+// then "a measured 25.5 TMAC/s FP16 WMMA ceiling" was measured with a yardstick made of the thing it measures.
+// Row-major C = A x B maps to column-major as gemm(m=N, n=T, k=K, B(ld=N), A(ld=K), C(ld=N)).
+static double run_tensile(const char* tag, int64_t T, int64_t N, int64_t K, int reps) {
+    const size_t nx = (size_t) T * K, nw = (size_t) N * K, ny = (size_t) T * N;
+    std::vector<uint16_t> hx(nx, 0x3C00), hw(nw, 0x3800);   // 1.0 and 0.5 in f16 bits
+    uint16_t *dx = nullptr, *dw = nullptr, *dy = nullptr;
+    hipMalloc(&dx, nx * 2);
+    hipMalloc(&dw, nw * 2);
+    hipMalloc(&dy, ny * 2);
+    hipMemcpy(dx, hx.data(), nx * 2, hipMemcpyHostToDevice);
+    hipMemcpy(dw, hw.data(), nw * 2, hipMemcpyHostToDevice);
+    hipMemset(dy, 0, ny * 2);
+
+    hipblasHandle_t h = nullptr;
+    if (hipblasCreate(&h) != HIPBLAS_STATUS_SUCCESS) {
+        printf("  %-6s tensile  hipblasCreate FAILED\n", tag);
+        hipFree(dx); hipFree(dw); hipFree(dy);
+        return -1.0;
+    }
+    const float alpha = 1.0f, beta = 0.0f;
+    auto call = [&]() {
+        return hipblasGemmEx(h, HIPBLAS_OP_N, HIPBLAS_OP_N, (int) N, (int) T, (int) K,
+                             &alpha, dw, HIPBLAS_R_16F, (int) N, dx, HIPBLAS_R_16F, (int) K,
+                             &beta, dy, HIPBLAS_R_16F, (int) N, HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT);
+    };
+    if (call() != HIPBLAS_STATUS_SUCCESS) {
+        printf("  %-6s tensile %5lld x %6lld x %5lld   FAILED\n", tag, (long long) T, (long long) N, (long long) K);
+        hipblasDestroy(h); hipFree(dx); hipFree(dw); hipFree(dy);
+        return -1.0;
+    }
+    hipDeviceSynchronize();
+    hipEvent_t t0, t1;
+    hipEventCreate(&t0);
+    hipEventCreate(&t1);
+    call();
+    hipDeviceSynchronize();
+    hipEventRecord(t0);
+    for (int r = 0; r < reps; ++r) call();
+    hipEventRecord(t1);
+    hipEventSynchronize(t1);
+    float ms = 0;
+    hipEventElapsedTime(&ms, t0, t1);
+    const double tmac = (double) T * (double) N * (double) K * reps / (ms / 1000.0) / 1e12;
+    printf("  %-6s tensile %5lld x %6lld x %5lld  %8.2f ms  %6.1f TMAC/s  (%5.1f%% of 25.5)\n", tag,
+           (long long) T, (long long) N, (long long) K, ms / reps, tmac, 100.0 * tmac / 25.5);
+    hipblasDestroy(h); hipFree(dx); hipFree(dw); hipFree(dy);
+    return tmac;
+}
+
 int main(int argc, char** argv) {
     hipDeviceProp_t p{};
     hipGetDeviceProperties(&p, 0);
-    printf("%s (%s), %d CUs, clock %.0f MHz\n", p.name, p.gcnArchName, p.multiProcessorCount, p.clockRate / 1000.0);
-    const int reps = argc > 1 ? atoi(argv[1]) : 3;
+    printf("%s (%s), %d CUs, clock %.0f MHz\n", p.name, p.gcnArchName, p.multiProcessorCount, p.clockRate / 1000.0);    const int reps = argc > 1 ? atoi(argv[1]) : 3;
     // The three shapes the GDN phase actually issues, at the prompt size the phase table was taken at, plus a
     // 16K-row one to check the "16K-row shapes" clause of the claim in the source comment.
     const int64_t T = 9554;
@@ -139,5 +191,10 @@ int main(int argc, char** argv) {
     printf("--- #313 path (STRATA_WMMA_GEMM, the fall-through) ---\n");
     run_shape("gdn", "wmma", T, 10240, 2560, reps);
     run_shape("out", "wmma", T, 2560, 6144, reps);
+    printf("--- hipBLAS (rocBLAS/Tensile): the independent yardstick ---\n");
+    run_tensile("gdn", T, 10240, 2560, reps);
+    run_tensile("gdn", T, 6144, 2560, reps);
+    run_tensile("out", T, 2560, 6144, reps);
+    run_tensile("16k", 16384, 10240, 2560, reps);
     return 0;
 }
