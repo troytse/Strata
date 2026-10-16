@@ -7933,5 +7933,36 @@ directly:
 integers, and an integer MMA cannot consume them.  **The Q4_K arm is where it applies** - and that arm is the one
 the phase table prices at 33.2%.
 
+### 8gr. The 4-bit WMMA issues at TWICE the 8-bit one - 53.3 against 26.3 TMAC/s - and the engine uses the 8-bit
+
+8gq found `v_wmma_i32_16x16x16_iu4` on gfx1151 unused, and reasoned that both it and the iu8 form move a 16x16x16
+tile so the MACs an instruction does are the same - which would make the win only the unpacking.  **The harness
+says the reasoning was wrong.**  `bench/micro/wmma_i8_rate.cu` now carries both, at the same chain counts and
+block counts, nothing else in the loop:
+
+| instruction | rate |
+| --- | --- |
+| **`v_wmma_i32_16x16x16_iu8`** - what `nw_wmma` calls | **26.3 TMAC/s** |
+| **`v_wmma_i32_16x16x16_iu4`** - unused | **53.3 TMAC/s** |
+| `v_wmma_f32_16x16x16_f16` - what the dense prompt path uses | 25.9 TMAC/s |
+| `v_fma_f32` - the epilogue's ceiling | 6.9 GFMA/s |
+
+**2.03x, from the instruction the gate/up expert phase is built on - and that phase is 33.2% of the prompt
+chunk.**  The hardware issues the 4-bit form at twice the rate of the 8-bit one, which is what halving the operand
+fetch buys; the MAC count an instruction retires is the same, so the difference is issue and operand bandwidth,
+not arithmetic.
+
+**Two things follow, and the second is the one to keep.**
+
+- **The 4-bit codes can go in without the int8 unpacking**, and the A/B fragments are `int2` instead of `nw_ab`'s
+  four ints - so the operand pressure the 256-VGPR budget fights over goes DOWN, not up.
+- **`v_fma_f32` is 6.9 GFMA/s against the MMA's 53.3 TMAC/s - the ALU is about eight times weaker than the matrix
+  unit.**  That is why 8bx's epilogue arithmetic prices at 13.3% of the phase, and it means an iu4 arm removes work
+  on both sides of the epilogue: fewer operands to move and unpack, and the scales' FMAs left where they are.
+
+**The one limit stays:** the ROCmFP4 types are a codebook, so their nibbles are table indices and an integer MMA
+cannot consume them.  **Q4_K is 4-bit values with per-sub-block scales, so it can** - and the phase table puts that
+arm at 33.2%.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
