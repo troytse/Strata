@@ -8369,5 +8369,54 @@ remaining lever a model-side one.
 same `output  :` token line.  So the md5 is a build-identity, not a behaviour, and any future comparison must say
 which of the two it is holding.
 
+### 8hh. The competitor's own documentation, read for the first time - and it recalibrates every criterion
+
+A hundred rounds of this session were spent without ever reading what halogen publishes about itself.  It publishes
+a great deal, including its methodology, and three things in it change the picture.
+
+**The official rows** ([halogen-flash-server](https://github.com/peonist-ai/halogen-flash-server), 0.18.0 at its
+defaults, "an AMD Ryzen AI Max+ 395 with 128 GB, at about 85 W of sustained package power"):
+
+| halogen, 0.18.0 defaults | measured |
+| --- | --- |
+| prefill: 8,192 / 32,768 / 131,072-token prompt | **1,821 / 1,740 / 1,675 tok/s** |
+| decode: repetitive / **writing code** / **editing code** / prose | 94 / **73** / **81** / **54** tok/s |
+| an agent turn, 30,000 to 96,000 tokens of context | **4.2 s** (first token 1.6 s) |
+| the first turn of a 34,000-token agent prompt, cold | 21 s |
+| precision | **4.16 bpw** across trunk, experts and draft head |
+
+**And the apples-to-apples claim holds**: their default checkpoint is **4.16 bpw**, this pack is **4.165**, and their
+own note says "at temperature 0, output is byte-identical to serial greedy decode.  Speculation here is a pure
+speed optimization" - the same guarantee criterion (5) imposes on us.
+
+**So the criteria recalibrate as follows.**
+
+| criterion | halogen | this engine | ratio |
+| --- | --- | --- | --- |
+| prefill, 8K | **1,821** | **~1,090** | **60%** |
+| decode, prose / the agent workload | **54 / 55** | **47-53** | **87-98%** |
+| decode, **writing / editing code** | **73 / 81** | 47-53 (never split by text kind) | **58-73%** |
+
+**The agent-turn row is much closer than this document has been saying.**  The third-party README that these
+scripts come with puts it at *"stable, sustained 55 tok/s decode on multi-turn development on real codebases, without
+benchmark number trickery"*, and this session measures **49.1 sampled / 52.9 greedy** on its own agent-turn suite.
+**The 83/70 in the criterion is the by-kind-of-text row (73 writing, 81 editing code), not the agent-turn row**, and
+comparing a prose-heavy measurement against a code-heavy target is where the "75% short" framing came from.
+
+**Three architectural differences are named, and one is quantified.**
+
+- **`amd_iommu=off` is "worth 13-16% of prefill"** in their own kernel-parameter table, alongside
+  `ttm.pages_limit=31457280` and `amdgpu.gttsize=122880` (a 120 GiB GTT ceiling).  **This is the host lever the
+  owner deferred** - and it now has a number and a source, which is what a Phase 3 decision needs.
+- **They run from GTT, not a VRAM carve-out**: "set the BIOS carve-out (UMA frame buffer) to its minimum, not Auto:
+  this engine wants host RAM, not dedicated VRAM", and "the checkpoint is mapped and registered with the GPU in
+  place, never copied".  This engine carves 96 GB of VRAM and copies experts into a 62 GiB cache.
+- **Their draft has two sources** - "the model's own draft head and the request's own text (prompt lookup)" - with a
+  48 GiB FP8 n-gram table beside the checkpoint, and the MTP head is what *this* deployment skips.  **This engine has
+  the same two sources** (`--mtp` and `--suffix-draft`), but its lookup is tiny and inert (8hd/8he).
+
+**And the framing sentence is the one to keep**: "Every kernel is written for this one GPU and this one model
+family.  No general-purpose runtime, no portability layer, no fallback path."
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
