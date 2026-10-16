@@ -8046,5 +8046,28 @@ quantisation cannot.**
 primitive's ceiling first.  The int8 activation and the int8 MMA are not an accident to be optimised away; they are
 what makes the path bitwise, and that is a criterion, not an implementation detail.**
 
+### 8gv. 8b is wrong for this environment: rocprofv3 works, counters included
+
+**The single reason this document has given for not being able to attribute the expert kernel - "no profiler works
+(8b)" - does not hold in this container**, and it has been repeated as a blocker for a hundred rounds.  Checked
+directly:
+
+    /opt/rocm/core-10.0/bin/   rocprofv3, rocprofv3-avail, rocprof-compute, rocprof-sys-* (Omnitrace)
+    /usr/bin/                  amd-smi, rocm-smi
+    /dev/kfd (510,0), /dev/dri/renderD128 - both present
+
+    rocprofv3 --kernel-trace -- /tmp/k     -> rc=0, kt_kernel_stats.csv, kt_kernel_trace.csv, kt_domain_stats.csv
+    rocprofv3 --list-avail                 -> gfx1151, 201 counter entries
+    rocprofv3 --pmc SQ_WAVES GRBM_COUNT -- /tmp/k -> rc=0, rocpd_info_pmc: kfd and rocpd_pmc_event: kfd written
+
+**Both the kernel trace and hardware PMC counters collect.**  So the attribution the prefill has been missing - which
+of VALU, memory or latency the gate/up kernel is actually bound by, at 8 TMAC/s against a 26.3 TMAC/s iu8 ceiling -
+is available in this container, and the entry that said otherwise should not be quoted again.
+
+**What this changes**: 8gt closed the iu4 arm partly on "the kernel is not MMA-bound", which came from comparing
+8 TMAC/s against a measured instruction ceiling - an inference, not a counter reading.  With PMCs the same question
+can be answered directly, and every "needs a profiler" conclusion in this document (8b, 8fo, 8g, 8bs) inherits a
+first step that is now known to exist.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
