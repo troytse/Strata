@@ -8255,5 +8255,27 @@ RTX 5070 effect on gfx1151** (64 against 128 differ by under 1% everywhere, agai
 **So the prefill's configuration space is closed too, and closed by a two-dimensional sweep rather than an
 assumption** - which matters, because 8gz's one-dimensional reading was wrong in exactly this way.
 
+### 8hd. The suffix draft never fires on a generic long prompt, and this workload's run-to-run spread is +-8%
+
+`--suffix-draft` has been on by default at 3 through every measurement this session, and its source comment prices
+it at *"edits +6-11%, ordinary text unchanged"*.  **Swept on the 19K prompt with the adopted config otherwise:**
+
+| `--suffix-draft` | decode | ms/step | tokens/step | drafts/step | accept |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 45.40 | 50.2 | **2.28** | **1.72** | **74.0%** |
+| 1 | 45.20 | 50.3 | **2.28** | **1.72** | **74.0%** |
+| 3 (the default) | 44.60 | 51.1 | **2.28** | **1.72** | **74.0%** |
+| 6 | 45.00 | 50.6 | **2.28** | **1.72** | **74.0%** |
+
+**The three quantities that say whether a suffix draft was added at all - tokens a step, drafts a step, acceptance -
+are identical to the digit across 0, 1, 3 and 6.**  So it never fired here: the comment's "edits" is the whole
+condition, and an ordinary long text has no repeat to match.  **Testing it needs the edit-like workload, which is
+the agent-turn suite - the criterion's own.**
+
+**And the run prices the noise floor**: the same configuration that read **41.0-41.7** in 8hb's sweep reads
+**44.6-45.4** here.  **A +-8% spread between sweeps puts every 1-2% delta this session has quoted from a single
+pair inside the noise**, which is what 8hb already had to conclude about 8gz - and it is why the agent-turn numbers
+(three runs within 0.2%) are the ones this document leans on.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
