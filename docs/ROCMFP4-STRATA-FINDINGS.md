@@ -7691,5 +7691,36 @@ either kernel - it is a systematic factor on everything that is not the expert s
 110 GB/s against its instrument's 240 already implied, and why 8fp's byte-halving only bought 6-8% of the window:
 **the expert stream reads 5.17 GB of the window's traffic and everything else queues behind it.**
 
+### 8gj. The vendor's own Tensile kernels do not beat S23, so the 25.5 TMAC/s ceiling is the hardware's
+
+**"Is there a ROCm-specific operator we are leaving on the table?" is answerable, and the answer is no.**  This
+document has priced the dense phases against "a measured 25.5 TMAC/s FP16 WMMA ceiling" since 8f, but that ceiling
+was measured with the engine's own kernels - so the comparison was circular.  **8fk's harness now carries the same
+four shapes through `hipblasGemmEx`, which on this platform routes to rocBLAS's Tensile kernels - the per-arch
+assembly GEMMs, 2153 `.hsaco` files shipped for gfx1151 alone - and the answer is that the vendor does not beat the
+engine:**
+
+| shape | S23, `ldw = K` | **S23, `ldw = K + 64`** | **Tensile** |
+| --- | --- | --- | --- |
+| gdn 9554 x 10240 x 2560 | 21.9 | **24.6** | 23.4 |
+| gdn 9554 x 6144 x 2560 | 21.1 | **24.5** | 23.7 |
+| out 9554 x 2560 x 6144 | 14.9 | **25.8** | 14.8 |
+| 16k 16384 x 10240 x 2560 | 22.0 | **25.2** | 23.0 |
+
+**Tensile loses on every shape** - by 5% on the GDN shapes and by 74% on `ssm_out`, which 8g had already named as
+the weakest at 57.7% of ceiling.  **So 25.5 TMAC/s is the hardware's number, and the "31% the `gdn` phase loses
+around the kernel" (8g) is not the kernel: with the padded stride the engine's own kernel is at 96-101% of it, and
+the engine uses the padded stride (`Gemm::native`'s S23 branch calls `strata_pf_gemm_f16_ld` with `ldw = K + 64`).**
+
+**Two things fall out.**  **The padding is worth far more than it looks**: `ldw = K + 64` takes `ssm_out` from 14.9
+to 25.8 TMAC/s, +73%, and the GDN shapes from 21.9/21.1 to 24.6/24.5.  **And the 31% must therefore be the engine's
+surroundings** - the dequantisation, the activation copies and the launch gaps - which 8gf sized by arithmetic at
+about 1%, leaving the contested memory system as the explanation, which is what 8fo, 8fp and 8gi each found from a
+different direction.
+
+**And the harness settles a counting question**: `hipGetDeviceProperties` reports **20** for `multiProcessorCount`
+while `rocminfo` reports **40** Compute Units for the same gfx1151 - 20 WGPs, 40 CUs.  The document's "20 CUs" was
+HIP's own count and is not wrong, it is a different unit from rocminfo's.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
