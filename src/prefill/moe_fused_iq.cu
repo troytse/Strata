@@ -81,6 +81,10 @@ __host__ __device__ constexpr int weight_rows(int ww) { return 64 * ww; }
 #ifndef STRATA_NAT_ABLATION_LDS_A
 #define STRATA_NAT_ABLATION_LDS_A 0
 #endif
+// (findings 8hh) the B side: the activation fragment, read from global once per K-stage.
+#ifndef STRATA_NAT_ABLATION_FETCH_B
+#define STRATA_NAT_ABLATION_FETCH_B 0
+#endif
 #ifndef STRATA_EPILOGUE_REASSOC
 #define STRATA_EPILOGUE_REASSOC 0
 #endif
@@ -955,6 +959,16 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         auto fetch_b = [&](int s, nw_frag (&q)[2][4], float2 (&x)[2], float2 (&sm)[2]) {
 #pragma unroll
             for (int nt = 0; nt < 2; ++nt) {
+#if STRATA_NAT_ABLATION_FETCH_B
+                // (findings 8hh) timing-only: the activation fragment's read replaced by constants.  The four
+                // priced components (8bx's epilogue 21.4%, the barrier ~0, the wt decode 4.6%, the A-side LDS read
+                // 5.3%) plus ~19.6% of pure MMA still leaves about half of this phase, and the B side - a global
+                // read of the activation fragments once per K-stage - is the last candidate of that size.  WRONG.
+                (void) s; (void) brow; (void) AB;
+                q[nt][0] = q[nt][1] = q[nt][2] = q[nt][3] = make_uint4(0x01010101u, 0x01010101u, 0x01010101u, 0x01010101u);
+                x[nt] = make_float2(1.0f, 0.0f);
+                sm[nt] = make_float2(0.0f, 0.0f);
+#else
 #if STRATA_NAT_W12
                 const uint2* p = reinterpret_cast<const uint2*>(brow[nt] + s * AB + 8 * hi);   // k 16 j + 8 hi .. + 7
                 q[nt][0] = p[0]; q[nt][1] = p[2]; q[nt][2] = p[4]; q[nt][3] = p[6];
@@ -965,6 +979,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                 x[nt] = *reinterpret_cast<const float2*>(brow[nt] + s * AB + 64);
                 if constexpr (has_min(WT)) sm[nt] = *reinterpret_cast<const float2*>(brow[nt] + s * AB + 72);
                 else sm[nt] = make_float2(0.0f, 0.0f);
+#endif
             }
         };
         if (on) { if constexpr (F16) fetch_b16(0); else fetch_b(0, bq, bx, bsum); }
