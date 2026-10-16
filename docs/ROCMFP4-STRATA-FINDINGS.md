@@ -8521,5 +8521,26 @@ unconfirmed rather than contradicted.
 whole string.  It was removed immediately and the correct 472 KB file rebuilt; the disk never left the safe band.
 **The lesson is the file's format, not the size**: `head -c 80` shows the commas in one glance.
 
+### 8hm. The deep row settled on natural text: `STRATA_SELECT_WMMA=1` is +12.8% at 111K here
+
+8hl left the deep row open because the 111K prompt was a repetition, and its absolute rate (622) said the repetition
+had changed the run.  **The natural prompt is the repo's own text** - 441 files of documentation and source, 1.30 M
+tokens of it, tokenized with `tools/strata_tokenizer.py` and cut to depth:
+
+| depth, natural text | `SELECT_WMMA=1` | `=0` | change |
+| --- | --- | --- | --- |
+| 8K | 1,107.53 | 1,094.08 | **+1.2%** |
+| 32K | **1,105.46** | 1,071.54 | **+3.2%** |
+| 111K | **577.00** | 511.74 | **+12.8%** |
+
+**So the recorded deep gain is real, and on this machine it is +12.8% at 111K** (the engine records +19.7%: same
+direction, a little smaller here).  **And 8hl's anomaly is explained rather than left standing** - the repeated
+prompt was the difference, which is exactly what its own absolute rate had suggested.
+
+**The numbers to carry into the Phase-3 decision are therefore this machine's, not a quotation:** +1.2% at 8K,
++3.2% at 32K, **+12.8% at 111K**, for the byte-identity of criterion (5).  And a smaller correction to 8hl's
+process note: `--tokens-file` accepts **commas or whitespace**, so the space-joined file was valid - what broke it
+was mixing the two, which put a comma-bearing string in front of a parser expecting one integer.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
