@@ -8463,5 +8463,37 @@ shape S23 handles better and it is being promoted anyway.  **Fixing only that on
 1.7% of the chunk** - small, and it is the kind of thing the audit was supposed to find: not a trap, but a
 mis-promotion in one place, with the number attached.
 
+### 8hk. The Phase-3 list, with a number and a source for each item
+
+Reading what the engine and its competitor each say about themselves turns the "owner decision" note into three
+concrete items.  All three are outside the container, which is why they have stayed open.
+
+**1. `amd_iommu=off` - worth 13-16% of prefill, per the competitor's own table.**  halogen's kernel-parameter
+documentation lists it with exactly that figure, beside `ttm.pages_limit=31457280` and `amdgpu.gttsize=122880` (a
+120 GiB GTT ceiling).  It disables AMD IOMMU and **breaks NPU and DMA isolation**; it needs a bootloader edit and a
+reboot.  **This is the largest single named item against criterion (1)** - the engine is at 1,090 against the
+published 1,821, and this is 13-16% of that gap with a source rather than an estimate.
+
+**2. `STRATA_SELECT_WMMA=1` - already in the tree, already measured, and left to the owner.**  The engine's own
+`start.sh` records it: the tensor-core scorer "111K **+19.7%** (908.4 -> 1,087.6), 52K **+6.9%**, 16K +1.0%, and
++13.9% end-to-end on a real 125K needle-in-a-haystack run with 6/6 recall held at 32k and 128k", gated only by a
+variable.  **It is not byte-identical** - the greedy stream diverges at the first token - and it has been
+characterised three ways under the 8ea decision (the divergence sits in a deep arithmetic band rather than a
+structural one; a 6/6 task check shows no regression; the first-token distributions differ by KL 0.008 nats with an
+identical top-5).  **It does nothing for criterion (1)'s 8K row (+1.0%) and a great deal for criterion (4)'s deep
+rows** - the row this document has at 76.5% is the 128K one.
+
+**3. The competitor creates no VRAM carve-out at all.**  "set the BIOS carve-out (UMA frame buffer) to its minimum,
+not Auto: this engine wants host RAM, not dedicated VRAM", with the checkpoint "mapped and registered with the GPU
+in place, never copied".  **This engine carves 96 GB of VRAM and copies experts into a 62 GiB cache.**  Whether the
+GTT model transfers is not something this container can answer - it is a different memory design, and the first two
+items are the ones with numbers.
+
+**And one thing the same reading retires.**  `arch_defaults.cpp` says `STRATA_PF_HCDOWN` and `STRATA_WMMA_GEMM` are
+"deliberately NOT" in the bitwise table because "neither is bitwise", and **`start.sh` sets both anyway** - they are
+the sanctioned opt-in category, worth `hc read` 2,600 -> 610 ms and +5.6..+9.1% respectively, and **already banked**.
+So 8hj's `combine tail` mis-promotion is a 1.7% item in a non-bitwise switch, which is why it goes on this list
+rather than into the tree.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
