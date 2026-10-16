@@ -8091,5 +8091,37 @@ counter VALUES were never verified**, so it is not evidence that collection work
 installed, `--kernel-trace` works, and **hardware counter collection does not complete on this engine's prefill** -
 which is the attribution the expert kernel needs and still does not have.
 
+### 8gx. The attribution is hardware-impossible on gfx1151, and that is now measured three ways
+
+8gw said counter collection does not complete and 8gv said the tools exist.  **Both are now superseded by the
+support matrix itself**, asked of the tool that owns it:
+
+    rocprofv3-avail info --pc-sampling   ->   (empty: zero supported configurations)
+    rocprofv3-avail info --spm           ->   GPU:0  Name:gfx1151       (zero configurations)
+
+    and of the 382 counters `rocprofv3 --list-avail` names for this chip,
+    every one carries `SPM : Not Supported`.
+
+**So gfx1151 exposes neither PC sampling nor the streaming performance monitor** - not for want of tooling (the
+whole ROCm stack is installed and `--kernel-trace` works), and not for want of permission, but because the chip
+carries no such counters.  **"Which of VALU, memory or latency is the gate/up kernel bound by" cannot be asked of
+hardware counters on this machine.**
+
+**And the source already carries the measurement for the one lever that attribution would have pointed at.**  From
+`moe_fused_iq.cu` next to the occupancy dispatch:
+
+    // T_Q4_K / T_Q5_K deliberately do NOT take the (W, X1) + ALIAS variant, measured both ways: ALIAS takes this
+    // kernel's LDS from 41472 B to 24832 so a second block fits the WGP's 64 KB, but the extra barrier costs more
+    // than the occupancy returns (gate/up 2572 ms against 2481 ms at 8192 tokens).  And pairing it with
+    // -DSTRATA_W_LB=8 is far worse still (2749-2802 ms): that cap, not ALIAS, is what spills.
+
+**So `-DSTRATA_W_LB=N` and the ALIAS occupancy route for `Q4_K` are closed with numbers on both sides**, and on
+this toolchain `NW_LB` is already 1 (`#elif __clang_major__ >= 22 -> NW_LB = 1`, "clang 22 computes wrong results
+with it, #1180") - which is the container's clang.
+
+**That is the last exploratory door in the prefill.**  The attribution the document has asked for since 8b does not
+exist on this hardware, and the occupancy lever that would have followed from it is measured on both sides.  **What
+remains for the prefill is not a search but a rewrite with no way to aim it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
