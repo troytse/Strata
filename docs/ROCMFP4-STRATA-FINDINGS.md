@@ -8645,5 +8645,24 @@ The phase table at 111K, with the engine's own residency line kept this time:
 
 **It also gives the third Phase-3 item a number where it had none**: 14,592 streamed expert reads, 105-166 s of host time, at 111K.  That is what the GTT model would remove.
 
+### 8hr. `--resident-cpu-experts` does not help and costs 75%, because the RAM is not there
+
+8hq showed the deep prefill's cost is 14,592 streamed expert reads (105-166 s of host time).  The engine documents
+the obvious remedy - *"with mmap and a static profile, keep the experts the GPU cache does not hold resident in
+ordinary RAM ... adaptive swaps exchange them, so **none is read from the file again**"* - so it was measured:
+
+| 111K | the engine's GPU span | wall | streamed | resident | on the CPU |
+| --- | --- | --- | --- | --- | --- |
+| default | 115,138.3 ms (964.0) | **183,239.5 ms (605.76)** | 14,592 (host 108,971.7 ms) | 9,984 | **0 (share 0.00)** |
+| **`--resident-cpu-experts`** | 114,431.8 ms (970.0) | **321,461.6 ms (345.29)** | 14,592 (host 108,064.8 ms) | 9,984 | **0 (share 0.00)** |
+
+**It places nothing - `on the CPU` stays 0 and `resident` stays 9,984 - and it makes the run 75% slower.**  Its own
+help explains the shape of that: *"as far as RAM allows"*.  **This host presents ~31 GiB to the CPU** (8hp) **while
+the part the GPU does not hold is ~37 GiB, so the placement cannot happen and what is left is the cost of trying.**
+
+**So the deep row is what the memory layout makes it**: **605-630 tok/s at 111K** against ~1,100 at 8K, stable across
+four runs now, with the residency pinned at 9,984 of 24,576 - and the three ways to change that (a bigger GPU cache,
+a host-resident remainder, a different memory model) are the engine's VRAM budget, this host's RAM, and Phase 3.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
