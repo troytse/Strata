@@ -8564,5 +8564,34 @@ three-line set they publish is not a three-line set here - a decision has to say
 and DMA isolation, and it is worth 13-16% of the prefill on halogen's own numbers - against a criterion (1) gap
 that is 40%.
 
+### 8ho. `--expert-cache-per-layer` is +2.7% on the criterion's own instrument, byte-identical, and now in the config
+
+The production config sets `--expert-cache auto` and **not** `--expert-cache-per-layer`, and the engine's own help
+says what that default costs: *"the default policy fills in arrival order from one shared counter, so 256 slots went
+to ~26 layers of position 0 and measured **2.97%**.  Per-layer, the same routing gives **21.4%** at 8 slots/layer
+and **70.4%** at 64"*, and *"measured at 4096 slots with `--expert-cache-per-layer`: **54.4% hits**, CPU pool drain
+19.1 -> 10.3 ms/token, **-2.7 ms/token end to end**"*.
+
+**Four arms on the agent-turn suite, the second pair with the order reversed to control for drift:**
+
+| arm | median | n |
+| --- | --- | --- |
+| base, pair 1 | **47.5** | 23 |
+| **`--expert-cache-per-layer`, pair 1** | **49.2** | 23 |
+| **`--expert-cache-per-layer`, pair 2 (reversed)** | **49.0** | 15 |
+| base, pair 2 (reversed) | **48.1** | 23 |
+
+**Per-layer repeats to 0.2% across two runs (49.2, 49.0) while the base itself moves 1.3% (47.5, 48.1), so the effect
+- **+2.7% on the average** - is larger than the base's own cross-run spread.**  And it is **byte-identical**: the CLI's
+`output  :` token line is the same 888 bytes with and without the flag, which is what a policy that only changes
+*which* experts are resident should be, since a resident expert and a streamed one compute the same rows.
+
+**So it is the eighth accepted change of the session and the first decode-side one from the configuration in some
+time**, and `start.sh` now carries it beside `--expert-cache auto`.  Criterion (2)'s sampled row therefore moves
+from **~47.5** to **~49.1** on this instrument.
+
+**And the way it was found is the lesson**: 8hh read the competitor's documentation carefully enough to notice what
+*this* engine documents about itself.  The flag had been in the binary the whole session.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
