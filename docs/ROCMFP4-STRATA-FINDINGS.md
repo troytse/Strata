@@ -7871,5 +7871,41 @@ the format (0.1%), the host (overlapped), the gates and tables (8l), the env sur
 (8fs), occupancy (8fz, the default beats every value), the vendor's own Tensile (8gj), and now the epilogue's fp16
 route (built, measured, spill-bound).
 
+### 8gp. 8p's fp16 route does not spill a register - it gives up the int8 WMMA's throughput, and that closes it
+
+8go said 8p was "built, measured, spill-bound".  **The spill claim is wrong, and the static numbers say so.**  The
+kernel's own metadata, read out of the build (`ninja -t commands` on the .o, re-run with `-S`, then the YAML block):
+
+| kernel | VGPRs | **VGPR spill** |
+| --- | --- | --- |
+| `<T_Q4_K, GU=1, ALIAS=0, NW_LB=0, F16=0>` - the int8 default | **256** | **0** |
+| `<T_Q4_K, GU=1, ALIAS=0, NW_LB=0, F16=1>` - **8p** | **255** | **0** |
+| `<T_Q4_K, GU=1, ALIAS=1, NW_LB=1, F16=0>` | 256 | 0 |
+| `<T_IQ3_S, GU=1, ...>` | 256 | 4 / 5 |
+
+**Both sit at `__launch_bounds__`'s 256 and neither spills a VGPR.**  The "544 bytes" this session carried was
+`hipFuncGetAttributes`'s `localSizeBytes`, which includes the private segment and any stack frame, not spilled
+registers.
+
+**And the phase timer says where 8p's -31% actually goes** - the same 8,191-token prompt, the same environment, only
+`STRATA_PF_FUSED_F16` changed:
+
+| phase | F16 off | F16 on |
+| --- | --- | --- |
+| **`gemm gate/up`** | **2,288 ms (31.8%)** | **5,716 ms (53.9%)** |
+| GPU timeline | 7,190 | 10,600 |
+| hc read / gdn / qsa proj / qsa attn / all else | 608 / 741 / 551 / 703 | 617 / 732 / 530 / 710 - unchanged |
+| prefill | **1,095.16 tok/s** | **752.72 tok/s** |
+
+**The whole loss is in that one kernel, and it is +150% there.**  So the fp16 route is not short of registers -
+**it gives up the int8 WMMA's throughput.**  `v_wmma_i32_16x16x16_iu8` and `v_wmma_f32_16x16x16_f16` each move a
+16x16x16 tile, but the integer dot product is issued at a higher rate on this part, and the measurement says about
+2.5x.  **The epilogue 8p removes is worth 21.4% of the phase; the WMMA the change forces costs 150% of it.**
+
+**Which closes the prefill's last lever for the right reason.**  8by's spec assumed the fp16 route fit because the
+DECODE fits the budget (8p's micro-benchmark: 5-16 cycles against 36), and it does - but fitting the decode does not
+matter when the arithmetic underneath it is 2.5x slower.  **The int8 path is not a compromise to be optimised away;
+it is the faster engine on this hardware.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
