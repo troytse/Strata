@@ -8718,5 +8718,19 @@ than F (default 1.5; higher = fewer, surer swaps)"*:
 **It is the first change of the session that moves criterion (4)'s deep rows**, and it was found by reading the
 engine's startup output rather than its help - the same lesson as 8ho, one level deeper.
 
+### 8hu. `--adapt-min-gain 25` is neutral on the agent workload, so the adoption is clean
+
+8ht adopted it on a +14.9% at 111K, and the one risk a swap threshold carries is that it hurts the shallow case by
+holding experts that a shorter prompt would have wanted.  **The agent-turn suite says no:**
+
+| arm | median | range | n |
+| --- | --- | --- | --- |
+| base | **47.3** | 39.4 - 59.4 | 23 |
+| **`--adapt-min-gain 25`** | **47.2** | 38.7 - 59.2 | 23 |
+
+**-0.2%, inside the noise this instrument shows within a sweep.**  So the change is **+14.9% at 111K and neutral at
+19K**, byte-identical at both ends, and it is the cleanest adoption of the session: **it moves criterion (4)'s deep
+rows, which nothing else had.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
