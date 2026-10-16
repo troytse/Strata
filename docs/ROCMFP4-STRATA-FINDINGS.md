@@ -8916,5 +8916,27 @@ only place the real ones are written down.**
 document has been quoting, which was an eight-sample median taken before the last two adoptions and sits inside the
 1,019-1,058 spread of these three.
 
+### 8i2. The final accounting in one table, and two ways a cleanup check can lie to you
+
+`strata-container/PHASE3-HOST.md` now carries the same-configuration table - criterion (1)'s 1,046.78, criterion
+(2)'s 51.7 / 49.3 and the by-kind 52.6 / 56.2, criterion (3)'s -5.6%, criterion (4)'s 610.6, and criterion (5)'s
+four gates with their fingerprint - **so the owner does not have to assemble the numbers from two documents that
+were written at different times under different configurations.**  8i0 and 8i1 are where each row was measured.
+
+**And the cleanup produced two false readings worth recording, because both would have been reported as findings.**
+
+- **The `*.txt` files in `/root/pack` are not this session's.**  `prompt-real-8192.txt` is the prompt every
+  measurement in this document uses, `prompt-real.txt` and `prompt-real-1024.txt` are the pack's own, and the
+  `p-tail-1024/4096/8192/32768.txt` family predates the session.  **Deleting them as "temp files" would have broken
+  every prefill measurement here**, so the check is by name and by size, not by "there are stray files".
+- **A `grep "[s]erve/server.py"` check self-matches when the command's own text contains the literal string.**  The
+  bracket trick protects against *the pattern* appearing in the command line, not against the *string* appearing in
+  an `echo`.  It reported two running wrappers when there were none.  **The reliable check is by `comm` and by port**
+  (`ps -eo comm= | grep -c '^strata$'`, `ss -ltn | grep -c ':8080'`), which is what the earlier rounds used and what
+  this one should have used first.
+
+**Both are the same class of error as 8hd's and 8hv's**: a measurement read without checking what the instrument
+actually sees.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
