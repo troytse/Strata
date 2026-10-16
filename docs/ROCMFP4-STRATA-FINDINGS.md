@@ -7986,5 +7986,33 @@ exact integer sum of the 16 products into int32.
 approximation, **an iu4 arm can be bitwise identical to the iu8 one** provided the nibbles sit in the same K order
 and are sign extended the same way.  **Criterion (5) is satisfiable, and the payoff is on criterion (1).**
 
+### 8gt. 8gr's 2x cannot reach the expert kernel - it is at 8 TMAC/s, a third of even the iu8 ceiling
+
+8gr measured the 4-bit WMMA at 53.3 TMAC/s against the 8-bit form's 26.3 and 8gs pinned its layout, which together
+look like a 2x waiting on the gate/up phase.  **Putting the numbers side by side says otherwise, and it is worth
+saying before the kernel change rather than after it:**
+
+| | TMAC/s |
+| --- | --- |
+| `v_wmma_i32_16x16x16_iu4`, pure | **53.3** |
+| `v_wmma_i32_16x16x16_iu8`, pure (what `nw_wmma` calls) | **26.3** |
+| `v_wmma_f32_16x16x16_f16`, pure (what the dense path uses) | 25.9 |
+| **the expert kernel, in the engine** | **8.0** |
+| the harness's two expert inner-loop arms | 3.6 / 4.8 |
+
+**The kernel runs at 31% of the iu8 ceiling and 15% of the iu4 one - so it is not MMA-bound, and an instruction
+that retires the same MACs twice as fast cannot give twice the phase.**  The engine's own note on the kernel says
+the same thing in words: *"gate/up is the largest single item of the prompt chunk and is **latency-bound
+(waves_per_eu(1))**, so its VGPR count and resident-wave number are what a tile/pipeline change moves."*
+
+**What iu4 can still buy is the operand side, and only that**: an `int2` A/B fragment a lane instead of `nw_ab`'s
+four ints, so half the LDS traffic and half the fragment registers on a kernel whose occupancy is capped by both.
+**That is worth having - but it is a tenth of the phase, not a doubling, and 8by's "the register budget is the
+wall" points at the same place from the other side.**
+
+**So the honest expectation for the iu4 arm is: bitwise-identical (8gs guarantees it), a real reduction in operand
+pressure, and **no** 2x.**  It goes in the same class as 8p and the TILEV sweep: a structural hypothesis whose
+ceiling was measured before the work, not after.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
