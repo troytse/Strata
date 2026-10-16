@@ -8299,5 +8299,38 @@ one sweep (three independent runs at 47.3/47.3/47.4, and 49.0 here) while the sa
 varies by up to **8%** on the 19K decode.  **That is why this document leans on the agent-turn numbers and treats
 every 1-2% single-pair decode delta as unproven** - including two of its own from 8gz.
 
+### 8hf. The expert kernel's gap is not the grid and not the MMA - 40 blocks already reach full rate
+
+`STRATA_HC_Q8` was re-measured where it belongs, and the expert kernel's latency question got an answer that
+redirects the code work.
+
+**`STRATA_HC_Q8=2` on the agent-turn suite** (the +-0.2% instrument, the criterion's own workload):
+
+| arm | median | range | n |
+| --- | --- | --- | --- |
+| base | **49.1 tok/s** | 39.4 - 59.3 | 23 |
+| `STRATA_HC_Q8=2` | **47.6 tok/s** | 39.2 - 58.8 | 23 |
+
+**-3.1%**, so 8fp's judgement holds - and it holds on the instrument that can actually resolve it, where the earlier
+verdict came from single runs at 20K and 46K.
+
+**And the pure-MMA harness at the ENGINE's own grid size says the grid is not the problem:**
+
+| `v_wmma_i32_16x16x16_iu8` | TMAC/s |
+| --- | --- |
+| **40 blocks, chains=1** (the engine's scale) | **26.8** |
+| 640 blocks, chains 1 / 2 / 4 / 8 | 25.6 / 26.7 / 26.5 / 26.3 |
+| 2560 blocks, chains=4 | 26.7 |
+
+**Forty blocks already reach the full 26.8 TMAC/s** - so `waves_per_eu(1)` and the 41/81-block grid are not what
+holds the kernel at 8.  **The gap is the work around each WMMA**: the LDS A-fragment load, a `__syncthreads()` per
+K-stage, the epilogue, and the pass that decodes the pack's blocks into `wt`.
+
+**8bx put the epilogue at 21.4% of that phase, so the remaining ~78% runs at about 10 TMAC/s - still 2.7x under the
+pure instruction.**  Nothing on this chip can say which of the remaining parts that is (8gx: no counters), **but
+ablation can** - the same method 8bx used to price the epilogue's loads and arithmetic, applied to the barrier and
+to the `wt` decode.  **That is the code work left, and it is now aimed at the right three candidates instead of at
+the grid.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
