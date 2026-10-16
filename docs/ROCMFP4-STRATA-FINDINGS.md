@@ -7964,5 +7964,27 @@ not arithmetic.
 cannot consume them.  **Q4_K is 4-bit values with per-sub-block scales, so it can** - and the phase table puts that
 arm at 33.2%.
 
+### 8gs. The 4-bit WMMA's fragment layout, read off the hardware in one round
+
+8gr says `v_wmma_i32_16x16x16_iu4` is 2.03x the iu8 form and 8gq says the engine never uses it - but an MMA's
+result is only right if the fragment layout is right, and the layout is not in this repository (`nw_wmma` passes a
+`nw_ab` of four ints a lane for iu8; the 4-bit form wants `int2`).  **`bench/micro/wmma_iu4_probe.cu` reads it off
+the hardware instead of assuming it**: patterns whose integer dot products are distinctive, one iu4 WMMA a lane,
+the whole accumulator printed.
+
+| pattern | measured | hand calculation | what it fixes |
+| --- | --- | --- | --- |
+| A = all ones, B = the nibble index (both words `0x76543210`) | **56** | 2 x (0+1+...+7) = **56** | one `int` holds **8 nibbles**, an `int2` gives **16 K values** |
+| A = all ones, B = `0xFEDCBA98` | **184** | 2 x (8+9+...+15) = **184** | the nibbles run **low half first** |
+| A = 1 only in each low nibble, B = the index | **24** | 2 x (0+2+4+6) = **24** | the **low nibble is the even K position** |
+
+**Every lane reported the same eight values, which is what a broadcast pattern must do, and all three matched on
+the first run** - so the layout is: `int2` a lane, 16 nibbles, low half first, and the instruction accumulates the
+exact integer sum of the 16 products into int32.
+
+**That last property is the one that matters**: because the arithmetic is an exact integer sum and not a float
+approximation, **an iu4 arm can be bitwise identical to the iu8 one** provided the nibbles sit in the same K order
+and are sign extended the same way.  **Criterion (5) is satisfiable, and the payoff is on criterion (1).**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
