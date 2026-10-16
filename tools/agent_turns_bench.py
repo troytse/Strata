@@ -128,9 +128,18 @@ def turns() -> list[tuple[str, list[dict]]]:
     return out
 
 
+GREEDY = False   # criterion (2)'s first row: greedy, thinking off.  Set by --greedy.
+
+
 def post(port: int, messages: list[dict], max_tokens: int, seed: int) -> dict:
     body = {"messages": messages, "tools": TOOLS, "max_tokens": max_tokens, "temperature": 1.0, "top_p": 0.95,
             "top_k": 20, "seed": seed, "reasoning_effort": "high"}
+    if GREEDY:
+        # The other half of criterion 2, which this harness could not measure before: greedy and thinking off.  The
+        # agent's own sampling is what the benchmark is about (see the module docstring), so this is an explicit
+        # opt-in and the default stays the agent's - the point is to have the number, not to change the benchmark.
+        body = {"messages": messages, "tools": TOOLS, "max_tokens": max_tokens, "temperature": 0.0,
+                "top_p": 1.0, "top_k": 1, "seed": seed}
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=3600) as r:
@@ -147,7 +156,11 @@ def main() -> int:
     ap.add_argument("--max-turns", type=int, default=0, help="only the first N turns (0: all)")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--log", default="agent_turns_bench.jsonl")
+    ap.add_argument("--greedy", action="store_true",
+                    help="criterion (2)'s first row: greedy sampling with thinking off, instead of the agent's own")
     a = ap.parse_args()
+    global GREEDY
+    GREEDY = a.greedy
     base = json.loads(Path(a.config).read_text())
     arms = []
     for s in a.arms:
