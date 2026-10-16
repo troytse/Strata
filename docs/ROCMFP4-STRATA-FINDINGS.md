@@ -7722,5 +7722,41 @@ different direction.
 while `rocminfo` reports **40** Compute Units for the same gfx1151 - 20 WGPs, 40 CUs.  The document's "20 CUs" was
 HIP's own count and is not wrong, it is a different unit from rocminfo's.
 
+### 8gk. 8gi is wrong: the expert stream does not slow the other phases - the hyper-connection is ~2x its kernel
+
+8gi read two phases landing on "3.6x their bytes" as a systematic factor and blamed the expert stream's 5.17 GB
+a window.  **The way to test that is to change the expert stream and watch the other phases, and the engine makes
+it cheap: `--spec` sets the draft batch, so T=1.99, 3.97 and 5.91 give expert traffic of 11.62, 17.62 and 24.46
+ms a window.**  If the rest were queueing behind it, it would move with it:
+
+| phase | spec 2 (T=1.99) | spec 4 (T=3.97) | spec 6 (T=5.91) |
+| --- | --- | --- | --- |
+| **experts (`VRAM hits`)** | **11.62** | **17.62** | **24.46** |
+| **hyper-connection (both hc)** | **7.46** | **8.23** | **11.00** |
+| head | 2.59 | 3.00 | 3.63 |
+| q8+qkv gemv | 4.00 | 4.31 | 4.78 |
+| out-proj | 2.27 | 2.36 | 2.71 |
+| **draft** | **3.46** | **7.41** | **10.87** |
+| window total | 42.05 | 51.17 | 65.05 |
+
+**The experts double from spec 2 to spec 4 and the hyper-connection moves 7.46 -> 8.23, 10%.**  The head moves
+2.59 -> 3.00, out-proj 2.27 -> 2.36, the q8+qkv gemv 4.00 -> 4.31.  **Nothing that is not the expert stream scales
+with the expert stream, so there is no queueing between them** - the "systematic 3.6x" of 8gi does not exist, and
+that entry's conclusion is withdrawn.
+
+**What the sweep does establish, and it is more useful than the thing it refutes:**
+
+- **The expert read scales SUB-linearly with T** - 5.84 ms a drafted token at T=1.99, 4.44 at 3.97, 4.14 at 5.91 -
+  so the window's dedup improves as the batch grows, which is a reason to keep T where `--spec 4` puts it.
+- **The hyper-connection's T-independent part is about 5.5 ms for 634 MB of weights, i.e. ~115 GB/s, against the
+  213 GB/s the same kernel reaches in its own harness.**  **A ~2x that is not contention is a kernel or a launch
+  problem, and it is worth 5% of the step.**
+- **`draft` is proportional to the drafted tokens - 1.74 / 1.87 / 1.84 ms a token - so its 824 MB of weights
+  (3.5 ms if they were the cost) are not what it spends.**  It spends ~1.85 ms per drafted token on something
+  else, and it is 12.6% of the window at the production T.
+
+**Both are reachable and neither changes the arithmetic**, which is the opposite of what 8gi concluded and a better
+place to be: one is a 2x on a phase worth 18% of the window, the other is 1.85 ms a draft token.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
