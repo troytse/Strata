@@ -7654,5 +7654,42 @@ right target: fixing bandwidth efficiency is byte-identical, so unlike `HC_Q8` i
 the step can pay: the expert read and the trunk are at their bounds, the hyper-connection has a measured 3.6x, the
 draft is a whole second forward, and the head is 3.00 ms.**
 
+### 8gi. The drafter's yield saturates at 3.0 tokens a step, so 70 must come from the step time - and two phases show the same 3.6x
+
+**8gh said the criterion needs either `ms/step` 59 -> 35.7 or `tokens/step` 2.5 -> 4.13.  A spec sweep on the current
+build (19K prompt, production config, drafter on) settles which is available:**
+
+| `--spec` | decode | ms/step | tokens/step | drafts/step | accept |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 39.90 | **44.1** | 1.76 | 0.99 | **77.2%** |
+| **4** | **44.90** | 60.6 | **2.72** | 3.05 | 56.5% |
+| 6 | 38.10 | 79.7 | **3.04** | 5.29 | 38.5% |
+| 8 | 30.40 | 98.6 | **3.00** | 7.40 | 27.0% |
+
+**`--spec 4` is still the optimum on this build** - the document's "peaks at 4" survives the session's changes to
+the codebook, the expert path and the arch table.  **But the useful number is the shape: `tokens/step` saturates at
+3.0** (6 gives 3.04, 8 gives 3.00) **while `ms/step` keeps climbing linearly with the verification batch.**
+
+**So the `tokens/step` route to 70 is closed by measurement: it needs 4.13 and the drafter tops out at 3.0.**
+**70 therefore has to come from the step time - 60.6 ms down to about 43, a 29% cut.**
+
+**And the step decomposes into a fixed part and a T-proportional one:**
+
+| part | ms/step at spec 4 |
+| --- | --- |
+| fixed: trunk 13.53 + hyper-connection 10.84 + `draft` 7.41 + head 3.00 + attention/router/etc ~5.5 | **~40** |
+| the expert read: T=3.97 x 1.303 GB at the wall | **~18** |
+| total | **58.9** (measured 58.92 in 8gh) |
+
+**Which means the fixed 40 ms alone caps the rate at 3.0 / 0.040 = 75 tok/s** - **70 is reachable but only just, and
+every millisecond of that 40 has to be found.**
+
+**And two of its phases show the same factor**: the hyper-connection is **3.6x** its bytes (634 MB should be
+2.98 ms at the instrument's 213 GB/s; it is 10.84) and the head is **3.6x** its bytes (~195 MB of vocab projection
+should be 0.83 ms at the wall; it is 3.00).  **Two independent phases landing on 3.6x is not a coincidence about
+either kernel - it is a systematic factor on everything that is not the expert stream.**  Which is what 8fo's
+110 GB/s against its instrument's 240 already implied, and why 8fp's byte-halving only bought 6-8% of the window:
+**the expert stream reads 5.17 GB of the window's traffic and everything else queues behind it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
