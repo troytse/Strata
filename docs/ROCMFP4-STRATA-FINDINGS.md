@@ -8593,5 +8593,30 @@ from **~47.5** to **~49.1** on this instrument.
 **And the way it was found is the lesson**: 8hh read the competitor's documentation carefully enough to notice what
 *this* engine documents about itself.  The flag had been in the binary the whole session.
 
+### 8hp. The help-text sweep, and why `--mmap-experts` is required here rather than suboptimal
+
+8ho came from reading what the engine says about itself, so the whole help was read the same way: **135 flags on
+`strata generate`, of which the production config sets the ones its memory layout needs.**  Two came out of it.
+
+**`--mmap-experts` is not a slower choice, it is the only one that starts.**  The help calls it *"R2.1: opt OUT of
+the resident expert arena ... The A/B arm: the mmap's rate depends on the OS page cache holding 34 GB, and measured
+71.97 vs 34.78 ms/token cold vs warm"*, which reads as an invitation to drop it.  **Dropping it makes the server exit
+1**, and the engine says why on its own stderr:
+
+    [strata] mapping the experts from the model files (about 93 GB, --mmap-experts): they are not loaded into RAM
+             - the OS file cache reads them as the GPU's expert ...
+
+**The resident arena wants ~93 GB in host RAM; this host presents ~31 GiB** (AGENTS.md's own note: the BIOS carves
+96 GB to VRAM, so the CPU side sees ~31 GiB).  **So `--mmap-experts` plus the GPU-side `--expert-cache` is the design
+this machine's memory layout dictates, and the arena's 71.97-vs-34.78 comparison does not transfer to it.**
+
+**And the mmap arm re-measured with the adopted change: median 48.5 (n=23)**, consistent with the two per-layer
+arms (49.2, 49.0) and above the pre-change bases (47.5, 48.1) - **so 8ho's +2.7% holds up in a third run.**
+
+**What the sweep did not find** is worth recording too: after `--expert-cache-per-layer`, no other production-unset
+flag in those 135 advertises a measured gain.  The rest are the pool/affinity/thread-placement family (which the help
+itself says "Moves threads only, never a result"), the peer/CUDA-device family (single GPU here), and the Windows
+paths.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
