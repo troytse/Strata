@@ -23,6 +23,16 @@ typedef int nw_i8 __attribute__((ext_vector_type(8)));
 __device__ __forceinline__ nw_i8 wmma_iu8(nw_ab a, nw_ab b, nw_i8 c) {
     return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
 }
+// (findings 8gq) the 4-bit integer WMMA: the same 16x16x16 integer accumulation, but the A and B fragments are
+// HALF the int8 ones (two ints a lane instead of four) because the operands are nibbles.  The engine's Q4_K
+// gate/up path holds 4-bit weights and unpacks them to int8 for the iu8 form; this measures whether feeding the
+// nibbles straight in is worth anything.  The MACs an instruction moves are the same either way (4096), so the
+// question is the issue rate and the register pressure, not the arithmetic.
+typedef int nw_ab2 __attribute__((ext_vector_type(2)));
+__device__ __forceinline__ nw_i8 wmma_iu4(nw_ab2 a, nw_ab2 b, nw_i8 c) {
+    return __builtin_amdgcn_wmma_i32_16x16x16_iu4_w32(true, a, true, b, c, false);
+}
+__device__ __forceinline__ nw_ab2 seed_ab2(int s) { return nw_ab2{s, s + 1}; }
 __device__ __forceinline__ nw_ab nw_v_(uint4 v) { return nw_ab{(int) v.x, (int) v.y, (int) v.z, (int) v.w}; }
 __device__ __forceinline__ nw_ab seed_ab(int s) { return nw_ab{s, s + 1, s + 2, s + 3}; }
 __device__ __forceinline__ nw_i8 seed_i8(int s) { return nw_i8{s, s + 1, s + 2, s + 3, s + 4, s + 5, s + 6, s + 7}; }
@@ -134,6 +144,45 @@ static void run_wmma(int blocks, int iters, int reps) {
     const double waves = (double) blocks * 256.0 / 32.0;
     const double macs = waves * (double) iters * CHAINS * 4096.0 * reps;   // 16x16x16 per WMMA
     printf("  wmma  chains=%d blocks=%-5d %8.2f ms  %8.1f GWMAC/s  %6.1f TMAC/s\n",
+           CHAINS, blocks, ms / reps, macs / (ms / 1000.0) / 1e9, macs / (ms / 1000.0) / 1e12);
+    hipFree(out);
+}
+
+template <int CHAINS>
+__global__ void wmma4_rate(int iters, int* __restrict__ out) {
+    const int seed = (threadIdx.x & 31) + blockIdx.x * 7;
+    const nw_ab2 a = seed_ab2(seed), b = seed_ab2(seed + 11);
+    nw_i8 acc[CHAINS];
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c) acc[c] = seed_i8(seed + c);
+    for (int i = 0; i < iters; ++i) {
+#pragma unroll
+        for (int c = 0; c < CHAINS; ++c) acc[c] = wmma_iu4(a, b, acc[c]);
+    }
+    int s = 0;
+#pragma unroll
+    for (int c = 0; c < CHAINS; ++c) s += acc[c][0] + acc[c][7];
+    if (s == 123456789) out[threadIdx.x] = s;
+}
+
+template <int CHAINS>
+static void run_wmma4(int blocks, int iters, int reps) {
+    int* out = nullptr;
+    hipMalloc(&out, 256 * sizeof(int));
+    hipEvent_t t0, t1;
+    hipEventCreate(&t0);
+    hipEventCreate(&t1);
+    wmma4_rate<CHAINS><<<blocks, 256>>>(iters, out);
+    hipDeviceSynchronize();
+    hipEventRecord(t0);
+    for (int r = 0; r < reps; ++r) wmma4_rate<CHAINS><<<blocks, 256>>>(iters, out);
+    hipEventRecord(t1);
+    hipEventSynchronize(t1);
+    float ms = 0;
+    hipEventElapsedTime(&ms, t0, t1);
+    const double waves = (double) blocks * 256.0 / 32.0;
+    const double macs = waves * (double) iters * CHAINS * 4096.0 * reps;
+    printf("  wmma4 chains=%d blocks=%-5d %8.2f ms  %8.1f GWMAC/s  %6.1f TMAC/s\n",
            CHAINS, blocks, ms / reps, macs / (ms / 1000.0) / 1e9, macs / (ms / 1000.0) / 1e12);
     hipFree(out);
 }
@@ -324,6 +373,13 @@ int main(int argc, char** argv) {
     run_wmma<4>(640, iters, reps);
     run_wmma<8>(640, iters, reps);
     run_wmma<4>(2560, iters, reps);
+    printf("--- v_wmma_i32_16x16x16_iu4 (findings 8gq: half the fragment registers, same MACs) ---\n");
+    run_wmma4<1>(40, iters, reps);
+    run_wmma4<1>(640, iters, reps);
+    run_wmma4<2>(640, iters, reps);
+    run_wmma4<4>(640, iters, reps);
+    run_wmma4<8>(640, iters, reps);
+    run_wmma4<4>(2560, iters, reps);
     printf("--- v_wmma_f32_16x16x16_f16 (what the dense prompt path uses) ---\n");
     run_wmma_f16<1>(40, iters, reps);
     run_wmma_f16<1>(640, iters, reps);
