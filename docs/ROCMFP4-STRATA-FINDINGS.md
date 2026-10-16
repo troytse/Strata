@@ -8542,5 +8542,27 @@ prompt was the difference, which is exactly what its own absolute rate had sugge
 process note: `--tokens-file` accepts **commas or whitespace**, so the space-joined file was valid - what broke it
 was mixing the two, which put a comma-bearing string in front of a parser expecting one integer.
 
+### 8hn. The host's before-state, measured, so the Phase-3 decision has a starting point
+
+8hk listed `amd_iommu=off` from halogen's table.  **The exact state of this host, read rather than assumed:**
+
+| what | this host now | halogen's documented setting |
+| --- | --- | --- |
+| kernel command line | `BOOT_IMAGE=/boot/vmlinuz-7.0.0-38-generic root=UUID=... ro quiet splash` - **none of the three parameters present** | `amd_iommu=off ttm.pages_limit=31457280 amdgpu.gttsize=122880` |
+| IOMMU | **on** - `/sys/class/iommu/ivhd0` exists | off |
+| `ttm.pages_limit` | **4,060,558 pages = 15.5 GiB** | 31,457,280 = **120 GiB** |
+| `amdgpu.gttsize` | **not a module parameter on this kernel** (7.0.0-38) | 122,880 MiB |
+
+**So the 13-16% halogen attributes to `amd_iommu=off` is available here** - the IOMMU is on and the parameter is
+absent - **and the GTT page ceiling is 7.7x smaller than theirs**, which is the second half of the same table.
+
+**Two things worth saying about it plainly.**  The kernel is 7.0.0-38, which is what halogen's own prerequisite
+("the engine needs kernel 7.0+") asks for.  And **`amdgpu.gttsize` is not settable on this kernel at all**, so the
+three-line set they publish is not a three-line set here - a decision has to say which parts transfer.
+
+**This is the item that needs the owner and nothing else**: it is a bootloader edit plus a reboot, it costs the NPU
+and DMA isolation, and it is worth 13-16% of the prefill on halogen's own numbers - against a criterion (1) gap
+that is 40%.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
