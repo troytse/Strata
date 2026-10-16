@@ -8938,5 +8938,25 @@ were written at different times under different configurations.**  8i0 and 8i1 a
 **Both are the same class of error as 8hd's and 8hv's**: a measurement read without checking what the instrument
 actually sees.
 
+### 8i3. `STRATA_SELECT_WMMA` settled: under the current configuration it does not help at any depth
+
+8hx left this unresolved because 32K's sign flipped between configurations and the deep rows carry +-17%.  **8K is
+the place to settle it**: it is criterion (1)'s own depth, the prefill there is a few seconds of work, and three
+reps had already shown its spread to be about **+-2%** - an instrument, unlike 111K.
+
+| 8K, final config | the four reps | median |
+| --- | --- | --- |
+| `SELECT_WMMA=0` | (one not printed) / 1,063.37 / 1,073.67 / 1,072.54 | **1,072.54** |
+| `SELECT_WMMA=1` | 1,044.77 / **1,009.81** / 1,077.49 / 1,070.23 | **~1,057.5** |
+
+**So it is -1.4% at 8K, with a spread three times as wide** (1,010-1,077 against 1,063-1,074).  Together with 8hx's
+-10.8% at 32K, **the item is settled: under the current configuration the flag does not help at any depth measured**,
+and the +1.2% / +3.2% / +12.8% of 8hm all belong to the configuration that existed before `--adapt-min-gain 25`.
+
+**That makes `PHASE3-HOST.md` a two-item decision rather than three** - `amd_iommu=off` and the memory model - with
+this record kept as the reason the third is not there.  **And it is the answer to the question that opened this
+round**: the container's search had looked closed, but one item on the list was unresolved rather than closed, and
+**unresolved is not the same thing.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
