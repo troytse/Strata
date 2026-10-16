@@ -8618,5 +8618,32 @@ flag in those 135 advertises a measured gain.  The rest are the pool/affinity/th
 itself says "Moves threads only, never a result"), the peer/CUDA-device family (single GPU here), and the Windows
 paths.
 
+### 8hq. The deep prefill's decay is expert streaming, and the Phase-3 memory model is why
+
+The phase table at 111K, with the engine's own residency line kept this time:
+
+| 111K, two consecutive runs | the engine's GPU span | the wall | `experts streamed` | `resident` |
+| --- | --- | --- | --- | --- |
+| run 1, per-layer on | 133,729.9 ms (830.0 tok/s) | **180,129.9 ms (616.22)** | **14,592 (host 127,708.7 ms)** | **9,984** |
+| run 2, per-layer on | 111,051.8 ms (999.5 tok/s) | **176,707.7 ms (628.15)** | **14,592 (host 105,218.2 ms)** | **9,984** |
+
+**And `--expert-cache` cannot raise the residency:**
+
+| `--expert-cache` | GPU span | wall | streamed | resident |
+| --- | --- | --- | --- | --- |
+| `auto` (the production setting) | 120,471.2 ms (921.4) | **176,393.9 ms (629.27)** | **14,592 (host 114,547.9 ms)** | **9,984** |
+| `24576` (asking for every one) | 172,466.0 ms (643.6) | **236,738.3 ms (468.87)** | **14,592 (host 166,360.7 ms)** | **9,984** |
+
+**The chain is complete and it is not a kernel problem.**
+
+1. **At 111K the prompt touches every one of the 24,576 (layer, expert) pairs** - 512 experts times 48 layers, exactly the count `resident + streamed` reports.
+2. **Only 9,984 of them (40.6%) are resident**, so **14,592** must be read.
+3. **That host-side streaming costs 105-166 s against a 176-237 s wall** - the largest single number in the deep prefill, larger than any GPU phase.
+4. **So the deep row runs at 57% of the 8K rate, while halogen's runs at 96%** - and the reason they can is the memory model: they map the checkpoint and run it from GTT under a 120 GiB ceiling, with no VRAM carve-out, so nothing streams.
+
+**`--expert-cache 24576` does not raise `resident` above 9,984 either; it only makes the run slower.**  So the residency ceiling is the engine's own VRAM budget rather than the flag, which is why this is a **Phase-3 memory-layout item and not a configuration one.**
+
+**It also gives the third Phase-3 item a number where it had none**: 14,592 streamed expert reads, 105-166 s of host time, at 111K.  That is what the GTT model would remove.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
