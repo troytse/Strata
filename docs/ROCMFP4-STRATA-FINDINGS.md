@@ -7907,5 +7907,31 @@ DECODE fits the budget (8p's micro-benchmark: 5-16 cycles against 36), and it do
 matter when the arithmetic underneath it is 2.5x slower.  **The int8 path is not a compromise to be optimised away;
 it is the faster engine on this hardware.**
 
+### 8gq. gfx1151 has a 4-BIT integer WMMA and the engine uses the 8-bit one
+
+8gp killed 8p with a throughput fact - the int8 WMMA is about 2.5x the fp16 one on this part - so the natural next
+question is whether the integer side has a wider rung.  **It does.**  Both of these compile and emit real
+instructions for gfx1151:
+
+    v_wmma_i32_16x16x16_iu4      <- 4-bit integer, unused by this engine
+    v_wmma_i32_16x16x16_iu8      <- what nw_wmma in moe_fused_iq.cu calls
+
+**And the engine's gate/up expert path - 33.2% of the prompt chunk - takes Q4_K, which is 4-bit values with
+per-sub-block scales, and UNPACKS them to int8 before feeding the iu8 MMA.**  An `iu4` arm would feed the nibbles
+directly:
+
+- **the unpacking disappears**, and that is not the epilogue - 8bx's ablation removed the epilogue and left the
+  decode; the decode is the `dot8`/`dot4` step on top of the codebook lookup that this session already sped up
+  ([+26% on the down kernel]).
+- **the A/B fragments halve in registers**: `nw_ab` is four ints for iu8, the iu4 form needs `int2`, so the operand
+  pressure that the 256-VGPR budget fights over goes down rather than up.
+- **and the arithmetic is the same sums**: both instructions accumulate 16 products of 4-bit values into an int32,
+  so with matching sign extension the result is **bitwise identical** - which is what criterion (5) needs and what
+  8p could never offer.
+
+**One thing it cannot do**: the ROCmFP4 types are a CODEBOOK, so their 4-bit values are table indices rather than
+integers, and an integer MMA cannot consume them.  **The Q4_K arm is where it applies** - and that arm is the one
+the phase table prices at 33.2%.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
