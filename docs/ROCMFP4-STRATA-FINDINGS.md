@@ -7610,5 +7610,49 @@ acceptance falling 44.0% -> 39.3%, so tokens a step fall 2.35 -> 2.18 (-7.2%) an
 **Which is 8fp's `HC_Q8` result in a different costume**: the byte saving shows up in the step time and is then
 half-spent by the drafter's acceptance.  **A lighter format pays in the window and pays back in the draft.**
 
+### 8gh. The decode's window, by phase and by depth: the hyper-connection is 3.6x its own instrument
+
+**First, the window's whole breakdown on the production config** (`STRATA_DECODE_TIMING=1`, a 19K prompt, `avg T 3.97`,
+2.10 tokens a window, **58.92 ms a window**): `verify 51.50 + commit/emit 0.01 + draft 7.41`, and inside the verify,
+51.17 ms of GPU stages:
+
+| group | ms/window | share | where it stands |
+| --- | --- | --- | --- |
+| expert reads (`VRAM hits`) | **17.62** | 29.9% | **at its bound** - T=3.97 drafted tokens x 1.303 GB is 5.17 GB, 21.9 ms at the wall, so 17.62 means the window's dedup is already winning |
+| trunk gemvs | **13.53** | 23.0% | **at its bound** - the 4.383 GB of always-active weights is 18.6 ms at the wall, so 13.53 is already overlapped |
+| **hyper-connection (norm+down+up)** | **10.84** | 18.4% | **3.6x its own instrument** |
+| **`draft`** | **7.41** | 12.6% | a second forward, separate from the verify |
+| head | 3.00 | 5.1% | |
+| attention/scores/select | 2.78 | 4.7% | |
+| router+plan+combine+gap | 2.76 | 4.7% | |
+| conv+ab | 0.63 | 1.1% | |
+
+**The hyper-connection's 3.6x is the largest thing in the window that is not at a bound.**  Its weights are 4 hc x
+(down+up) x 320 x 2,560 x 2 B = **13.2 MB a layer, 634 MB a window**, which the isolated `fused_gr_bench` reads at
+**213 GB/s** (13.2 MB in 62 us at T=4) - so 2.98 ms a window, against **10.84 measured**.  And 8fp already showed the
+phase is *bandwidth*-bound, not latency-bound (halving its bytes halved its time), **which is what makes this the
+right target: fixing bandwidth efficiency is byte-identical, so unlike `HC_Q8` it cannot be taxed by the drafter.**
+**Closing it is worth 13% of the step.**
+
+**And a depth sweep (prompts at 8,458 / 20,062 / 46,358) overturns two things this document has carried:**
+
+| prompt | decode | ms/step | tokens/step | accept |
+| --- | --- | --- | --- | --- |
+| 8,458 | 40.30 | 58.4 | 2.35 | **44.3%** |
+| 20,062 | 42.30 | 59.0 | 2.50 | **50.0%** |
+| 46,358 | 40.70 | 65.0 | **2.65** | **54.2%** |
+
+- **the decode rate is FLAT from 8K to 46K** (40.3 / 42.3 / 40.7), so criterion (3) is met with room;
+- **the acceptance RISES with depth** (44.3% -> 54.2%), which is the opposite of the "81.4% -> 45.0%" decay this
+  document has quoted - that figure came from a different configuration, and this one carries `--lookup-chain 3`;
+- **`ms/step` does grow with depth (58.4 -> 65.0, +11%), but `tokens/step` grows with it (2.35 -> 2.65, +12.8%)**,
+  so the two cancel and the rate does not move.  **The depth penalty is real and is roughly the attention/KV
+  growth; it is just not what limits the rate.**
+
+**So the arithmetic for the criterion is now exact**: to reach 70 from 2.5 tokens a step, `ms/step` must fall 59 ->
+35.7 (-40%); to reach it at 59 ms, `tokens/step` must rise 2.5 -> 4.13 (+65%).  **The phase table says which parts of
+the step can pay: the expert read and the trunk are at their bounds, the hyper-connection has a measured 3.6x, the
+draft is a whole second forward, and the head is 3.00 ms.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
