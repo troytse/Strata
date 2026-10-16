@@ -8145,5 +8145,34 @@ further from its own target, because 83 is the harder of the two numbers.**
 **Which is the honest shape of criterion (2): both rows are measured now, both are around two thirds, and the
 sampled row is the one that is closer.**
 
+### 8gz. The MTP's fourth draft does not pay: `--mtp-max-t 3` is +2.0% over the default
+
+8gi's `--spec` sweep said 4 is the optimum, and the production config writes 4 - **but `--spec` sets the verify
+window while `--mtp-max-t` sets how many of them the MTP itself proposes, and the two are not the same knob.**
+Swept on the same 19K prompt with the rest of the production config fixed:
+
+| `--mtp-max-t` | decode | ms/step | tokens/step | drafts/step | accept |
+| --- | --- | --- | --- | --- | --- |
+| 0 (the default: `--spec 4`) | 44.50 | 60.5 | 2.69 | 3.05 | 55.6% |
+| 1 | 28.00 | 35.7 | **1.00** | **0.00** | - |
+| 2 | 39.90 | 44.3 | 1.77 | 0.99 | **77.5%** |
+| **3** | **45.40** | 52.3 | 2.37 | 2.00 | 68.7% |
+
+**Three things fall out.**
+
+- **`--mtp-max-t 1` disables the drafter** - 0.00 drafts a step, 1.00 tokens a step, 28.00 tok/s - which is the
+  cleanest measurement of what speculation is worth on this workload: **44.50 against 28.00, +59%.**
+- **The acceptance falls monotonically with the draft length** (2: 77.5%, 3: 68.7%, 4: 55.6%) while the tokens a
+  step rise more slowly than the drafts (1.77, 2.37, 2.69) - so **the fourth draft costs more than it returns, and
+  `max-t 3` beats the default by 2.0%.**
+- **Speculative decoding is output-preserving by construction** - a rejected draft is discarded and the accepted
+  prefix is the greedy one - so a shorter window changes the timing and not the token stream, which is what
+  criterion (5) requires.  **The byte-identity still has to be shown rather than argued, and that is the next
+  step before this could become a default.**
+
+**`--mtp-max-t 3` is therefore this session's first new decode lever since the codebook and `EXPERT_V2K`**, and it is
+worth 2.0% - small, but it is real and it was found by sweeping a knob the document had never separated from
+`--spec`.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
