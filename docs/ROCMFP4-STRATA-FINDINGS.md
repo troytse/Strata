@@ -8958,5 +8958,32 @@ this record kept as the reason the third is not there.  **And it is the answer t
 round**: the container's search had looked closed, but one item on the list was unresolved rather than closed, and
 **unresolved is not the same thing.**
 
+### 8i4. `STRATA_SPEC_COUPLED` engages and moves nothing
+
+The help offers `--coupled-draft` and `--no-coupled-draft`, the header says *"STRATA_SPEC_COUPLED=1, **off by
+default**"*, so the default is argmax drafts and the opt-in is the coupled sampler.  **It applies only "under
+sampling"**, which is criterion (2)'s second row - so that is where it was measured:
+
+| agent turns, production sampling | median | range | n |
+| --- | --- | --- | --- |
+| base (coupled off, the default) | **47.5** | 38.6 - 63.2 | 23 |
+| `STRATA_SPEC_COUPLED=1` | **48.9** | 39.7 - 59.9 | 23 |
+
+**+2.9%, and the base's own cross-run spread is 3.8%** (the same instrument has read 47.5, 49.1 and 49.3 for the
+same configuration), so that is **inside the noise**.
+
+**And it does engage, which is worth checking rather than assuming** - the engine prints
+
+    strata mtp: coupled draft sampling on (STRATA_SPEC_COUPLED): sampled requests draft with the target's
+               chain and Philox draw over 106299 tokens
+
+**and the speculation statistics are then identical in both arms** (`7 rounds of 6, drafts accepted 3 of 7
+(0.429), 1.43 tokens per round`).  One run is one sample, but it is the direction the A/B showed too: **the flag
+changes how the draft is drawn, not how often it is accepted.**
+
+**So it is not a recommendation**, and it is the third case in this document where a cross-run spread swallowed the
+effect (8hd, 8hv, and this).  **The pattern is now the useful part: on the agent-turn instrument an arm-to-arm
+difference below ~4% cannot be claimed from one run per arm, however small the within-sweep repeatability is.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
