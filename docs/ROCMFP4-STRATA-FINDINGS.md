@@ -8418,5 +8418,25 @@ comparing a prose-heavy measurement against a code-heavy target is where the "75
 **And the framing sentence is the one to keep**: "Every kernel is written for this one GPU and this one model
 family.  No general-purpose runtime, no portability layer, no fallback path."
 
+### 8hi. The criterion's own rows, measured: this engine is at 69-72% on code and 87% on prose
+
+8hh recalibrated criterion (2) from halogen's published rows and left one gap: this session had never split its
+decode by the kind of text, so the 83/70 it has been quoting were never measured against.  **The same greedy,
+thinking-off configuration, the production server, two prompts a kind:**
+
+| kind | this engine (median of two) | halogen | ratio |
+| --- | --- | --- | --- |
+| **writing code** | **52.6 tok/s** (48.1, 52.6) | **73** | **72%** |
+| **editing code** | **56.2 tok/s** (52.1, 56.2) | **81** | **69%** |
+| prose | **47.0 tok/s** (47.0, 40.8) | **54** | **87%** |
+
+**The ordering is identical** - editing faster than writing, prose slowest - so the two engines respond to the same
+thing and differ in magnitude.  And on the criterion's own two rows the engine is at **69-72%**, not the "75% short"
+that the prose-versus-code confusion produced in 8hh.
+
+**The tokens-a-step column carries the explanation**: 2.84 and 2.91 on the code prompts against 1.89 and 2.21 on
+prose.  Code is more predictable for the drafter than prose here, which is the same ordering halogen's rows show -
+and it is why the two configurations' absolute rates sit where they do.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
