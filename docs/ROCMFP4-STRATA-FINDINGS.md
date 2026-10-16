@@ -8732,5 +8732,34 @@ holding experts that a shorter prompt would have wanted.  **The agent-turn suite
 19K**, byte-identical at both ends, and it is the cleanest adoption of the session: **it moves criterion (4)'s deep
 rows, which nothing else had.**
 
+### 8hv. The 111K noise floor is +-17%, which is why the deep rows have kept disagreeing
+
+8ht adopted `--adapt-min-gain 25` on 589.12 -> 677.08 tok/s and 8hu confirmed it neutral on the agent workload.
+**A re-measurement of the same 25 arm then read 563.63** - the same configuration, 17% apart.  The cause is 8hq's:
+the expert path is `--mmap-experts` and its rate *"depends on the OS page cache"*, which on this host cannot hold the
+93 GB of experts (~31 GiB of CPU-side RAM), so every deep run re-reads from storage with an unpredictable hit rate.
+
+**Two consequences, and they are worth stating rather than working around.**
+
+**First, the adoption stands, but not for the reason a single pair would give.**  The evidence is a **monotone
+dose-response in two independent quantities**: the wall 589.12 -> 610.92 -> 677.08 tok/s and the host streaming
+132,284 -> 128,443 -> 118,871 ms as the threshold goes 1.5 -> 6 -> 25.  **A monotone response in two separately
+measured quantities is not something a +-17% noise band produces, which is what makes the change real despite any
+one row of it being inside that band.**
+
+**Second, the finer sweeps at 111K cannot resolve anything smaller**, and this round's are recorded as such:
+
+| 111K arm | rate |
+| --- | --- |
+| **`--adapt-min-gain 25` (the adopted one)** | **563.63** |
+| `--adapt-min-gain 100` | 573.73 (+1.8%, inside the band) |
+| `+ --pool-tasks 96` | 477.54 |
+| `+ --pool-tasks 12` | 509.84 |
+
+**So above 25 there is no further gain to find by this method, the automatic `--pool-tasks` (48) is not beaten by 96
+or 12, and the deep-prefill search needs either the agent-turn instrument's +-0.2% or an effect of the size 8ht's
+dose-response had.**  That is the same lesson as 8hd, one level deeper: **know the noise floor before reading a
+delta.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
