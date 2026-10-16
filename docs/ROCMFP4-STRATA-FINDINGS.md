@@ -8277,5 +8277,27 @@ the agent-turn suite - the criterion's own.**
 pair inside the noise**, which is what 8hb already had to conclude about 8gz - and it is why the agent-turn numbers
 (three runs within 0.2%) are the ones this document leans on.
 
+### 8he. The suffix draft is neutral on the edit-like workload too, and the decode's spread is now pinned
+
+8hd found `--suffix-draft` inert on a generic long prompt and said the edit-like workload was the fair test.  **It
+is the agent-turn suite, and the arm syntax has a trap**: `ab_engine` splits an arm's `xargs` on **`;`**, so
+`xargs=--suffix-draft 0` arrives as ONE argv and the server exits 1 - `xargs=--suffix-draft;0` is the form.  (The
+first attempt failed exactly that way, and the fix is worth recording because the failure is a bare "server exited
+with 1".)
+
+| arm | median | range | n |
+| --- | --- | --- | --- |
+| **`--suffix-draft 3`** (the default) | **49.0 tok/s** | 39.3 - 64.9 | 23 |
+| `--suffix-draft 0` | **49.6 tok/s** | 39.2 - 61.8 | 23 |
+
+**+1.2%, and the same arm has read 47.3, 47.3, 47.4 and 49.0 across this session's runs** - so the cross-run spread
+on this instrument is 2-4% and the difference is inside it.  **The source comment's "edits +6-11%" does not
+reproduce on this workload**; what reproduces is the comment's other half, "*ordinary text unchanged*".
+
+**And the session now has its noise floor pinned from both ends**: the agent-turn suite repeats to **+-0.2%** within
+one sweep (three independent runs at 47.3/47.3/47.4, and 49.0 here) while the same configuration across sweeps
+varies by up to **8%** on the 19K decode.  **That is why this document leans on the agent-turn numbers and treats
+every 1-2% single-pair decode delta as unproven** - including two of its own from 8gz.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
