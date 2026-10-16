@@ -8233,5 +8233,27 @@ cannot make a step's worth of tokens.  **The whole range is within 2.4%, and 0.3
 `--spec-min-p 0.35` - what the config already had - is the optimum.  **`tokens/step` cannot be raised by any setting
 of these three; only a better drafter can, which is the model-side item.**
 
+### 8hc. The prefill's occupancy and tile knobs, swept together, are flat - and the tile does not transfer
+
+8hb's lesson was that a one-dimensional sweep can read a coupling as an optimum, so the prefill's own candidate pair
+was swept the same way.  **For this pack only one of the two occupancy knobs is live**: `occ_gu` and `occ_d` name
+types this pack does not use (gate/up is `Q4_K`, down is type 101), so both expert arms go through `wgp_blocks` and
+`STRATA_PF_OCC` - `STRATA_PF_OCC_W`, which sets the occupancy variants, never applies.  That makes
+`STRATA_PF_OCC` x `STRATA_PF_FUSED_TILE` the one non-degenerate pair, and the tile had only ever been measured on
+an RTX 5070:
+
+| `PF_OCC` \ `PF_FUSED_TILE` | default | 64 | 128 |
+| --- | --- | --- | --- |
+| **default** | **1089.45** | 1078.33 | 1070.65 |
+| 2 | 1076.59 | 1076.65 | **1091.56** |
+| 4 | 1062.46 | 1065.00 | 1052.13 |
+
+**1052 to 1091 tok/s, a 2% band, against an 8-sample median of 1,086 and a 1,074-1,104 range on this same prompt.**
+No combination beats the default by more than noise, and **`PF_FUSED_TILE` does not reproduce anything like its
+RTX 5070 effect on gfx1151** (64 against 128 differ by under 1% everywhere, against up to 30% there).
+
+**So the prefill's configuration space is closed too, and closed by a two-dimensional sweep rather than an
+assumption** - which matters, because 8gz's one-dimensional reading was wrong in exactly this way.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
