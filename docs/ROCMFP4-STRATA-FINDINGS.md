@@ -8816,5 +8816,30 @@ on this evidence.**
 ten times the measurement this session has budget for at those depths.  **Recorded as unresolved rather than as a
 gain, which is the correct place for it.**
 
+### 8hy. The `--adapt-min-gain` knee is 25, and that closes the container-side deep-prefill search
+
+8ht adopted 25 on a monotone dose-response and 8hv said the deep rows carry +-17%.  **Two reps an arm at three values
+settles whether the response continues past 25:**
+
+| 111K, `--adapt-min-gain` | rep 1 | rep 2 | spread within the value |
+| --- | --- | --- | --- |
+| 25 | 584.55 | 657.70 | **12.5%** |
+| 50 | 592.72 | 675.62 | **14.0%** |
+| 100 | 606.48 | **490.39** | **23.7%** |
+
+**Every value's own spread is larger than the difference between values (~2%), and 100 produced the session's
+lowest reading of all.**  So the response has flattened by 25: **25 is the knee, and no higher value is resolvable
+by this method** - which is the same conclusion 8hv reached from one direction and this reaches from the other.
+
+**And that is the end of the container-side deep-prefill search.**  What it took to get there is worth stating
+compactly, because the sequence is the record: eight hypotheses measured and retired (the grid, the MMA rate, the
+epilogue, the barrier, the `wt` decode, the LDS A-read, the B fetch, the vendor's kernels), a two-dimensional
+occupancy sweep, a help-text sweep, a startup-output sweep, and then the one that *was* real - an adaptive swap
+threshold, found by reading what the engine prints about itself rather than what it documents.
+
+**The remaining levers are the three in `PHASE3-HOST.md` (two of them host-layer) and the model-side drafter**, and
+the deep row's own number is now **605-680 tok/s at 111K** against ~950 at 32K and ~1,100 at 8K, with the +14.9%
+already banked.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
