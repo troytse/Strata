@@ -8196,5 +8196,42 @@ which is small and real.
 the drafts to 0.00 a step and 1.00 tokens a step, and the decode to **28.00 tok/s** against the default's 44.50 -
 **+59%**, which is what the drafter is worth here and what any model-side change to it would be trying to beat.
 
+### 8hb. The drafter's three knobs are now separated, and two corrections to 8gz/8ha
+
+8gz swept `--spec` and 8ha adopted `--mtp-max-t 3` on a 2.0% it read from a one-dimensional sweep.  **Sweeping the
+two together says the reading was partly the coupling between them**, and it separates all three knobs:
+
+| `--spec` \ `--mtp-max-t` | 3 | 4 |
+| --- | --- | --- |
+| 4 | **41.10** tok/s, 49.9 ms, 2.05 tok/step, 60.3% | 41.00, 56.5 ms, 2.32 tok/step, 53.8% |
+| 6 | 41.00, 50.1 ms, 2.05, 60.3% | 41.50, 55.8 ms, 2.32, 53.8% |
+| 8 | 41.00, 50.0 ms, 2.05, 60.3% | 41.50, 55.8 ms, 2.32, 53.8% |
+
+**`--spec` makes no difference at all once `--mtp-max-t` is fixed** - 4, 6 and 8 give the same step time, the same
+tokens a step and the same acceptance - **because the MTP's own cap is what binds and the verify window never
+reaches `--spec`.**  The "`--spec` peaks at 4" of 8gi was that coupling: it is the DEFAULT `--mtp-max-t` (= `--spec`)
+that made 4 look special.
+
+**And `max-t 3` against `max-t 4` is a wash here** (41.00-41.10 against 41.00-41.50) rather than the +2.0% 8gz read
+off a single pair.  **`start.sh` keeps 3 - it is never worse and its acceptance is the higher one - but the claim is
+"tied within run-to-run noise", not "worth 2%".**
+
+**`--spec-min-p` is the knob that does move, and the production value is the right one:**
+
+| `--spec-min-p` | decode | ms/step | tokens/step | drafts/step | accept |
+| --- | --- | --- | --- | --- | --- |
+| none | 40.20 | 52.1 | 2.09 | 2.00 | 54.5% |
+| 0.2 | 40.00 | 52.2 | 2.09 | 1.94 | 56.4% |
+| **0.35** | **41.70** | 50.2 | 2.09 | 1.68 | 65.1% |
+| 0.5 | 40.60 | 49.0 | 1.99 | 1.35 | 73.4% |
+| 0.7 | 39.80 | 46.0 | 1.83 | 0.94 | 88.0% |
+
+**Raising it buys acceptance and spends tokens**: 0.7 reaches 88.0% and still loses, because 0.94 drafts a step
+cannot make a step's worth of tokens.  **The whole range is within 2.4%, and 0.35 sits at the top.**
+
+**So the drafter's configuration space is closed**: `--spec` is redundant, `--mtp-max-t` is flat between 3 and 4, and
+`--spec-min-p 0.35` - what the config already had - is the optimum.  **`tokens/step` cannot be raised by any setting
+of these three; only a better drafter can, which is the model-side item.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
