@@ -7845,5 +7845,31 @@ at 44.90, 6 and 8 are worse), and the depth sweep (8gh) shows the rate flat from
 42-45 tok/s is what this structure reaches when every item is at or near a bound, and the criterion's 70 needs a
 40% cut with no single source left in the window.**
 
+### 8go. 8p is implemented and measured - and it is the same register wall as 8by's loop swap
+
+**8by wrote 8p down as "the change that does capture it", and 8bg/8bx/8p each point at it.  Reading the kernel
+before implementing it: it is already there.**
+
+    if constexpr (F16) { ... const float2 sw = ...ws[bf][rb + l16][2 * h];
+                             A0h[i] = (_Float16) fmaf(sw.x, (float) c0, sw.y); ... }
+
+**The fp16 route *is* 8p** - the weights decoded into `nw_h16` fragments with the scales applied during the decode,
+so the per-output `ws` load and its two FMAs both disappear - it is gated by `STRATA_PF_FUSED_F16` (`:1305`, off by
+default), and **this session already measured it at -31%: the fragments spill 544 bytes a thread.**  (It produced
+garbage first, until the `b16[2][2][2][2]` layout was fixed with `memcpy(..., p + 32*h + 16*hv, 32)`.)
+
+**So 8p is not unbuilt work; it is built, its arithmetic is right, and it loses to a register spill.**  And that is
+the same wall as 8by's loop swap, which needs +32 registers of its own.
+
+**What 8p's micro-benchmark measured was the DECODE's cycle cost** - "FITS, with a large margin", 5-16 cycles against
+a 36-cycle budget, from `bench/micro/q4k_decode_cycles.cu`.  **It did not measure the register pressure, which is
+where the route actually dies.**  A 544-byte-a-thread spill is not a few registers short; it is the compiler giving
+up on 136 values, so the rewrite 8by describes is not a nudge but a reorganisation of what stays live.
+
+**Which closes the prefill's last identified lever by measurement**, the way the decode's were closed in 8gh-8gn:
+the format (0.1%), the host (overlapped), the gates and tables (8l), the env surface (8fp-8fr), the build flags
+(8fs), occupancy (8fz, the default beats every value), the vendor's own Tensile (8gj), and now the epilogue's fp16
+route (built, measured, spill-bound).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
