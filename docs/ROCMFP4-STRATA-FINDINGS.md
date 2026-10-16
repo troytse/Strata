@@ -8788,5 +8788,33 @@ before this session's two decode-side adoptions and **49.1 / 49.2 / 49.0** after
 to carry `--expert-cache-per-layer` and `--adapt-min-gain 25`, it moved to where the per-layer A/B arms had already
 been.
 
+### 8hx. `STRATA_SELECT_WMMA` and `--adapt-min-gain` interact, and the sign flips - so 8hk's item B is not a recommendation yet
+
+8hm measured `STRATA_SELECT_WMMA=1` at +1.2% / +3.2% / +12.8% on 8K / 32K / 111K, and 8hk put it on the Phase-3 list
+on that basis.  **Those numbers were taken before this session's two decode-side adoptions, and the flag interacts
+with one of them.**  Re-measured with the current production config (`--expert-cache-per-layer` and
+`--adapt-min-gain 25`), same natural prompts:
+
+| arm, current config | rate |
+| --- | --- |
+| 32K, `SELECT_WMMA=0` | **950.81** |
+| 32K, `SELECT_WMMA=1` | **847.87** — **-10.8%** |
+| 111K, `SELECT_WMMA=0` | 610.56 |
+| 111K, `SELECT_WMMA=1` | (not captured) |
+
+**The sign is opposite to 8hm's +3.2% at the same depth**, and the mechanism is not mysterious: 8ht showed
+`--adapt-min-gain` moves work between the CPU drain and the GPU, and `SELECT_WMMA` chooses which unit scores
+attention - so an interaction is what one should expect, and measuring one without the other was the mistake.
+
+**What this changes.**  Item B of `PHASE3-HOST.md` said the shallow gains are solid and the deep row needs
+re-measuring.  **The shallow row is now unstable too** (32K: +3.2% in one configuration, -10.8% in the other), so
+**the honest state is that the flag's value is configuration-dependent in a way single pairs cannot settle** - and
+with the deep rows carrying +-17% (8hv) and 32K too few samples to claim either sign, **it should not be recommended
+on this evidence.**
+
+**What it would take**: three repeats an arm at 8K, 32K and 111K under the final configuration, which is five to
+ten times the measurement this session has budget for at those depths.  **Recorded as unresolved rather than as a
+gain, which is the correct place for it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
