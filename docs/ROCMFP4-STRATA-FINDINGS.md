@@ -7812,5 +7812,38 @@ hyper-connection 10.84 (at the cold-read bound, 8gl), draft 7.57 (spread over a 
 attention 2.78, router 2.76 - every one at or near a measured bound, with the criterion needing a 40% cut that
 has no single source left.**
 
+### 8gn. The lookup chain never fires and costs nothing, and the window now has no unmeasured item
+
+**The one line in the draft profile that looked like a free win was this**: `strata serve: lookup chain: 0 of 69
+windows, 0 of 0 chained drafts accepted`.  A mechanism that never hits but might still pay to maintain is exactly
+the kind of thing worth an A/B, and `--lookup-chain` is a config flag, so it was cheap:
+
+| arm | decode | ms/step | tokens/step | accept |
+| --- | --- | --- | --- | --- |
+| `--lookup-chain 3` | 45.30 / 44.40 -> **44.85** | 59.2 / 60.3 | 2.68 | 56.0% |
+| `--lookup-chain 0` | 45.30 / 45.10 -> **45.20** | 59.1 / 59.4 | 2.68 | 56.0% |
+
+**+0.8%, inside the noise.**  The chain fires zero times and costs zero - it is not a lever, and that is now
+measured rather than assumed.
+
+**With that, every line of the window has been measured and none of them is unaccounted for:**
+
+| item | ms/window | standing |
+| --- | --- | --- |
+| experts | 17.62 | at its bound (the dedup already wins) |
+| trunk gemvs | 13.53 | at its bound (already overlapped) |
+| hyper-connection | 10.84 | at the COLD-read bound (8gl: 117 GB/s against the engine's 115) |
+| draft | 7.57 | a whole MoE layer, spread over fifteen stages (8gm) |
+| head | 3.00 | |
+| attention/scores/select | 2.78 | |
+| router+plan+combine | 2.76 | |
+| lookup chain | 0 | measured here |
+| **total** | **58.89** | |
+
+**And the two multipliers are also measured**: `tokens/step` saturates at 3.0 (8gi's spec sweep: 4 is the optimum
+at 44.90, 6 and 8 are worse), and the depth sweep (8gh) shows the rate flat from 8K to 46K.  **So the decode's
+42-45 tok/s is what this structure reaches when every item is at or near a bound, and the criterion's 70 needs a
+40% cut with no single source left in the window.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
