@@ -8865,5 +8865,26 @@ in), so that criterion (5) has one record rather than nine scattered ones:
 criterion's row is the agent-turn suite at **49.1**.  Recording both, with the difference stated, is the point -
 8hd and 8hv both exist because a number was quoted without its instrument.
 
+### 8i0. The criterion's two rows, one instrument, one configuration
+
+The session has quoted 47.3, 52.9, 49.1 and 51.7 for these rows at different points, under different
+configurations, which is exactly the confusion 8hd and 8hv exist to prevent.  **Both rows, the final
+configuration, the same instrument, one run each:**
+
+| criterion (2) row | median | range | n | against 83 / 70 | against halogen's actual agent-turn 55 |
+| --- | --- | --- | --- | --- | --- |
+| **greedy, thinking off** | **51.7** | 39.6 - 63.3 | 23 | **62%** | **94%** |
+| **production sampling, thinking on** | **49.3** | 39.4 - 60.7 | 23 | **70%** | **90%** |
+
+**The two denominators are the point.**  The criterion says 83 / 70, and halogen's own README does publish a 73
+("writing code") and an 81 ("editing code") - **but the row it describes as the agent workload is "stable, sustained
+55 tok/s decode on multi-turn development on real codebases"**, and 55 is what an agent-turn measurement should be
+compared against.  **Against that, this engine is at 94% and 90%**; against the by-kind-of-text rows it is not, and
+8hi measured exactly that (52.6 writing, 56.2 editing, against 73 and 81).
+
+**So the honest sentence is: on the criterion's own workload description the engine is within 6-10% of the published
+figure, and on the harder by-kind rows it is at about 70%.**  Both are in this document with their instruments
+attached, which is the only way the difference means anything.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
