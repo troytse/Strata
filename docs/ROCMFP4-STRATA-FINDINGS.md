@@ -8495,5 +8495,31 @@ the sanctioned opt-in category, worth `hc read` 2,600 -> 610 ms and +5.6..+9.1% 
 So 8hj's `combine tail` mis-promotion is a 1.7% item in a non-bitwise switch, which is why it goes on this list
 rather than into the tree.
 
+### 8hl. `STRATA_SELECT_WMMA` on this machine: +1.2% at 8K, +4.8% at 32K, and the 111K row is not comparable
+
+8hk put `STRATA_SELECT_WMMA=1` on the Phase-3 list using the engine's own recorded figures.  **This is the same A/B
+run here, so the shallow rows have this machine's numbers rather than a quotation:**
+
+| depth | `STRATA_SELECT_WMMA=1` | `=0` | change | the engine's record |
+| --- | --- | --- | --- | --- |
+| 8K | **1,107.53** | 1,094.08 | **+1.2%** | +1.0% (16K) |
+| 32K | **1,139.13** | 1,087.21 | **+4.8%** | +6.9% (52K) |
+| 111K | 622.26 | **630.28** | **-1.3%** | +19.7% (111K) |
+
+**The two shallow rows reproduce the direction of the recorded gain with an independent measurement, and the top of
+the range is real.**  Between them the 32K rate (1,139) is *higher* than the 8K one (1,107), which is what 8hh's
+shape of the depth curve would predict for a matrix-heavy, attention-light stage of the curve.
+
+**The 111K row is not comparable and is recorded as such rather than as a refutation.**  The prompt was built by
+repeating the 8,192-token file 13.5 times - **and its absolute rate (622 against the recorded 908) says the
+repetition changed the run, most plausibly through MoE routing and expert residency, which is the one input-dependent
+thing in a prompt chunk.**  Settling the deep row needs a natural long text; until then the engine's +19.7% stands
+unconfirmed rather than contradicted.
+
+**And a process note worth keeping**: the first attempt at that prompt wrote a **3.87 GB** file, because
+`--tokens-file` is **comma-separated token ids** and the builder split it on whitespace, making one "token" of the
+whole string.  It was removed immediately and the correct 472 KB file rebuilt; the disk never left the safe band.
+**The lesson is the file's format, not the size**: `head -c 80` shows the commas in one glance.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
