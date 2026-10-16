@@ -8438,5 +8438,30 @@ that the prose-versus-code confusion produced in 8hh.
 prose.  Code is more predictable for the drafter than prose here, which is the same ordering halogen's rows show -
 and it is why the two configurations' absolute rates sit where they do.
 
+### 8hj. 8g's "WMMA_GEMM is a trap" audit, done: it is net-positive, with one shape the exception
+
+8g flagged `STRATA_WMMA_GEMM` as *"a trap that is on by default ... any shape that reaches #313 when S23 could have
+taken it pays 3.7x.  Worth auditing which shapes actually land there."*  **The audit is one A/B on the phase timer** -
+the same 8,191-token prompt, only that variable changed:
+
+| phase | `STRATA_WMMA_GEMM=1` (the default) | `=0` (no fallback) | |
+| --- | --- | --- | --- |
+| **GPU timeline** | **7,076 ms** | **7,733 ms** | **9.3% worse without it** |
+| **`gdn`** | **734** | **1,029** | **40% worse without it** |
+| **`router+shared`** | **265** | **488** | **84% worse** |
+| **`ple`** | **72** | **228** | **217% worse** |
+| `qsa proj` | 484 | 529 | 9% worse |
+| `gemm gate/up` / `hc read` / `qsa attn` | 2,295 / 602 / 705 | 2,325 / 606 / 716 | unchanged |
+| **`combine tail`** | **410** | **291** | **29% BETTER without it** |
+
+**So the promotion is right nearly everywhere** - it is worth 657 ms of a 7,076 ms chunk, which independently
+confirms 3d's +5.6..+9.1% and retires 8g's framing of it as a trap.  **The kernel is not slower; it is the fallback
+that the shapes which need it need.**
+
+**And the audit does find its exception**: `combine tail` is **29% faster with the fallback disabled**, so that is a
+shape S23 handles better and it is being promoted anyway.  **Fixing only that one is worth 119 ms of 7,076, or
+1.7% of the chunk** - small, and it is the kind of thing the audit was supposed to find: not a trap, but a
+mis-promotion in one place, with the number attached.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
