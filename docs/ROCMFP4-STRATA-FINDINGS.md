@@ -8123,5 +8123,27 @@ with it, #1180") - which is the container's clang.
 exist on this hardware, and the occupancy lever that would have followed from it is measured on both sides.  **What
 remains for the prefill is not a search but a rewrite with no way to aim it.**
 
+### 8gy. Criterion (2) has two rows and the session had only ever measured one of them: greedy is 52.9, sampled 47.3
+
+Criterion (2) reads *"agent turns, greedy with thinking off >= 83; production sampling with thinking on >= 70"*, and
+`tools/agent_turns_bench.py` hard-codes the second: `temperature 1.0, top_p 0.95, top_k 20, reasoning_effort high`.
+**So every decode figure this session has quoted for the agent workload - 47.3, and the per-turn 37.5-62.9 under it
+- is the sampled row, and the first row had never been measured on this build.**
+
+`--greedy` now switches `post()` to temperature 0, top_p 1, top_k 1 with no `reasoning_effort`, and the default
+stays the agent's sampling.  Same instrument, same five sessions, same 23 turns:
+
+| row | median | range | against its target |
+| --- | --- | --- | --- |
+| **greedy, thinking off** | **52.9 tok/s** | 39.7 - 63.1 | **64% of 83** |
+| production sampling, thinking on | 47.3 tok/s | 37.5 - 62.9 | **68% of 70** |
+
+**Greedy is 11.8% faster than the sampled row** - a deterministic target is easier for the drafter to hit, which is
+the same effect `--spec 4`'s acceptance shows (38-56% under sampling, higher when the target is fixed) - **but it is
+further from its own target, because 83 is the harder of the two numbers.**
+
+**Which is the honest shape of criterion (2): both rows are measured now, both are around two thirds, and the
+sampled row is the one that is closer.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
