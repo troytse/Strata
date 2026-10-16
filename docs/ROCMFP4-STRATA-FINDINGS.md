@@ -8014,5 +8014,37 @@ wall" points at the same place from the other side.**
 pressure, and **no** 2x.**  It goes in the same class as 8p and the TILEV sweep: a structural hypothesis whose
 ceiling was measured before the work, not after.
 
+### 8gu. The iu4 arm is closed by the B operand, not by its ceiling
+
+8gs pinned the 4-bit WMMA's layout and concluded an iu4 arm could be bitwise identical.  **That holds for A and
+not for B, and the difference is in the kernel's own typedefs:**
+
+    // one A / B fragment: gfx11 16 int8 per lane (uint4), gfx12 8 (uint2)
+    typedef uint4 nw_frag;
+    typedef nw_i4 nw_ab;
+
+**Both operands are sixteen int8 a lane.**  A is the weight, and for Q4_K it is natively four bits
+(`convert<Q4_K>` already produces the raw 0-15 values, one byte each, with the scales kept apart) - so the A side
+could feed a 4-bit MMA directly.  **B is the ACTIVATION**, and `quant_act_nat_kernel` makes it int8:
+
+    const int c0 = a0 > 0.0f ? __float2int_rn(v0 * (127.0f / a0)) : 0;
+    out[lane] = (uint8_t) (int8_t) c0;                       // per-32-value max, 127/a0
+
+**So an iu4 arm forces the activations to four bits as well, which is a numeric change - and criterion (5) is
+explicit that every adopted change keeps the greedy token stream byte-identical, which a coarser activation
+quantisation cannot.**
+
+**That is the third independent reason, and each one is enough on its own:**
+
+| # | why the arm cannot pay |
+| --- | --- |
+| 1 | the kernel runs at **8 TMAC/s**, 31% of the iu8 ceiling and 15% of the iu4 one (8gt) - **not MMA-bound, so a faster instruction has no ceiling to raise** |
+| 2 | **the B operand is int8**, so iu4 changes the arithmetic rather than just the packing (this entry) |
+| 3 | **criterion (5) forbids it**: the greedy stream must stay byte-identical, and four-bit activations cannot |
+
+**So the last new lead this session found is closed before the implementation, which is the point of measuring a
+primitive's ceiling first.  The int8 activation and the int8 MMA are not an accident to be optimised away; they are
+what makes the path bitwise, and that is a criterion, not an implementation detail.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
