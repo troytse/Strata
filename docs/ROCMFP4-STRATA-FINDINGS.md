@@ -8685,5 +8685,38 @@ sweep, the five ablations whose savings do not add, the forty-block MMA measurem
 vendor's kernels, the missing counters, the drafter's four knobs, and the help-text sweep.  **A handover that says
 only what is left is harder to trust than one that also says what was tried and how it ended.**
 
+### 8ht. `--adapt-min-gain 25` is +14.9% at 111K and byte-identical: the deeper cause under 8hq
+
+8hq attributed the deep prefill to 14,592 streamed expert reads and 105-166 s of host time, and 8hr showed the two
+documented remedies do not work.  **The engine's own startup output then said something that changes the reading:**
+
+    per-layer slots use each layer's blob: 24576 uniform slots (62.11 GiB) -> 24576 slots, 512 per layer
+    expert cache 24576 slots, 62.11 GiB of VRAM; policy is ... R4.2g PER-LAYER: each layer owns 512 slots
+    pre-filled 24576 of 24576 slots from the profile in 67.6 s (987 MB/s); slot 0 verified
+
+**The cache already holds every (layer, expert) pair** - 24,576 slots, 62.11 GiB of VRAM, all prefilled from the
+profile.  **So the 14,592 that "stream" are not missing from the cache; the adaptive tier is swapping them**, and
+that is what the host time measures.  **Which makes `--adapt-min-gain` the knob that matters** - the engine describes
+it as *"the adaptive tier swaps an expert in only when its decayed routing count beats the one it replaces by more
+than F (default 1.5; higher = fewer, surer swaps)"*:
+
+| 111K, `--adapt-min-gain` | the engine's GPU span | wall | streamed (host) |
+| --- | --- | --- | --- |
+| **1.5 (the default)** | 138,175.6 ms (803.3) | **188,414.6 ms (589.12)** | 14,592 (host 132,284.0 ms) |
+| 6 | 134,427.9 ms (825.7) | **181,692.5 ms (610.92)** | 14,592 (host 128,442.8 ms) |
+| **25** | **125,220.1 ms (886.4)** | **163,937.4 ms (677.08)** | 14,592 (host 118,871.1 ms) |
+
+**+14.9% at 111K, and the host time falls with it** (132.3 -> 118.9 s), which is what a swap-threshold should do.
+**It is also byte-identical**, verified where the swaps demonstrably happen rather than where they might not:
+
+| fingerprint | size | verdict |
+| --- | --- | --- |
+| 32K prompt, 200 tokens, `output  :` line | 827 bytes both | **identical** |
+| **111K prompt, 64 tokens** (host time 122,635 -> 109,185 ms, so swaps differ) | 292 bytes both | **identical** |
+
+**So it is the ninth accepted change and `start.sh` now carries `--adapt-min-gain 25` beside `--expert-cache-per-layer`.**
+**It is the first change of the session that moves criterion (4)'s deep rows**, and it was found by reading the
+engine's startup output rather than its help - the same lesson as 8ho, one level deeper.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
