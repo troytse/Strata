@@ -9129,5 +9129,40 @@ once.**  What 8i9 establishes is the production number itself (47.30 / 49.20), n
 **That leaves the decode with two levers, not three**: the pack's bit width (8gg, re-opened below) and a better
 drafter.  **The server layer is not one of them.**
 
+### 8i11. B re-opened and it is large: the 3.51-bpw pack is +18..35% under greedy, with a HIGHER acceptance
+
+8gg measured this pack at **+4.4%** on the production configuration and the acceptance *falling* 44.0% -> 39.3%, and
+that was recorded as "the acceptance eats the rest".  **Three paired reps an arm, production flags, 19K prompt, greedy
+400 tokens, the arms interleaved so drift hits both:**
+
+| rep | canonical (4.165 bpw) | q2k (3.51 bpw) | pair |
+| --- | --- | --- | --- |
+| 1 | 42.88 tok/s | **50.48** | **+17.7%** |
+| 2 | 39.88 | **50.89** | **+27.6%** |
+| 3 | 32.50 | **43.96** | **+35.3%** |
+| **median** | **39.88** | **50.48** | **+26.6%** |
+
+**And the acceptance does not fall - it rises**, with tokens a round rising too:
+
+| arm | drafts accepted | tokens a round |
+| --- | --- | --- |
+| canonical | 70.2 / 71.6 / 67.9% | **2.07** |
+| **q2k** | **74.8 / 74.8 / 72.8%** | **2.34** |
+
+**Why this is not a contradiction of 8gg**: that measurement used the **production sampling** (temperature 1.0), where
+the acceptance is ~44% for both packs and the drafter's yield is what limits the rate; **this one is greedy**, where
+it is ~70-75%.  **So the two are not comparable, and the decisive difference is the sampling mode - the same
+distinction 8hd and 8hu were about.**  What is comparable is inside this run, and it is consistent: **all three pairs
+favour the lower-bit pack.**
+
+**Two caveats that belong with the number.**  The third rep of both arms is markedly slower (32.50 and 43.96 against
+42.88/50.48 and 39.88/50.89) - **thermal drift through the sequence** - which is why the paired comparisons, not the
+single points, are the read.  And **a lower bit width is a quality trade**, which is the owner's call, not a
+measurement's: the decode gain is real and large, and what it costs is precision.
+
+**What it means for the criteria**: at 39.88 -> 50.48 on this prompt, the lower-bit pack would put the greedy agent-turn
+row from 49.20 to roughly 58-62 - **above halogen's published 55** - if the same ratio holds on that instrument.
+**That is the first measured configuration in this whole session that could cross that line.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
