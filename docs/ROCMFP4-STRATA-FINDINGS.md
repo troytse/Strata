@@ -9080,5 +9080,28 @@ clamps it if the memory genuinely is not there.
 is worth separating in the record, because the other nine each moved a number and this one only keeps a number from
 moving.
 
+### 8i9. The first production-path measurement of criterion (2): 47.30 sampled / 49.20 greedy
+
+Every number this document had for criterion (2) came from `tools/agent_turns_bench.py`, which starts its own server
+from `atb.json` and sends no `Authorization` header - so it could never talk to the production service, which requires
+the key.  **With the service now running the new configuration, the same 23 turns were posted straight to port 1989:**
+
+| mode, 23 real agent turns | production path | the harness | difference |
+| --- | --- | --- | --- |
+| production sampling + thinking on | **47.30 tok/s** | 49.3 | **-4.1%** |
+| greedy + thinking off | **49.20 tok/s** (40.80-57.00, accept 75.8%) | 51.7 | **-4.8%** |
+
+**So the production path is about 4% slower than the harness on the same workload**, and the harness figures this
+document has been quoting for criterion (2) are therefore slightly optimistic.  **Against halogen's published
+agent-turn figure of 55, the production path is at 86% sampled and 89% greedy.**
+
+**Why the 4% exists is not established here.**  The candidates are the Python `serve/server.py` layer doing the
+sampling on the host, `"parallel": 4` in the production config, and the fact that the harness's `atb.json` is not the
+same file as the production config - **and nothing in this session separates them.**  What is established is the
+number itself, measured the way the criterion asks (same load, wall clock, median over 23 turns).
+
+**Per-turn detail worth keeping**: the 2.33-3.50 tokens a step and 65-86% acceptance are consistent with the harness's,
+so the drafter behaves the same on both paths and the difference is in the step cost.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
