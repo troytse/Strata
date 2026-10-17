@@ -9103,5 +9103,31 @@ number itself, measured the way the criterion asks (same load, wall clock, media
 **Per-turn detail worth keeping**: the 2.33-3.50 tokens a step and 65-86% acceptance are consistent with the harness's,
 so the drafter behaves the same on both paths and the difference is in the step cost.
 
+### 8i10. 8i9's "-4% on the production path" was cross-run drift, and the config diff is what showed it
+
+8i9 measured the production service at 47.30 sampled / 49.20 greedy and compared it with the harness's 49.3 / 51.7,
+calling the difference a 4% production-path penalty.  **The config diff says the two configurations are almost
+identical** - `parallel` is the same, `env` is the same, `api_key`/`cwd`/`exe`/`port`/`log` differ only in path and
+auth, and `--expert-cache 24576` against `auto` reaches the same 24,576 slots.  **The one substantive difference was
+`--mtp-max-t 3`, which the production has and the harness does not.**
+
+**So it was tested directly** (same harness, same 23 turns, the cap added to the harness's own config):
+
+| arm | median |
+| --- | --- |
+| harness base, no `--mtp-max-t` | **46.6** |
+| harness with `--mtp-max-t 3` | **47.5** |
+
+**The cap does not cost anything** (it reads 1.9% higher, inside the noise), **and the harness's own base has now read
+46.6, 47.3, 47.5, 49.1, 49.2 and 49.3 across this session.**  The production's 47.30 sits inside that band.
+
+**So the honest correction is: there is no established production-path penalty.**  8i9 compared one production run
+against harness readings taken in other sessions, which is exactly the mistake 8hd and 8hv exist to prevent - **and
+the same mistake in a new place, because the production service is a different instrument and had only been read
+once.**  What 8i9 establishes is the production number itself (47.30 / 49.20), not a comparison.
+
+**That leaves the decode with two levers, not three**: the pack's bit width (8gg, re-opened below) and a better
+drafter.  **The server layer is not one of them.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
