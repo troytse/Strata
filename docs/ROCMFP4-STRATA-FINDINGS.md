@@ -8985,5 +8985,43 @@ changes how the draft is drawn, not how often it is accepted.**
 effect (8hd, 8hv, and this).  **The pattern is now the useful part: on the agent-turn instrument an arm-to-arm
 difference below ~4% cannot be claimed from one run per arm, however small the within-sweep repeatability is.**
 
+### 8i5. `--no-hit-poke` neutral, measured with the base bracketed on both sides
+
+8i4's lesson was that a +-3.8% cross-run spread can swallow a small effect, so this one was measured with the base
+**twice**, before and after:
+
+| arm | median | n |
+| --- | --- | --- |
+| base, before | **49.3** | 17 |
+| **`--no-hit-poke`** | **49.4** | 23 |
+| base, after | **47.7** | 23 |
+
+**49.4 sits inside the bracket 49.3/47.7, i.e. inside a 3.4% drift - so it is neutral.**  And the bracketing is the
+part worth keeping: **a single baseline of 49.3 would have read this as +3.6% and adopted it.**  That is the third
+settled negative in a row (8i3, 8i4, this), and it is why the container-side search is recorded as closed.
+
+### 8i6. The Phase-3 host guide was wrong in two ways, and the engine's own documentation is where the fix was
+
+8hk/8hn's item A gave `grubby` commands and halogen's `ttm.pages_limit=31457280`.  Reading `docs/STRIX_HALO.md` -
+**this engine's own Strix Halo document, which had not been opened all session** - shows both were wrong:
+
+> To let the GPU use most of a 128 GB machine the maintainers' box boots with
+> `ttm.pages_limit=29360128 ttm.page_pool_size=29360128` (a 112 GiB GTT; the default is about half of the RAM) and
+> `amd_iommu=off`; **both are host settings the engine does not need to run, only to have the room.**
+
+- **The parameters are the engine's four, not halogen's three**: `29360128` (112 GiB) rather than `31457280`
+  (120 GiB), plus `ttm.page_pool_size`, and **no `amdgpu.gttsize`** (which is not settable on kernel 7.0.0-38).
+- **The bootloader is UEFI + GRUB with `grubby` not installed**, so the procedure is `/etc/default/grub` +
+  `update-grub`, not `grubby --update-kernel`.
+
+**`PHASE3-HOST.md` is corrected and synced** (md5 `cc595797b2720dcf5f231653696bb464`), with the sed edit, the
+`update-grub` step, the post-reboot checks (`/sys/class/iommu` absent, `ttm.pages_limit` = 29360128, the VRAM
+carve-out unchanged), the falsification band (1,019-1,058) and the rollback.
+
+**And the same document answers the second half of the question**: *"Setup counts the GPU's memory as the BIOS
+carve-out plus the shared memory (the GTT pool) ... it changes no BIOS or kernel setting"* - **so this engine already
+treats the carve-out and the GTT pool as one budget, and the parameters raise the GTT half without the engine
+needing any change.**  That is why item C is about residency rather than about a mode switch.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
