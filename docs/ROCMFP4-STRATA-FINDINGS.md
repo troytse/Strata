@@ -9023,5 +9023,41 @@ carve-out plus the shared memory (the GTT pool) ... it changes no BIOS or kernel
 treats the carve-out and the GTT pool as one budget, and the parameters raise the GTT half without the engine
 needing any change.**  That is why item C is about residency rather than about a mode switch.
 
+### 8i7. The host-parameter experiment, run end to end: it costs 3-8x, and the mechanism is the expert cache
+
+8hn listed `amd_iommu=off` as the largest named item against criterion (1) - 13-16% of prefill on halogen's own
+table - and it was finally tested on this host, in four states, all with the same 8K prompt and the same engine.
+
+| state | `expert cache auto` | slots | 8K prefill |
+| --- | --- | --- | --- |
+| **original** | 89.53 GiB | 24,576 | **1,046.78** (three reps) |
+| `amd_iommu=off` **+** the two TTM parameters | 22.98 GiB | 8,823 | **311 - 408** |
+| the TTM parameters alone (IOMMU back on) | **22.98 GiB** | **8,823** | **126.59** |
+| **rolled back** | **90.37 GiB** | **24,576** | **1,088.32** (1,082.60 / 1,093.16) |
+
+**The third row is the separation experiment and it is the decisive one**: with the IOMMU restored and only the TTM
+parameters left, the cache is still 22.98 GiB - **so it is `ttm.pages_limit` / `ttm.page_pool_size`, not
+`amd_iommu=off`, that does the damage.**
+
+**The mechanism.**  `docs/STRIX_HALO.md` recommends `ttm.pages_limit=29360128 ttm.page_pool_size=29360128`
+("a 112 GiB GTT") **for a box whose BIOS carve-out is minimised, so the CPU side actually has ~112 GiB to back it**.
+This host presents **31.0 GiB** to the CPU and keeps **96 GiB** in the carve-out, so a 112 GiB TTM pool has no RAM
+behind it and **`device_free_bytes()` collapses from 89.53 GiB to 22.98 GiB** - **the expert cache drops from every
+one of the 24,576 (layer, expert) pairs to 183 a layer, and a 8K prompt then streams 19,232 of them (19 s of host
+time).**
+
+**What that means for the three criteria.**
+
+- **hazlogen's 13-16% does not transfer, and is negative here.**  The lever is real *for their configuration*, which
+  pairs it with the opposite carve-out; copying two of its four parameters onto this host costs 3-8x.
+- **The main variable for 8K prefill is how much of the expert set the cache holds**, not IOMMU and not the kernel
+  parameters: 24,576 resident gives ~1,047-1,088, 8,823 gives 311-408, and 8,823 on a cold page cache gives 127.
+- **And `--expert-cache auto` is a liability**, because it follows `device_free_bytes()` - which this experiment moved
+  by 4x through host state alone.  **The engine's own documentation already says setup writes a number rather than
+  `auto` for a model with a RAM budget; this is the measurement that says why.**
+
+**The rollback is exact** (cmdline back to `quiet splash`, `ttm.pages_limit` 4,060,558, IOMMU on) and the only
+deliberate difference left is a visible 5 s boot menu, which makes the next experiment reversible.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
