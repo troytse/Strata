@@ -9059,5 +9059,26 @@ time).**
 **The rollback is exact** (cmdline back to `quiet splash`, `ttm.pages_limit` 4,060,558, IOMMU on) and the only
 deliberate difference left is a visible 5 s boot menu, which makes the next experiment reversible.
 
+### 8i8. `--expert-cache` is now an explicit number, not `auto`: the tenth adopted change, and a drift guard
+
+8i7 moved `device_free_bytes()` by 4x through host state alone (90.37 -> 22.98 GiB), which took the cache from all
+24,576 (layer, expert) pairs to 183 a layer and 8K prefill from ~1,047 to 311-408 tok/s.  **That makes `auto` a
+liability rather than a convenience**, and the engine's own documentation already prefers a number for a model with a
+RAM budget.  So the production config now carries the full complement:
+
+| `--expert-cache` | sizing | three reps | byte-identity |
+| --- | --- | --- | --- |
+| `auto` | 90.37 GiB -> 24,576 slots | 673.23 / 955.46 / 1,087.05 | 446-byte `output  :` |
+| **`24576`** | 24,576 slots | **1,010.96 / 1,066.92 / 1,088.76** | **446-byte, identical** |
+
+**It is not a speed win** - both reach 24,576 slots here, and the explicit arm's tighter spread is the page cache
+warming, not the flag.  **It is a drift guard**: the number is this pack's complement (512 experts x 48 layers,
+62.11 GiB of VRAM), so a future host change cannot silently collapse the cache the way 8i7's did, and the engine
+clamps it if the memory genuinely is not there.
+
+**That is the tenth accepted change**, and the first adopted for robustness rather than for a measured gain - which
+is worth separating in the record, because the other nine each moved a number and this one only keeps a number from
+moving.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
