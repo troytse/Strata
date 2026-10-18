@@ -272,7 +272,10 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
         const float* yb = b.data() + (size_t) row_b(i) * N;
         double me = 0, mr = 0;
         for (int o = 0; o < N; ++o) {
-            if (!std::isfinite(ya[o])) throw std::runtime_error("a non-finite output");
+            if (!std::isfinite(ya[o])) {
+                std::printf("  non-finite at pair %zu row %zu o %d: %g\n", i, (size_t) row_a(i), o, (double) ya[o]);
+                throw std::runtime_error("a non-finite output");
+            }
             const double d = (double) ya[o] - yb[o];
             e2 += d * d;
             r2 += (double) yb[o] * yb[o];
