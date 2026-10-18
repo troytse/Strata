@@ -2782,6 +2782,47 @@ __global__ void rocmfpx_family_kernel(const uint8_t* __restrict__ w, const Q81Bl
     if (lane == 0) y[(size_t) col * n_out + row] = s;
 }
 
+// The family dot with the type as a compile-time constant: rocmfpx_format's and rocmfpx_code_value's
+// switches fold away while the arithmetic and the launch geometry stay the family kernel's.  This is
+// the low-risk way to speed up the family's other types (8i15: moving type 104 to small_mmvq with an
+// ALU expansion in front of the DP4A was 33% slower, so its geometry, not the switch, is what suits it).
+template<int TY>
+__device__ __forceinline__ float rocmfpx_block_dot_t(const uint8_t* __restrict__ blk,
+                                                     const Q81Block* __restrict__ x) {
+    RocmFpxFormat f{};
+    rocmfpx_format(TY, f);
+    const int8_t* q8 = reinterpret_cast<const int8_t*>(x->qs);
+    const float d8 = __half22float2(x->ds).x;
+    if (f.scales == 1) {
+        int s = 0;
+#pragma unroll
+        for (int i = 0; i < 32; ++i) s += rocmfpx_code_value(TY, rocmfpx_block_code(blk, f, i)) * (int) q8[i];
+        return d8 * rocmfp4_scale(blk[f.qs_bytes]) * (float) s;
+    }
+    int s0 = 0;
+    int s1 = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s0 += rocmfpx_code_value(TY, rocmfpx_block_code(blk, f, i)) * (int) q8[i];
+#pragma unroll
+    for (int i = 16; i < 32; ++i) s1 += rocmfpx_code_value(TY, rocmfpx_block_code(blk, f, i)) * (int) q8[i];
+    return d8 * (rocmfp4_scale(blk[f.qs_bytes]) * (float) s0 +
+                 rocmfp4_scale(blk[f.qs_bytes + 1]) * (float) s1);
+}
+
+template<int TY>
+__global__ void rocmfpx_family_kernel_t(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                        float* __restrict__ y, int nb, int bb, int n_out) {
+    const int row = blockIdx.x, col = blockIdx.y;
+    if (row >= n_out) return;
+    const int lane = threadIdx.x;
+    const uint8_t* wr = w + (size_t) row * nb * bb;
+    const Q81Block* xc = x + (size_t) col * nb;
+    float s = 0.0f;
+    for (int b = lane; b < nb; b += WARP) s += rocmfpx_block_dot_t<TY>(wr + (size_t) b * bb, xc + b);
+    s = warp_sum(s);
+    if (lane == 0) y[(size_t) col * n_out + row] = s;
+}
+
 void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_1, float* y,
                                 int n_in, int n_out, int ncols, void* stream) {
     validate_shape(n_in, ncols, 32);
@@ -2794,8 +2835,23 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     if (!rocmfpx_format(type, f)) throw std::invalid_argument("not a ROCmFPX family type");
     const int bb = f.qs_bytes + f.scales, nb = n_in / 32;
     const dim3 grid((unsigned) n_out, (unsigned) ncols);
-    rocmfpx_family_kernel<<<grid, WARP, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<const uint8_t*>(weights), static_cast<const Q81Block*>(x_q8_1), y, type, nb, bb, n_out);
+    // The type as a compile-time constant: the format and codebook switches fold, the geometry does not
+    // change.  Unknown types keep the runtime kernel (the family is closed, so this is a safety net).
+    const uint8_t* wp = static_cast<const uint8_t*>(weights);
+    const Q81Block* xq = static_cast<const Q81Block*>(x_q8_1);
+    const cudaStream_t st = static_cast<cudaStream_t>(stream);
+    switch (type) {
+    case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_kernel_t<104><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 110: rocmfpx_family_kernel_t<110><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 111: rocmfpx_family_kernel_t<111><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    default:
+        rocmfpx_family_kernel<<<grid, WARP, 0, st>>>(wp, xq, y, type, nb, bb, n_out); break;
+    }
     launch_check();
 }
 
