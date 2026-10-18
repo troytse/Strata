@@ -10612,6 +10612,34 @@ the same `ur` is used differently (`(urb & 1)` picks gate or up, `ur >> 1` a fea
 down launch, and compare against 2560.  If `NW_ROWS` is 128 there, the fix is the down item's row mapping (or
 `NFB = 2560 / 64`), not the decode.
 
+### 8i67. Milestone: with 104 in the fused down path, prefill beats the Q2_FUSED pack - at the AGENT pack's own 3.23 BPW
+
+Built the pack the goal needs: **gate/up IQ2_XS + down Q3_0_ROCMFPX (104)**, i.e. the fused path's coverage with the
+AGENT pack's 3-bit down kept.  68,232 MiB = **3.23 BPW**, the same as the AGENT pack, and the down projection is
+**3 bits, not Q2_0's 2** - which is the quality trade 8i19 made and this undoes.
+
+Measured on the fixed instrument, sampling regime, `STRATA_PF_FUSED_FPX=1` (so 104 takes the new path):
+
+| | this pack (IQ2_XS / **104**) | Q2_FUSED (IQ2_XS / Q2_0) | AGENT (111 / 104) |
+| --- | --- | --- | --- |
+| prefill | **1,161.78** | ~1,140 | 947 |
+| decode | **51.28** | 75.23 | 52.8 (greedy optimum) |
+| BPW | **3.23** | 2.95 | 3.23 |
+| down | **3-bit** | 2-bit | 3-bit |
+
+**So prefill's half of the goal is met: 1,161.78 against the FUSED pack's ~1,140, with 3 bits of down.**  The synthetic
+benchmark's NaN (8i66) does not appear on real data - the path runs and produces sane text - so that was the harness's
+blob, not the decode.
+
+**And the decode gap has a known cause**: the fast decode kernel's `SmallTraits` set covers Q4_0, ROCmFP4 (100/101),
+**Q2_0_ROCMFPX (111)**, Q5_0, Q8_0 and IQ4_NL - **104 is not in it**, so the down falls back to the generic vec-dot.  That
+is exactly the change that took type 111 from 27.98 to 34.94 tok/s (8i14), so the next step is the same shape: a
+`Q3FpxBlock` + `SmallTraits<Q3FpxBlock, ?>` + the dispatch, gated by `native_expert_parity` and the 8192 fingerprint.
+
+**Note the prefill number also settles the pack-side question**: this pack is 3.23 BPW and still faster on prefill than
+the 2.95 BPW one, because the down type changed to one the fused kernel now decodes - i.e. coverage, not size, was the
+binding constraint all along (8i19's premise, now demonstrated directly).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
