@@ -10129,3 +10129,15 @@ honest claim is the median: **prefill 1,138.05, -5.2% from the 1,200 target rath
 
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
+
+**8i47 correction, five reps later.**  The three-rep median above (1,138.05) was itself still moving: five reps of
+the same configuration read **1,150.19 / 1,143.43 / 1,157.43 / 1,147.95 / 1,133.69**, i.e. **median 1,147.95 with a
+2% spread** - and decode 63.23 / 63.43 / 63.26 / 63.41 / 63.39.  **So `--no-prefill-borrow` is worth 1,148 against
+the 1,109.51 the borrow-on configuration measured, +3.5%, and the 1,200 target is -4.3% away rather than -7.5%.**  A
+single earlier run of 1,153.09 was not the outlier it looked like; the whole distribution had moved up.
+
+**And a methodological note this exposed**: the earlier A/Bs in this line ran base first and the variant second, so a
+machine that drifts upward over a session makes the first arm look best.  With a 2% spread inside one arm and a
+session-long drift of several percent, the ±1% claims in 8i22-8i34 should be read as "inside the noise" (which is how
+they were reported) and only the larger effects - 8i19's +16%, 8i23's +47%, 8i47's +3.5% - are safe.  **Future A/Bs in
+this line must interleave arms, as 8i11 and 8i17 did for the packs.**
