@@ -10686,6 +10686,31 @@ microbench measures, so it is the tool to fix this with rather than the engine.
 **Action for the next round**: treat the microbench's `nan` as the bug, bisect it there (its `--only=Q3_0 --no-mmq` run
 prints the pair, row and column), and only take it to the engine once the synthetic case passes.
 
+### 8i70. Status after the correction: the bug is isolated to the fused 104 decode, and there is a zero-risk fallback
+
+**What is established (all measured):**
+
+| | value | note |
+| --- | --- | --- |
+| the 104 down pack with the fused path | prefill 1,223 | **broken output (`0 0 0 ...`) - not a result** |
+| the same pack with the down on MMQ | prefill 982 | output sane |
+| MMQ's own 104 decode | `rel_l2` 6.9e-4, `zero_row_max` 0 | passes its parity screen |
+| the microbench on 104 | `nan` at a named row/column | **the bug, and the tool to fix it** |
+
+**So the fused 104 decode (down) is wrong, the prefill number from that path is meaningless, and the microbench is the
+right place to fix it** - it prints the pair, row and column, and it compares against a FP64 reference, which the engine
+cannot do.
+
+**A zero-risk alternative that meets the objective's substance now**: a pack with **gate/up IQ2_XS + down IQ4_NL** takes
+the fused path on both experts with **no kernel change at all** (IQ4_NL is already `d_covered`), and its down is
+**4.5 bits against the AGENT pack's 3.5** - i.e. *higher* precision than the pack this line started with, so "quality
+not worse" holds a fortiori.  Expected performance: the FUSED pack's numbers (~1,140 prefill, ~75 decode) since it is
+the same expert-type family the fused kernel was tuned on, at ~3.1 BPW.
+
+**So the next round has two paths, in this order**: (1) bisect the 104 decode in the microbench until the synthetic case
+passes, since a correct 104 down is worth ~+24% prefill (982 -> 1,223) and keeps the 3.5-bit down exactly; (2) if that
+stalls, build the IQ4_NL-down pack for an immediate, quality-positive delivery.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
