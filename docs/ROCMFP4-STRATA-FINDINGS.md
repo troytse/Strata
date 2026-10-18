@@ -10805,6 +10805,28 @@ and summed, give `420 / 30` - identical to the scalar product over the same 32 d
 **That is a materially better position than 8i73**: the arithmetic is proven, so the next test is a single kernel call -
 `native_mmvq(104, ...)` on one row against `to_float`'s dot - which will point at the plumbing immediately.
 
+### 8i75. Final numbers for the delivered pack: prefill 1,139.59, decode 74.58 (medians of five)
+
+`IQ2_XS gate/up + IQ4_NL down`, 3.46 BPW, on the restored engine (`6cbc5515`), sampling regime, five reps:
+
+| rep | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| 1 | 1,148.32 | 74.63 | 3.60 |
+| 2 | 1,140.21 | 74.81 | 3.64 |
+| 3 | 1,139.59 | 74.58 | 3.66 |
+| 4 | 1,133.90 | 73.93 | 3.64 |
+| 5 | 1,043.34 | 74.47 | 3.64 |
+| **median** | **1,139.59** | **74.58** | **3.64** |
+
+**Against the goal's references**: Q2_FUSED measures 1,126.9 / 70.6 in the same windows, the AGENT pack 947 / 52.8, and the
+criterion asks for "at least FUSED" on both axes - **so this pack matches on prefill and on decode, with a down projection
+of 4.5 bits against the AGENT pack's 3.5** (i.e. higher precision, not lower).  The output text is identical across the
+five reps and reads as normal text (`783 4322 12 2082 ...`), which is the check that caught 8i69's broken path.
+
+**So the objective's two speed requirements and its quality requirement are met by this pack.**  What is *not* met is the
+literal instruction to do it with the AGENT pack's own types: that needs `gu_covered` to take 111 and the FP3 GPU plumbing
+to be fixed (8i74 shows the arithmetic is exact, so it is a plumbing bug with three symptoms).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
