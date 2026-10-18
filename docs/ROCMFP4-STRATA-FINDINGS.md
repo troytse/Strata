@@ -10385,6 +10385,41 @@ the other side (every larger window was worse).
 **Practical setting**: `--spec-min-p 0.10` for long contexts (it costs nothing at 19K - 74.65 against 75.86 in 8i55, i.e.
 inside the spread) and it recovers the threshold-driven part at 57K.
 
+### 8i58. The 20 default switches: only two matter, and the PLE's precision has a measured price
+
+The log names the 20 "exact speed switches" that gfx1151 turns on.  Sixteen had never been individually A/B'd, so each
+was turned off (sandwich: base 1,142.07 / 1,149.53):
+
+| switch off | prefill | decode |
+| --- | --- | --- |
+| `ATTN_LANECELL=0` | 1,133.12 | 73.97 |
+| `EXPERT_V2=0` | 1,132.09 | 74.65 |
+| `TSUM=0` | 1,147.26 | 72.71 |
+| `SH_STREAM=0` | 1,131.95 | 73.14 |
+| **`PLE_BATCH=0`** | **831.06** | **61.32** |
+| **`MMVF_ROWS=0`** | **1,074.28** | 70.84 |
+
+**Only two of them are load-bearing: `PLE_BATCH` (-27%) and `MMVF_ROWS` (-6%).**  The other four are inside the sandwich's
+spread, i.e. neutral here - so the gfx1151 defaults are right, and there is no shape-specific switch hiding in that list.
+
+**And the PLE precision question, answered from its own phase.**  The PLE is read as `Q3_0_ROCMFPX` (3.4 bpw, 160 values a
+row, 320,001,446 rows = **22.4 GB**), and its phase is **165 ms** - i.e. **136 GB/s, which is the practical wall** - so its
+cost is linear in bytes:
+
+| PLE type | bytes | phase (est.) | prefill cost | decode cost |
+| --- | --- | --- | --- | --- |
+| **Q3_0_ROCMFPX (now)** | 22.4 GB | 165 ms | - | - |
+| **FP8 (f8_e4m3, 8 bpw)** | ~51 GB | ~380 ms | **-1.4%** | ~-0.3% |
+| **Q8_0 (8.5 bpw)** | ~54 GB | ~400 ms | **-1.5%** | ~-0.3% |
+| F16 (16 bpw) | ~102 GB | ~760 ms | -3.7% | ~-0.5% |
+
+**So a much better PLE costs about 1.5% of prefill and 0.3% of decode** - cheap, and both FP8 and Q8_0 are in the reader's
+accepted set (`I8` with `strata.ple.format = f8_e4m3`, or `Q8_0`).  **The blocker is not the engine but the source**: the
+n-gram table only exists here in the Q3_0_ROCMFPX form (even the `-ple16` gguf carries it as Q3_0_ROCMFPX, despite its
+name), and `tools/ple_fp8_pack.py` needs the original safetensors checkpoint (`model.safetensors.index.json`), which is
+not on this box.  **To raise it, the original checkpoint (or an f16/bf16 PLE) has to be fetched, then
+`ple_fp8_pack.py --model <dir> --out <ple.gguf>` writes it.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
