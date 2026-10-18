@@ -10588,6 +10588,30 @@ each launch covers and diff against the batch's routed rows.
 **State: implemented, compiles clean (`d216d0cc` -> `6cbc5515`, then two more builds), `per16` fixed, gate still red at
 the unwritten row.  Nothing of this is in the default path (it is behind `STRATA_PF_FUSED_FPX`).**
 
+### 8i66. 104 in the fused down path, part 3: K16 is not it, and the row count points at NFB vs ur
+
+**K16 ruled out.**  With `per16(104)` false the unwritten-or-NaN count was identical (1314 of 2560), so the two-scale
+epilogue path is not the failure - and `per16` for 104 is restored, since a scale per 16 values is a property of the
+block format either way.
+
+**The diagnostic that did narrow it**: the benchmark's sentinel is 0xff ("an unwritten row is NaN"), which cannot tell an
+unwritten row from a computed NaN, so the useful part is the *count and pattern* - **1314 of 2560 routed rows**, spread
+across experts (9 of expert 0's rows), not a contiguous tail.
+
+**And there is a quantitative coincidence worth checking first**: in the down path
+
+    wrow = blob + geo.down_off + (rbase + ur) * geo.d_row;     rbase = fb * NW_ROWS;   ur = tid >> 1  (0..63 at 128 threads)
+    NFB  = 2560 / NW_ROWS
+
+so if a work item has `NW_ROWS = 128`, its threads address only 64 of the item's 128 weight rows, while `NFB = 20`
+items cover 20 x 64 = **1280 of 2560 columns - half**, which is the shape of the observed 1314.  For the gate/up path
+the same `ur` is used differently (`(urb & 1)` picks gate or up, `ur >> 1` a feature pair), which is consistent with
+128 rows; the down path's use may simply be the one that assumes `NW_ROWS = 64`.
+
+**So the next measurement is one line**: print `pick_ww`, `NW_ROWS`, `NFB` and the row range each item covers for the
+down launch, and compare against 2560.  If `NW_ROWS` is 128 there, the fix is the down item's row mapping (or
+`NFB = 2560 / 64`), not the decode.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
