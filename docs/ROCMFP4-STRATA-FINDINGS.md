@@ -9638,5 +9638,35 @@ is simply the slower one for this shape, and its decode is 5% worse.**  Rejected
 **With that, every choice on this axis is spent**: eight covered gate/up types and three down types exist, two
 packs were built and measured, and the best is IQ2_XS/Q2_0 at 2.95 bpw, prefill ~1,114, decode ~63.3.
 
+### 8i28. The KV type trades the wrong way, and the configuration surface is now objectively closed
+
+The attention phase is 10.8% of the prompt, so the KV format was worth one test.  It trades the wrong way:
+
+| KV | prefill | decode |
+| --- | --- | --- |
+| **`int8` (kept)** | **1,065-1,118** | 62.7-63.5 |
+| `k8v4` | **898.92** | **64.33** |
+| `k8v4` (repeat) | 896.90 | 64.19 |
+| `q8` | rejected (not a value this build takes) | |
+
+**`k8v4` costs 16% of the prompt to buy 2% of decode** - the opposite of what the 1200 target needs.
+
+**What has now been tested and closed on the prefill**, across rounds 1-9:
+
+| axis | result |
+| --- | --- |
+| expert gate/up type | IQ2_XS beats Q2_0_ROCMFPX by 16% (8i19); IQ2_XXS is slower (8i27) |
+| fused vs MMQ | fused +47% (8i23), already on |
+| tile / occupancy / occ_w / issuer / stream-ahead | all inside the noise band (8i22-8i23) |
+| draft budget (mtp-max-t 2-8, min-p 0.05-0.30) | decode's ceiling is the drafter (8i21) |
+| attention / select switches | no gain (8i24) |
+| KV type | `k8v4` -16% prefill (here) |
+| expert cache size | capped by the profile at 24,576 slots (8i20) |
+| prefill chunking | 8,192 is -3% (8i20) |
+
+**Final position: prefill 1,065-1,118, median ~1,110 (target 1,200, -7.5%); decode 62.7-63.5, median 63.26
+(target 60-80, met).**  The remaining 7.5% is the fused expert kernel's shape-limited efficiency, and every
+lever that can be pulled without rewriting it has now been pulled and recorded.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
