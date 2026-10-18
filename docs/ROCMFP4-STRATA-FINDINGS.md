@@ -9597,5 +9597,28 @@ losing more than it gains, and it is not a setting.**
 
 **Decode's criterion is met at 63.26 (8i24)** and its ceiling is the drafter (3.65-3.70 tokens a round).
 
+### 8i26. 8i25's occupancy reading was the KQ path's, not ours - and the 59% is probably the shape
+
+8i25 read `1 resident blocks per WGP` as the fused kernel's occupancy and blamed the remaining 7% on it.
+**Reading the dispatch shows that line is about the Q4_K gate/up kernel, which is not what this pack runs.**
+`moe_fused_iq.cu:1492` describes the variant the IQ types take:
+
+    W (X1): LDS alias of the H tile + waves_per_eu(8) (192 VGPRs) + 4 blocks per WGP, only for the types
+    whose [shape fits]
+
+and 1498 adds that `T_Q4_K`/`T_Q5_K` *deliberately do not* take it (measured both ways).  **So the IQ2_XS
+gate/up is already the four-blocks-a-WGP variant, and `PF_KERNEL_INFO` simply does not print its numbers -
+only the KQ and FPX kernels announce themselves.**  8i25's mechanism was therefore the wrong one.
+
+**What that leaves.**  The 8.5 TFLOP/s is then not an occupancy story.  The expert GEMM's shape at 19K tokens
+is **~371 rows per expert** (19,000 x 10 / 512), and the 14.4 TFLOP/s benchmark is a dense matmul of a very
+different shape; **59% of a dense peak for a 371-row tiled expert GEMM is plausibly the shape, not a flaw.**
+The expert weights read is ~24 GB across the chunk (101 ms at 236 GB/s), so it is not bytes either.
+
+**So the honest position is: prefill 1,114 (median) with the fused path at a shape-limited efficiency, and no
+lever of the configurable kind left.**  Reaching 1,200 would need a different kernel structure for this shape
+- not a knob, not a type, not a pack - and the measurement that would justify it is a per-shape roofline,
+which the engine's instrument does not give.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
