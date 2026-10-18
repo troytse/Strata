@@ -9221,5 +9221,37 @@ prerequisite was missing, `git fetch` failed, and the `&&` chain swallowed it - 
 and the md5 never moved.  **Cut the bundle from the other side's actual HEAD and assert the file content
 arrives before building.**  And `ccache` was not the cause here, but the md5 check is what caught both.
 
+### 8i14. Type 111 was occupancy-bound, not arithmetic-bound: the small_mmvq path is +22%
+
+8i12 left the type-111 kernel at 27.98 tok/s against UD's 51.10, with the arithmetic ruled out (the
+shared-table expansion moved +2%) and the launch count ruled out (four rows a launch moved nothing).
+**What was left is occupancy**: my kernel was one warp a block accumulating serially, while every other
+small type in the engine goes through `native_small_mmvq_kernel` / `native_mmvq_multi_kernel`, which
+pack four warps and four rows a warp.
+
+**`Q2FpxBlock` now has that path**: a `small_q8_dot` overload plus `SmallTraits<Q2FpxBlock, 2>` (Qi = 2,
+so a whole 32-value block is one thread's work and `kqs` is 0), and the launcher calls
+`small_mmvq<Q2FpxBlock, 2>`.  Two builds were needed - the first failed on the undefined
+`SmallTraits<Q2FpxBlock>`, which is the template the path is specialised through.
+
+**Measured, two reps an arm, same instrument:**
+
+| arm | decode | tokens a round |
+| --- | --- | --- |
+| AGENT, family kernel | 21-23 | 2.2 |
+| AGENT, own kernel + four rows | 27.98 | 2.00 |
+| AGENT, own kernel + shared lookup table | 28.5 | 2.00 |
+| **AGENT, small_mmvq path** | **34.94 / 34.82** | **3.23 / 3.27** |
+| UD-Q2_K_XL | 48.9-51.1 | 2.40 |
+
+**The parity gate still passes with the same numbers** (`cpu-gpu 2.20e-07`, unchanged), so the +22% is the
+scheduler, not a different computation.  **The tokens a round moving 2.00 -> 3.23 is the interesting
+side effect**: with the verify faster the drafter's budget goes further, so part of the gain is the
+window accepting more, not only the window being shorter.
+
+**Cumulative from the family kernel: 21.15 -> 34.9, +65%.**  The remaining gap to UD is 1.4x, and the
+next target is the other slow decoder in this pack: `Q3_0_ROCMFPX` (type 104) is 25.6% of its
+parameters and still goes through the family kernel's runtime switch - the same recipe applies.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
