@@ -804,6 +804,27 @@ __device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk
                                       rocmfp4_scale(blk[9]) * (float) sumi1);
 }
 
+// The same dot in native_small_mmvq_kernel's form (Qi = 2 means one thread covers a whole 32-value
+// block, so `iqs` is always 0).  This is the path the IQ and ROCmFP4 blocks take, with four warps and
+// four rows a warp for latency hiding; the single-warp kernel above measured 28 tok/s against 51 for
+// UD, and the decode arithmetic was ruled out byte for byte, so the occupancy is what is left.
+__device__ __forceinline__ float small_q8_dot(const Q2FpxBlock* __restrict__ w,
+                                              const Q81Block* __restrict__ x, int iqs) {
+    (void) iqs;
+    const int* q8 = reinterpret_cast<const int*>(x->qs);
+    const int v0 = load_int_b2(w->qs, 0);   // codes 0..15
+    const int v1 = load_int_b2(w->qs, 1);   // codes 16..31
+    int sumi0 = 0;
+    int sumi1 = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        sumi0 = STRATA_DP4A(q2fpx_codebook_pack4((v0 >> (8 * i)) & 0xff), q8[i], sumi0);
+        sumi1 = STRATA_DP4A(q2fpx_codebook_pack4((v1 >> (8 * i)) & 0xff), q8[4 + i], sumi1);
+    }
+    return __half22float2(x->ds).x * (rocmfp4_scale(w->e[0]) * (float) sumi0 +
+                                      rocmfp4_scale(w->e[1]) * (float) sumi1);
+}
+
 __device__ __forceinline__ float small_q8_dot(const Q50Block* __restrict__ w,
                                              const Q81Block* __restrict__ x, int iqs) {
     int sumi = 0;
@@ -2790,10 +2811,7 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    const dim3 grid((unsigned) ((n_out + 3) / 4), (unsigned) ncols);
-    q2fpx_mmvq_kernel<<<grid, WARP, 0, static_cast<cudaStream_t>(stream)>>>(
-        static_cast<const uint8_t*>(weights), static_cast<const Q81Block*>(x_q8_1), y, n_in / 32, n_out);
-    launch_check();
+    small_mmvq<Q2FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
