@@ -9757,5 +9757,31 @@ the concrete limit: not a missing knob (8i28 closed those), not a missing type (
 formula (8i31) - a missing instrument.  Without it, any change to that kernel's inner loop is a blind edit to
 the one path worth +47% over MMQ, and that trade is not one to make blind.
 
+### 8i33. The microbench refutes 8i22/8i31: the expert kernel is at ~18.5 TFLOP/s, above the dense reference
+
+8i32 said the only way forward was a profile of the fused kernel at this shape, and that the tree's benchmark was
+CUDA-gated and stopped at 8,192 tokens.  **The target was added to the HIP build (`CMakeLists.txt`, next to
+`hip_prefill_hcd_exact_parity`), and its `--chunks=` takes 19,000.**  One layer, top 10 over 512 experts, 19,000
+tokens (**~371 rows an expert**), milliseconds:
+
+| pair | MMQ | fused | ratio |
+| --- | --- | --- | --- |
+| **IQ2_XS / Q2_0 (the pack)** | 141.96 | **~99.3** | 1.37-1.44x |
+| IQ2_XXS / Q2_0 | 127.32 | **90.44** | 1.41x |
+| IQ2_S / Q2_0 | 141.96 | 98.71 | 1.44x |
+| IQ3_S / IQ4_NL | 135.76 | 94.96 | 1.43x |
+| IQ3_XXS / IQ4_NL | 134.67 | 93.34 | 1.44x |
+
+**The arithmetic that matters**: one layer is ~1.87 TFLOP (190,000 expert-rows x 9.83 MFLOP), so 98.7 ms is
+**18.9 TFLOP/s** - and the engine's whole expert path is 89.6 TFLOP in 4,895 ms = **18.3 TFLOP/s**, the same
+number.  **That is *above* the 14.4 TFLOP/s dense benchmark this line had been calling the peak.**
+
+**So 8i22's "59% of peak" and 8i31's "needs 76%" were both wrong**, and wrong the same way: the FLOP count behind
+them took only the gate/up term and not the down, so the kernel was being measured against a target it already
+beats.  **The expert path is not where the last 9% is.**  What is left is the other 70% of the prompt: hc read
+1,379, gdn 1,753 + recurrence 960 + out proj 961, qsa attn 1,822 + proj 1,155 + select 542, combine 1,766,
+router 644 - all of them measured identical between the fused and MMQ runs (8i31), i.e. none of them is the
+expert path and none of them has been attacked yet.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
