@@ -9253,5 +9253,32 @@ window accepting more, not only the window being shorter.
 next target is the other slow decoder in this pack: `Q3_0_ROCMFPX` (type 104) is 25.6% of its
 parameters and still goes through the family kernel's runtime switch - the same recipe applies.
 
+### 8i15. The same recipe on type 104 is a REGRESSION (34.9 -> 23.3), reverted
+
+8i14's recipe was applied to `Q3_0_ROCMFPX` (type 104, 25.6% of the pack): `Q3FpxBlock`,
+`q3fpx_expand4` (the 3-bit stream does not line up with bytes, so the codes are pulled out
+arithmetically), `SmallTraits<Q3FpxBlock, 2>` and `small_mmvq<Q3FpxBlock, 2>`.
+
+**It is numerically right** - the gate says `synthetic q3_0_rocmfpx/q3_0_rocmfpx ... cpu-gpu 1.99e-07
+ok`, the same number through both the new path and the family kernel - **and it is 33% slower**:
+
+| arm | decode | tokens a round |
+| --- | --- | --- |
+| AGENT, type 111 on small_mmvq (8i14) | **34.94** | **3.23** |
+| AGENT, + type 104 on small_mmvq | **23.29** | **1.03** |
+| UD-Q2_K_XL | 50.7 | 2.40 |
+
+**Why**: type 104's tensors are the trunk's and the attention's - read on every token - and the
+arithmetic expansion costs about 200 instructions a block (twelve byte loads and eight `expand4` calls
+of four 3-bit codes each), against the 2-bit type's eight table lookups.  **The tokens-a-round collapse
+from 3.23 to 1.03 says the same thing from the other side**: the verify got slow enough that the
+drafter's budget went with it.
+
+**Reverted** (the revert is a commit of its own, so the type-111 work stays).  **The A/B is the point:
+the same recipe is +22% on a type whose codes are byte aligned and -33% on one whose are not.  What type
+104 needs is a compile-time decoder in the family kernel's own geometry** - the runtime `type` switch
+folded away without restructuring the arithmetic - **not the small_mmvq path with an ALU expansion in
+front of the DP4A.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
