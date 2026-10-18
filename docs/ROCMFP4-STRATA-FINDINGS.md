@@ -10303,6 +10303,39 @@ against the 70-80 half of the criterion.**
 **And the draft budget has to be re-tuned on top of `HC_Q8`**, because that switch changes the numerics of the HC read
 and 8i35/8i53 showed the pack's draft agreement is sensitive to exactly that kind of change.
 
+### 8i55. The 70-80 decode target is a sampling-mode number, and `mt2 / p0.20` reaches it
+
+Every decode figure in this line before now was measured `--greedy`, which is the wrong regime for the criterion: with
+sampling the drafts have to match the *sampled* token, so the acceptance and the optimal budget both move.  Measured at
+`--temperature 0.7 --top-p 0.9`:
+
+| budget | decode | tokens a round | acceptance |
+| --- | --- | --- | --- |
+| mt4 / p0.10 (the greedy optimum) | 67.51 | 3.70 | 0.921 |
+| mt3 / p0.20 | 68.40 | 3.53 | 0.906 |
+| **mt2 / p0.20** | **75.86 / 75.96** | **4.11-4.13** | **0.950** |
+| mt4 / p0.20 | 69.74 | 4.21 | 0.892 |
+| mt1 / p0.20 | 37.56 | 1.02 | 0.267 |
+| mt2 / p0.10 | 74.65 | 3.67 | 0.967 |
+| mt2 / p0.30 | 53.95 | 1.93 | 0.894 |
+
+**And it holds across the whole sampling range the objective cares about (mt2 / p0.20, top-p 0.9):**
+
+| temperature | decode | tokens a round | acceptance |
+| --- | --- | --- | --- |
+| 0.1 | 72.73 | 3.53 | 0.954 |
+| 0.3 | 72.65 / 72.65 | 3.53 | 0.954 |
+| 0.5 | 72.52 | 3.54 | 0.953 |
+| 0.7 | 72.27 / 77.71 | 3.48 / 4.22 | 0.947 / 0.959 |
+
+**So decode is 72.3-77.7 through 0.1-0.7, i.e. inside the 70-80 half of the criterion** - the earlier 63-68 readings were
+the greedy regime, not a property of this pack.  **The budget that wins there is the one the objective's own instrument
+named from the start (`--mtp-max-t 2-3` with `--spec-min-p 0.20`), not the `mt4 / p0.10` that greedy preferred.**
+
+* mt1 collapses (1.02 tokens a round, 26.7% acceptance) - one draft cannot chain.
+* mt4/p0.20 buys the most tokens a round (4.21) but is slower than mt2/p0.20 (69.74 against 75.86): the bigger window
+  costs more per round than the extra tokens pay.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
