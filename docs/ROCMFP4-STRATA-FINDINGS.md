@@ -9737,5 +9737,25 @@ dense peak**.
 the integer-dot peak.**  Nothing else in the prompt path is worth 7.5%, and the second-largest lever (attention,
 11.1%) is already the fast path (8i24's old path is -17%).
 
+### 8i32. The one microbenchmark for this kernel is CUDA-only and does not cover our shape
+
+8i31 reduced the remaining 9% to one number: the fused expert kernel at 8.2 TFLOP/s (57% of the 14.4 TP/s dense
+peak) and a 1,200 target needing 10.9 TFLOP/s (76%).  The engine does ship a microbenchmark for exactly this
+kernel, `tests/cuda/prefill_fused_iq_test.cpp` - a double-precision reference plus a timing part "at the
+engine's chunks (2048, 3584, 8192 tokens; 512 experts, top 10)" for IQ2_XS, IQ3_XXS and IQ3_S.
+
+**Two reasons it cannot answer the question:**
+
+* **It is inside `if(STRATA_NATIVE_EXPERTS)` and `if(STRATA_ENABLE_CUDA)`**, so a HIP build generates no such
+  target - `ninja -t targets` has none even with `-DSTRATA_BUILD_TESTS=ON` in the cache.
+* **Its shapes stop at 8,192 tokens**, which is ~160 rows per expert at top-10 over 512 experts.  **Our prompt is
+  19,000 tokens = ~371 rows per expert**, more than twice the largest shape the benchmark times - and rows per
+  expert is the variable the kernel's work-item shape keys on.
+
+**So the last 9% needs a profile of this kernel at this shape, and nothing in this tree provides one.**  That is
+the concrete limit: not a missing knob (8i28 closed those), not a missing type (8i19/8i27), not a missing
+formula (8i31) - a missing instrument.  Without it, any change to that kernel's inner loop is a blind edit to
+the one path worth +47% over MMQ, and that trade is not one to make blind.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
