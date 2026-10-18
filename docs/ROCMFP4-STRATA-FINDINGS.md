@@ -10127,6 +10127,27 @@ cache is worth something here.  Three reps an arm confirm it:
 highest prefill figure anywhere in this document (8i38).**  The spread is still the ~4% this instrument shows, so the
 honest claim is the median: **prefill 1,138.05, -5.2% from the 1,200 target rather than the -7.5% it was.**
 
+### 8i48. `--no-pool` is incompatible with `--spec`, and the instrument drifts ±6% within an hour
+
+The reasoning behind 8i47's +3.5% (a memory-reservation change helped) suggested the other reservation switch,
+`--no-pool`.  It does not work here:
+
+    experts streamed 24576 (0 by DMA, host 17124.7 ms), resident 0
+    prefill 18999 tokens in 18852.3 ms (1007.8 tok/s)
+    --spec needs the device residency table (--expert-profile, --expert-cache and the token graph)
+
+**Without the pool every expert streams from the host (24,576 of them, 17 s of host work), prefill falls to 1,008, and
+the run then fails because `--spec` requires the residency table.**  Closed.
+
+**And the same session exposed how much the instrument itself moves**: two runs of the identical base configuration
+inside one interleaved A/B read **1,078.07** and **1,144.50** - a 6% swing, larger than most of the effects this line
+has been chasing.  So the honest statement of the prefill number is a **range: 1,078-1,157 across the hour, with the
+5-rep median in a stable window at 1,147.95 (8i47) and decode at 63.2-63.7 throughout.**
+
+**That is the second methodological correction in three rounds** (8i47's non-interleaved A/B, this one's drift), and
+it is worth stating for anyone picking this up: **on this box a prefill A/B needs interleaved arms and a median over
+5+, and a single run is worth ±6%.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
