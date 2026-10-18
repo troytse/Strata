@@ -9896,5 +9896,34 @@ not a pack or configuration question at all - it is a kernel question in the non
 candidate with a reference implementation to copy is the prompt attention's WMMA path, which the engine's own test
 (`hip_prompt_attn_wmma`, `skips off gfx12`) marks as RDNA4-only.**
 
+### 8i39. The prompt attention's matrix-core path is already running on this card
+
+8i38 closed by naming the prompt attention's WMMA path as the last candidate with a reference to copy, on the
+strength of `hip_prompt_attn_wmma` being described as "skipped (77) off gfx12".  **That description was wrong and
+the candidate is closed:**
+
+* the test's own gate is `gfx12 || gfx11` (`qsa_prompt_attn_parity.cpp:310`), so **gfx1151 does not skip it**;
+* run on this card it reads `STRATA_HIP_WMMA: the prompt attention on matrix cores on (gfx1151)` and passes with
+  4.2-4.9x over the old kernel: **70.621 -> 16.739 ms** per chunk at 32K context / 2,048 queries, 19.852 -> 4.176
+  at 1,500, 8.356 -> 1.695 at 2,100 / 256 queries, 0 failures;
+* **and the engine itself prints that same banner**, so the 1,809 ms `qsa attn` in the phase table is already the
+  matrix-core path - the old one would be ~7.6 s.
+
+**So there is no 4x left in the attention.**  8i38's "gfx12-only" reading came from a CMake comment rather than the
+code, which is the second time in this line a comment was trusted over a test (the first was 8i23's occupancy
+line).  With this, every phase in the prompt has its fast path on and its knobs at their optimum:
+
+| phase | ms (fused) | fast path |
+| --- | --- | --- |
+| expert path | 4,894 (29.8%) | fused, 18.3 TFLOP/s - above the dense reference |
+| qsa attn | 1,809 (11.0%) | **matrix cores, confirmed running** |
+| gdn (3 phases) | 3,639 (21.9%) | defaults optimal (8i34) |
+| qsa proj / select | 1,159 / 542 | no knobs |
+| combine | 1,798 | 40 GB/s on 40 GB - not at the wall (8i37) |
+| hc read | 1,347 | `PF_HCDOWN` on |
+
+**Prefill 1,116 in this run, median 1,109.51 (8i37) against a 1,200 target that is 6% above this engine's best
+recorded number (8i38).**  What is left is not a fix - it is a different algorithm for one of those phases.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
