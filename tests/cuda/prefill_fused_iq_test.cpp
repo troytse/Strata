@@ -403,6 +403,21 @@ void reference_part(const Pair& p, cudaStream_t s) {
     auto mrow = [&](size_t i) { return (int64_t) r.row_of[i]; };
     auto frow = [&](size_t i) { return (int64_t) slot[i]; };
     const Err em = mq ? compare(y_mmq, mrow, ref, pair, (size_t) rows) : Err{};
+    {   // (diagnostic) how many fused rows are unwritten, and which routed row / expert they belong to
+        size_t bad = 0, first = (size_t) -1, last = 0;
+        for (size_t i = 0; i < (size_t) rows; ++i) {
+            const size_t r0 = (size_t) slot[i];
+            if (!std::isfinite(y_f[r0 * N])) { if (first == (size_t) -1) first = r0; last = r0; ++bad; }
+        }
+        if (bad) {
+            std::printf("  unwritten fused rows: %zu of %zu (first %zu, last %zu, expert of first %zu)\n",
+                        bad, (size_t) rows, first, last, (size_t) (fsrc[first]));
+            size_t per_e = 0;
+            for (size_t i = 0; i < (size_t) rows; ++i)
+                if (!std::isfinite(y_f[(size_t) slot[i] * N]) && (size_t) fsrc[(size_t) slot[i]] == (size_t) fsrc[first]) ++per_e;
+            std::printf("  of that expert: %zu of its rows\n", per_e);
+        }
+    }
     const Err ef = compare(y_f, frow, ref, pair, (size_t) rows);
     const Err efm = mq ? compare(y_f, frow, y_mmq, mrow, (size_t) rows) : Err{};
     const Err e2 = compare(y_f, frow, ref2, pair, (size_t) rows);
