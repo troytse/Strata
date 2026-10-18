@@ -10565,6 +10565,29 @@ comparison skipped, or print per-side - rather than assume the new decode is wro
 
 **Status: implemented and building; not yet verified, therefore not committed to the default path.**
 
+### 8i65. 104 in the fused down path, part 2: `per16` was one real bug, and the remaining failure is an unwritten row
+
+Two things learned since 8i64:
+
+**1. `per16` had to say so.**  `block_rocmfp3` carries **two** UE4M3 scales, one per 16-value half, and `per16()` is
+what selects the two-scale epilogue path (`K16`); without it the kernel took the one-scale-a-32 branch and silently
+dropped the second half's scale.  `per16` now returns true for `T_Q3_0_ROCMFPX` - a correctness fix that is needed
+regardless of the rest.
+
+**2. The remaining failure is an unwritten row, not a bad value.**  The benchmark memsets the fused output to `0xff`
+before the launch, with the comment "an unwritten row is NaN" - so the `nan` it reports at pair 0, row 2451, column 0
+means **the kernel never wrote that row**, rather than computing a NaN there.  `--no-mmq` (added this round) confirms
+the throw is on the fused side now, not MMQ's.
+
+**So the next step is narrow**: find which work item does not run for the 14-byte down block.  The candidates, in order
+of likelihood: the row's byte stride (`geo.d_row` = 280 for 640 values x 14 B) against the kernel's `BS`-based
+addressing of the last 64-value stage; the `raw_words` = 4 read past a 14-byte block at the row end; or a tile/row
+accounting difference the 32-value `d_pair` path assumes.  The measurement to make is per-work-item: print the rows
+each launch covers and diff against the batch's routed rows.
+
+**State: implemented, compiles clean (`d216d0cc` -> `6cbc5515`, then two more builds), `per16` fixed, gate still red at
+the unwritten row.  Nothing of this is in the default path (it is behind `STRATA_PF_FUSED_FPX`).**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
