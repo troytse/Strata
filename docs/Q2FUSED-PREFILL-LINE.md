@@ -68,3 +68,23 @@ than the 7.5% it chases. **That is the trade to make deliberately, not by accide
 
 `--mtp-max-t` 4 through 8 with `--spec-min-p` 0.05-0.10 all land at 3.65-3.70 tokens a round, and the
 rate follows the cap. **63.3 is this drafter; 70-80 needs a better draft model, which is model-side.**
+
+## The deployment table (8i44): each pack at its own best flags
+
+| pack | bpw | best flags | prefill | decode |
+| --- | --- | --- | --- | --- |
+| **Q2_FUSED (kept)** | **2.95** | **`mt4 / p0.10`** | **1,105-1,111** | **63.5-63.7** |
+| UD-Q2_K_XL | 3.51 | `mt3 / p0.20` | ~1,097 | 49.9-51.0 |
+| Q2_AGENT (the `111/104` pack) | 3.23 | `mt3 / p0.20` | 947 | 52.8 |
+| ROCmFP4 (production) | 4.165 | `mt3 / p0.20` | 1,050-1,083 | 43.4 |
+
+**Under one flag set (`mt4 / p0.10`) the other three lose 4-28% of their decode**, so the aggressive draft budget
+belongs to the requantised pack - the pack and its draft budget have to move together.
+
+## What 1,200 would need
+
+The prompt path averages **14.0 TFLOP/s** while its expert phase alone runs **18.3** (8i43), so the target needs the
+whole path at **15.0 TFLOP/s - 7% over now and 4% above the engine's dense benchmark**. Every phase has its fast
+path on and its knobs at their optimum (8i19-8i45); the leftovers are algorithmic (a fused-MoE output with a
+different reduction, or a parallel-scan GDN), multi-day work with numerics changes, and `rocprofv3` deadlocks on
+this engine's prefill at both 19K and 8K so there is no profile to steer it (8i36).
