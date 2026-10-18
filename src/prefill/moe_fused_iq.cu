@@ -140,7 +140,9 @@ __host__ __device__ constexpr bool d_pair(int t) {
     return t == T_IQ4_NL || t == T_Q5_1 || t == T_Q8_0 || t == T_Q4_0_ROCMFP4 || t == T_Q4_0_ROCMFP4_FAST ||
            t == T_Q3_0_ROCMFPX;
 }
-__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S; }
+// the formats with a scale per 16 values (the two halves of a 32-value sub-block each get their own):
+// IQ2_XS / IQ2_S encode that as a 4-bit field, Q3_0_ROCMFPX as two UE4M3 bytes.
+__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S || t == T_Q3_0_ROCMFPX; }
 __host__ __device__ constexpr int grid_bytes(int t) {
     return t == T_IQ2_XXS ? 256 * 8 : t == T_IQ2_XS ? 512 * 8 : t == T_IQ2_S ? 1024 * 8 : t == T_IQ3_XXS ? 256 * 4
          : t == T_IQ3_S ? 512 * 4 : 0;
