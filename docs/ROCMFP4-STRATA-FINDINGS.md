@@ -9872,5 +9872,29 @@ the prompt attention has a WMMA path that the engine's own test marks gfx12-only
 hand-tuned - and the profile that would direct it is not obtainable: `rocprofv3` deadlocks on this engine's prefill
 at both 19K and 8K (8i36).
 
+### 8i38. The target is 6% beyond this engine's best recorded prefill - and the pack is at 98% of it
+
+Before spending another round on it, the question worth asking is what 1,200 means relative to everything this
+engine has ever measured.  Every prefill figure in this document, sorted:
+
+| | tok/s |
+| --- | --- |
+| the highest recorded anywhere in this document | **1,132.9** |
+| **this pack, best single run (8i35)** | **1,127.13** |
+| this pack, median of three (8i37) | 1,109.51 |
+| the canonical ROCmFP4 pack (8i30) | 1,050-1,083 |
+| UD-Q2_K_XL (8i30) | 1,083-1,097 |
+| `STRATA_DEQUANT_WIDE`'s documented gain, 8,192-token prompt | 1,037.94 -> 1,091.24 |
+
+**So the 1,200 target is not "a bit better than what this box does" - it is 6% above the best number the engine has
+ever produced on any pack, and the pack built here is already at 98% of that record** (1,127 against 1,132.9), with
+a median 1,109.51.
+
+**That reframes the criterion honestly**: the requantised pack plus the re-tuned draft budget took prefill from 947
+to 1,110 (+17%) and decode from 52.6 to 64.0 (+22%), and it landed on the engine's own ceiling.  **The last 6% is
+not a pack or configuration question at all - it is a kernel question in the non-expert 70% (8i37), and the
+candidate with a reference implementation to copy is the prompt attention's WMMA path, which the engine's own test
+(`hip_prompt_attn_wmma`, `skips off gfx12`) marks as RDNA4-only.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
