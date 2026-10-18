@@ -9280,5 +9280,31 @@ the same recipe is +22% on a type whose codes are byte aligned and -33% on one w
 folded away without restructuring the arithmetic - **not the small_mmvq path with an ALU expansion in
 front of the DP4A.**
 
+### 8i16. The family's types as compile-time constants: +11%, and the per-round time now matches UD
+
+8i15 showed type 104 wants its own geometry with the switch gone, not another kernel's geometry.  So the
+family kernel was templated instead: `rocmfpx_block_dot_t<TY>` makes `rocmfpx_format`'s and
+`rocmfpx_code_value`'s switches fold, `rocmfpx_family_kernel_t<TY>` is the family kernel with that dot,
+and the launcher dispatches on the type.  **The geometry, the block walk and the warp reduction are
+unchanged**, which is why this was low risk where 8i15 was not.
+
+**Measured, two reps an arm, same instrument:**
+
+| arm | decode | tokens a round | ms a round |
+| --- | --- | --- | --- |
+| AGENT, runtime family kernel | 21.15 | 2.2 | ~104 |
+| AGENT, + type-111 own kernel (8i12) | 27.98 | 2.00 | 71.5 |
+| AGENT, + small_mmvq for 111 (8i14) | 34.94 | 3.23 | 92.5 |
+| **AGENT, + templated family (here)** | **38.72 / 38.57** | **1.86** | **48.2** |
+| UD-Q2_K_XL | 50.9 / 51.0 | 2.40 | **47.1** |
+
+**Both gates pass with numbers identical to the runtime kernel's** (`q2_0_rocmfpx 2.20e-07`,
+`q3_0_rocmfpx 1.99e-07`), so the +11% is the switches folding, not different arithmetic.
+
+**And the decomposition is now sharp**: a round costs **48.2 ms against UD's 47.1 ms - the same within
+noise** - and the whole remaining difference is the drafts a round accepts, **1.86 against 2.40**.  That
+is a property of the pack's logits agreeing with the drafter, not of a kernel.  **Cumulative from the
+family kernel: 21.15 -> 38.6, +83%.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
