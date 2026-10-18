@@ -757,6 +757,46 @@ __device__ __forceinline__ float small_q8_dot(const RocmFp4FastBlock* __restrict
     return __half22float2(x->ds).x * rocmfp4_scale(w->e) * sumi;
 }
 
+// ---- Q2_0_ROCMFPX (ggml type 111) -------------------------------------------------------------------
+//
+// 32 values a block in 10 bytes: eight code bytes and two UE4M3 scales, one for each 16-value half.
+// The codes are a 2-bit LSB-first stream over the fixed {-4, -1, 1, 4} codebook, so a byte holds four
+// values and the dot has ROCmFP4's shape: expand the codes to int8, STRATA_DP4A them against the q8_1
+// activations, then scale each half.  The values fit in int8 (magnitudes 1 and 4), which is why the
+// codebook type can take the integer path at all.
+struct Q2FpxBlock {
+    uint8_t qs[8];   ///< codes 0..15 in qs[0..3], codes 16..31 in qs[4..7], four a byte, LSB first
+    uint8_t e[2];    ///< one UE4M3 scale for each half
+};
+
+// Four 2-bit codes to the four int8 codebook values {-4, -1, 1, 4}, one per byte.  The 4-byte table is
+// one immediate, so the arithmetic is the same on every backend (no perm instruction to guard).
+__device__ __forceinline__ int q2fpx_codebook_pack4(int x) {
+    const int lut = 0x0401FFFC;   // little endian bytes: -4, -1, 1, 4
+    int r = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int c = (x >> (2 * i)) & 0x03;
+        r |= ((lut >> (8 * c)) & 0xff) << (8 * i);
+    }
+    return r;
+}
+
+// The type-111 block dot, with the decoder known at compile time (rocmfpx_block_dot's semantics).
+__device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk,
+                                                 const Q81Block* __restrict__ x) {
+    const int* q8 = reinterpret_cast<const int*>(x->qs);
+    int sumi0 = 0;
+    int sumi1 = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        sumi0 = STRATA_DP4A(q2fpx_codebook_pack4(load_int_b2(blk, i)), q8[i], sumi0);
+        sumi1 = STRATA_DP4A(q2fpx_codebook_pack4(load_int_b2(blk, 4 + i)), q8[4 + i], sumi1);
+    }
+    return __half22float2(x->ds).x * (rocmfp4_scale(blk[8]) * (float) sumi0 +
+                                      rocmfp4_scale(blk[9]) * (float) sumi1);
+}
+
 __device__ __forceinline__ float small_q8_dot(const Q50Block* __restrict__ w,
                                              const Q81Block* __restrict__ x, int iqs) {
     int sumi = 0;
@@ -2696,6 +2736,47 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     launch_check();
 }
 
+// Type 111's own kernel: rocmfpx_family_kernel's launch geometry, warp reduction and output write,
+// with the block arithmetic specialised (no runtime `type`, no per-value codebook function call).
+// Keeping the geometry identical means an A/B against the family kernel differs only in the arithmetic.
+__global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                  float* __restrict__ y, int nb, int n_out) {
+    constexpr int kBlockBytes = 10;   // Q2FpxBlock: 8 code bytes + 2 scales
+    const int row = blockIdx.x, col = blockIdx.y;
+    if (row >= n_out) return;
+    const int lane = threadIdx.x;
+    const uint8_t* wr = w + (size_t) row * nb * kBlockBytes;
+    const Q81Block* xc = x + (size_t) col * nb;
+    float s = 0.0f;
+    for (int b = lane; b < nb; b += WARP) s += q2fpx_block_dot(wr + (size_t) b * kBlockBytes, xc + b);
+    s = warp_sum(s);
+    if (lane == 0) y[(size_t) col * n_out + row] = s;
+}
+
+// STRATA_Q2FPX_GENERIC=1 routes type 111 back through the family kernel, so the two can be compared on
+// the same run without rebuilding.
+void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
+                              int n_in, int n_out, int ncols, void* stream) {
+    static const bool generic = [] {
+        const char* v = std::getenv("STRATA_Q2FPX_GENERIC");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (generic) {
+        native_rocmfpx_family_mmvq(111, weights, x_q8_1, y, n_in, n_out, ncols, stream);
+        return;
+    }
+    validate_shape(n_in, ncols, 32);
+    if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    validate_stream(stream);
+    const dim3 grid((unsigned) n_out, (unsigned) ncols);
+    q2fpx_mmvq_kernel<<<grid, WARP, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<const uint8_t*>(weights), static_cast<const Q81Block*>(x_q8_1), y, n_in / 32, n_out);
+    launch_check();
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
@@ -2712,8 +2793,10 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 42: native_q2_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 100: native_rocmfp4_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 101: native_rocmfp4_fast_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 102: case 103: case 104: case 107: case 108: case 109: case 110: case 111:
+    case 102: case 103: case 104: case 107: case 108: case 109: case 110:
         native_rocmfpx_family_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 111:
+        native_q2_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 16: case 17: case 18: case 21: case 22: case 29:
         iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     default: throw std::invalid_argument("unsupported native MMVQ GGML type");
