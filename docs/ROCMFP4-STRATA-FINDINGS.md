@@ -9477,5 +9477,35 @@ prefill is FLOPs-bound, not byte-bound**: the weights are reused across all 19K 
 **3.65-3.70 tokens a round**, and the rate follows it: mt4/p10 63.16, mt5/p10 60.72, mt6/p05 56.40, mt8/p05
 52.41.  **So 63.4 is what this drafter gives; 70-80 needs a better draft model, not a knob.**
 
+### 8i22. The fused kernel's knobs are exhausted at 1,117, and the arithmetic says why
+
+8i21's phase table put the dense-plus-expert `gemm gate/up` at 5,222 ms of a 16,960 ms prompt, and the fused
+split says 3,511 ms of that is the experts.  **At 19K tokens the expert gate/up work is about 30 TFLOP, so
+3,511 ms is 8.5 TFLOP/s against the engine's measured DP4A rate of ~14.4 TFLOP/s - the fused kernel runs at
+59% of the integer-dot peak, which is where the last 7% would have to come from.**
+
+**The knobs do not get it.**  Every tile/occupancy pair, two reps' worth of noise apart:
+
+| arm | prefill | decode |
+| --- | --- | --- |
+| **tile 128 / occ 2 (current best)** | **1,117.05** | **63.52** |
+| tile 128 / occ 3 | 1,098.72 | 63.43 |
+| tile 128 / occ 1 | 1,100.03 | 63.33 |
+| tile 64 / occ 3 | 1,105.77 | 63.28 |
+| tile 128 / occ 2 / F16 | 1,099.55 | 63.39 |
+
+**So the configurable surface is spent.**  Going past 1,117 needs the kernel's inner loop itself, and the two
+candidates the phase table names are the fused expert gate/up (59% of peak, 3,511 ms) and the dense gate/up
+GEMM (5,222 - 3,511 = ~1,711 ms for work that is 3 TFLOP, i.e. about 12% of peak - either the phase is not
+what its name says, or that GEMM is the weakest thing in the prompt path, and telling which needs a mark
+inside it).
+
+**Where this leaves the two targets:**
+
+| | target | current | |
+| --- | --- | --- | --- |
+| **decode** | 60-80 | **63.5** | **met**, and 3.65-3.70 tokens a round is this drafter's ceiling |
+| **prefill** | 1,200 | **1,117** | **-7%**, needs the expert kernel above 59% of peak |
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
