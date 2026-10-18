@@ -10660,6 +10660,32 @@ round collapsed from 3.67 to 1.98**, which is the signature of a draft budget th
 the same thing happened to the AGENT pack when it took the FUSED pack's flags).  So the next step is the mt/p sweep on
 this pack, exactly as 8i55 did for the other one.
 
+### 8i69. CORRECTION: 8i68's 1,223 was a broken path - the fused 104 down produces an all-zero output
+
+**8i68 is wrong and this is the evidence.**  The same pack, sampled, at `--mtp-max-t 3 --spec-min-p 0.20`:
+
+| down path | prefill | `output  :` |
+| --- | --- | --- |
+| `STRATA_PF_FUSED_FPX=1` (my new fused 104) | 1,223 | **`0 0 0 0 0 ...`** - the model collapsed |
+| `STRATA_PF_FUSED_FPX=0` (the proven MMQ down) | 982 | `783 70861 118382 220 220 11988 ...` - normal text |
+
+**So the fused 104 decode is numerically wrong**: it does not crash, it runs fast and produces zero logits.  And the
+synthetic benchmark's `nan` (8i66) was the real signal - I dismissed it as a harness artifact because MMQ's own parity
+screen passes for 104, and that was the wrong call: **the microbench was right and the engine confirms it.**
+
+**What this also says about the prize**: with the correct (MMQ) down the same pack is 982; the broken fused path is
+1,223.  So a *correct* fused 104 down is worth roughly **+24% prefill** - which is the whole reason to keep going, and
+larger than anything else this line found.
+
+**Where the bug must be**: the decode/store in the fused down path, not the epilogue - the K16 experiment (8i66) showed
+both branches fail identically, and the load addresses and the block layout both check out against the fork's
+`rocmfpx_fp3_unpack8`/`decode_fp3_code`/`scale_lookup`.  The one thing not yet verified is what the kernel's own `put`
+writes into `wt`/`ws` for a 32-value `d_pair` block against what the epilogue reads - which is exactly what the
+microbench measures, so it is the tool to fix this with rather than the engine.
+
+**Action for the next round**: treat the microbench's `nan` as the bug, bisect it there (its `--only=Q3_0 --no-mmq` run
+prints the pair, row and column), and only take it to the engine once the synthetic case passes.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
