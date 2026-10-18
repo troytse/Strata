@@ -9444,5 +9444,38 @@ weights across all tokens, so this is a GEMM-rate question, and the fused expert
 path.  **The next levers are all kernel-side: the trunk gemms, the attention at 19K, or a faster fused inner
 loop.**
 
+### 8i21. Where the 19K prefill's 17 s actually goes, and why decode stopped at 63
+
+`STRATA_PREFILL_TIMING=1` (a different switch from `STRATA_PF_SPLIT_TIMING`, and the one that works) prints the
+phase table for a prompt.  On the fused pack at 19,999 tokens, **GPU timeline 16,960 ms of a 17,102 ms wall**:
+
+| phase | ms | share |
+| --- | --- | --- |
+| **gemm gate/up (dense)** | **5,222** | **30.8%** |
+| qsa attn | 1,828 | 10.8% |
+| gdn | 1,757 | 10.4% |
+| **hc read** | 1,358 | 8.0% |
+| qsa proj | 1,158 | 6.8% |
+| **combine kernels** | **1,009** | **6.0%** |
+| gdn recurrence | 1,008 | 5.9% |
+| gdn out proj | 958 | 5.6% |
+| **combine tail** | **911** | **5.4%** |
+| router+shared | 687 | 4.0% |
+| qsa select | 544 | 3.2% |
+| the rest | ~750 | ~4% |
+
+**The fused expert kernels are inside `gemm gate/up`/`combine`, and their own split says gate/up 3,511 ms and
+down 1,357 ms - so the expert path is about 4.9 s of the 17 s (29%) and the dense gate/up GEMM is the single
+largest named phase at 30.8%.**
+
+**Two things follow.**  **The MoE combine is 1,920 ms across its two phases (11.3%)** - and to reach 1,200 tok/s
+the prompt needs to lose only **1,210 ms**, so the combine is the largest single target left.  **And the
+prefill is FLOPs-bound, not byte-bound**: the weights are reused across all 19K tokens, which is why a pack
+14% smaller in expert bytes (8i19) moved prefill by 16% and then stopped.
+
+**Decode is at its drafter's limit.**  `--mtp-max-t` 4 through 8 with `--spec-min-p` 0.05-0.10 all land at
+**3.65-3.70 tokens a round**, and the rate follows it: mt4/p10 63.16, mt5/p10 60.72, mt6/p05 56.40, mt8/p05
+52.41.  **So 63.4 is what this drafter gives; 70-80 needs a better draft model, not a knob.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
