@@ -1,7 +1,7 @@
 # The Q2_0_ROCMFPX line: what was tried, what it gave, and what is left
 
 A one-page handover for the work that took `Q2_0_ROCMFPX_AGENT` from prefill 947 / decode 52.6 to
-**prefill 1,138.05 (median of three, with `--no-prefill-borrow`; best single 1,153.09) / decode 63.6-64.0** on a fixed instrument, and stopped ~9% short of a
+**prefill 1,138.22 (median of five; `--no-prefill-borrow` + `STRATA_HC_Q8=1`) / decode 67.97** on a fixed instrument, and stopped ~9% short of a
 1,200 prefill target.
 Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is the index.
 
@@ -12,6 +12,7 @@ Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is
 --expert-cache 24576 --expert-cache-per-layer --adapt-min-gain 25
 --mtp <mtp-rt> --mtp-hnorm stream --mtp-draft-vocab <draft_vocab.bin> --lookup-chain 3
 --spec 4 --mtp-max-t 4 --spec-min-p 0.10 --kv int8 --max-context 32768 --prefill 32768 --no-prefill-borrow
+          (env: STRATA_HC_Q8=1 - worth +3.9% prefill and +7.2% decode, gate-clean)
 ```
 
 Prefill varies ~9% run to run (1,025 to 1,118 across today's runs) while decode is stable to 0.5%, so over a
