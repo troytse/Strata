@@ -10827,6 +10827,29 @@ five reps and reads as normal text (`783 4322 12 2082 ...`), which is the check 
 literal instruction to do it with the AGENT pack's own types: that needs `gu_covered` to take 111 and the FP3 GPU plumbing
 to be fixed (8i74 shows the arithmetic is exact, so it is a plumbing bug with three symptoms).
 
+### 8i76. Two separate 104 bugs, isolated: the decode's and the fused down's
+
+**The decode defect's mechanism is now explained, not just observed.**  `native_mmvq_supported` accepts `102..111`, so
+**104 was already routed to `native_rocmfpx_family_mmvq` (correct)** before this round - and `verify.cpp:1028` reads the
+**PLE key projection** through `native_mmvq`.  My `case 104:` sent that call to the new entry instead, which is why the
+PLE was corrupted (8i71).  Reverting the dispatch restored it; the family kernel now serves 104 again.
+
+**And with that reverted, the fused 104 down still fails on its own** - a clean, separate defect:
+
+| 104 pack, FPX=1 (fused down), engine `6cbc5515`, decode reverted | result |
+| --- | --- |
+| output | **`0 0 0 0 ...`** |
+| prefill | **1,243.33** |
+
+**So there are two bugs and the zeros are not the decode's.**  The zeros (rather than garbage) point at a **zero scale**:
+`put` stores `(s0, s1)` from `w[3] = ld16(bp + 12)`, and if that word arrives as zero the whole block contributes
+nothing, which is exactly the symptom.  The load site does declare `raw[raw_words(WT)]` = 4 and my `load_unit` branch
+fills `w[0..3]`, so the hypothesis needs one instrumented run (print `s0`, `s1` and the raw words for one block) rather
+than more reading.
+
+**And the prize is confirmed**: the same pack on the fused path reads **1,243** against **982** on MMQ - **+27% prefill** -
+so fixing this one blockage is worth more than anything else left on this line.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
