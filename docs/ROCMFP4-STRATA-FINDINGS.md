@@ -9414,5 +9414,35 @@ fused path is actually running for IQ2_XS/Q2_0 before attributing anything to it
 
 **Still short of the 1200 / 60 targets**: 1,114 against 1200 (-7%) and 56.6 against 60 (-6%).
 
+### 8i20. The fused path is running, and the requantised pack is at decode 63.4 / prefill 1,118
+
+8i19 could not tell whether the fused prefill path ran - both paths produce the same numbers and the module
+only self-reports for the ROCmFPX down rows.  **A one-shot report was added (`STRATA_PF_FUSED_REPORT=1`) and
+it settles it:**
+
+    prefill fused gate: gu 17, down 42, covered 1, setup 1, requested 1, w12 0
+
+`gu 17` = IQ2_XS, `down 42` = Q2_0, **both coverage predicates accept, all eight kernels set up, the opt-in is
+requested and gfx1151 is not gfx12** - so `ok` is true and **the fused path is what produced the numbers.**
+
+**Knobs on the fused pack** (19K, 400 greedy, `--mtp-max-t 4 --spec-min-p 0.10`):
+
+| arm | prefill | decode |
+| --- | --- | --- |
+| base | 1,105.93 | 63.35 |
+| `STRATA_PF_FUSED_TILE=128` | **1,117.86** | 63.36 |
+| `STRATA_PF_FUSED_F16=1` | 1,103.11 | 62.40 |
+| `--prefill 8192` (3 chunks) | 1,069.29 | 63.25 |
+| expert cache 32,768 / 49,152 | no change | the profile caps it at 24,576 slots |
+
+**The decode target is met: 63.2-63.4 tok/s against the 60 asked for, and 52.6 before this round.**  The
+`--mtp-max-t 4 --spec-min-p 0.10` pair is what did it - tokens a round 2.75 -> 3.65, so the drafter's budget
+carries further on this pack too.
+
+**Prefill is 1,118 against 1,200 (-7%).**  The remaining time is FLOPs, not bytes - the 19K prompt reuses the
+weights across all tokens, so this is a GEMM-rate question, and the fused expert kernel is already the fast
+path.  **The next levers are all kernel-side: the trunk gemms, the attention at 19K, or a faster fused inner
+loop.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
