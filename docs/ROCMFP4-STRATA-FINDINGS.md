@@ -10358,6 +10358,33 @@ draft layer's agreement with a long context, i.e. model-side, exactly as the 70-
 **What this means for deployment**: the prompt path is flat to within 3% out to 57K, and decode's long-context cost is
 the drafter's.  If the decay must be controlled further, it is a draft-model change, not an engine knob.
 
+### 8i57. Two questions answered with measurements: the PLE is not a speed lever, and the long-context floor buys 1%
+
+**Does the PLE's quality or type affect speed?**  The PLE is `qwen38-ple.gguf`, 20.9 GiB, **320,001,446 rows**, read as
+**Q3_0_ROCMFPX** - and that is already the smallest type the PLE reader accepts (IQ4_NL, Q5_0, FP8, Q5_1, Q8_0, Q4_0,
+BF16, Q3_0_ROCMFPX).  Its measured cost is **`ple` 165 ms, 1.0% of the prompt**, with `combine ple` 0 ms and no
+separate decode phase.  **So its quality has at most ~1% of speed leverage, and it is at the floor of the allowed set:
+it is a quality decision, not a speed one.**
+
+**Can the long-context decode decay be reduced?**  Partly, and the mechanism is now clear.  At 57K the acceptance rate
+*rises* (0.963) while tokens a round falls (2.83), i.e. the drafter stops early because its confidence does not clear
+`--spec-min-p`.  Lowering that floor does let it keep going:
+
+| 57K, `mt2` | decode | tokens a round | acceptance |
+| --- | --- | --- | --- |
+| p0.20 | 65.28 | 2.83 | 0.963 |
+| **p0.10** | **65.99 / 65.84** | **2.91** | **0.978** |
+| p0.05 | 66.24 | 2.91 | 0.978 |
+| p0.00 | 66.11 | 2.91 | 0.978 |
+| mt3 / p0.10 | 61.60 | 2.91 | 0.960 |
+
+**So the floor is worth about +1.1% at 57K** (2.83 -> 2.91 tokens a round) and the remaining ~9% of the decay is the
+drafter's own agreement with a long context - not a threshold, not a window, not a knob, which is what 8i56 showed from
+the other side (every larger window was worse).
+
+**Practical setting**: `--spec-min-p 0.10` for long contexts (it costs nothing at 19K - 74.65 against 75.86 in 8i55, i.e.
+inside the spread) and it recovers the threshold-driven part at 57K.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
