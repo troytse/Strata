@@ -9954,5 +9954,36 @@ looked like algorithmic candidates (combine, GDN) are bound by their own arithme
 scheme, or a parallel-scan GDN, both multi-day with numerics changes and no instrument on this box to steer them
 (8i36).
 
+### 8i41. The hyper-connection switches, the last untried pair: neutral and essential
+
+`hc read` is 8.2% of the prompt (1,347-1,379 ms) and the docs record `PF_HCDOWN` taking it "2,600 -> 610 ms", so
+the two remaining HC flags were worth one test each:
+
+| arm | prefill | hc read |
+| --- | --- | --- |
+| base | 1,094.49 | 1,364 |
+| `HCD_EXACT=0` | 1,102.75 | 1,351 |
+| **`HC_UPMIX=0`** | **1,073.39** | **2,131** |
+
+**`HCD_EXACT` is neutral** (inside the band) and **`HC_UPMIX=1` is essential** - turning it off costs 57% of the hc
+read and 2% of the prompt.  So the HC axis is closed as well: what the engine does now is what it should do.
+
+**With this, twenty-two rounds of the search are accounted for, and the prefill's composition is fixed:**
+
+| phase | ms | lever found |
+| --- | --- | --- |
+| expert path | 4,894 | none - 18.3 TFLOP/s, above the dense reference |
+| gdn (3 phases) | 3,639 | none - defaults optimal |
+| combine | 1,798 | none - ten fmaf an element, ALU-bound |
+| qsa attn | 1,809 | already matrix cores |
+| hc read | 1,364 | `HC_UPMIX=1` needed, `HCD_EXACT` neutral |
+| qsa proj / select | 1,159 / 542 | none |
+| router+shared | 651 | none |
+| ple | 174 | none |
+
+**Prefill 1,109.51 median, 1,127 best (8i37), against 1,200 - which is 6% above this engine's best recorded number
+(8i38).**  No phase has a lever left, no pack or flag reaches it, and the instrument that would guide an
+algorithmic rewrite deadlocks on this box (8i36).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
