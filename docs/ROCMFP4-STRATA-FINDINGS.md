@@ -9708,5 +9708,34 @@ module's own split counter is cumulative across its calls - so "5,222 - 3,511 = 
 different instruments, not a measurement of a third thing.  **Telling the dense shared-expert GEMM apart from
 the fused expert calls needs a mark inside that phase, which is the next instrument to add.**
 
+### 8i31. The prefill's 30% phase IS the expert path - the "dense part" was an arithmetic artefact
+
+8i30 could not split `gemm gate/up` because the fused split counter is cumulative.  **The zero-risk way is to run
+the same pack twice - `STRATA_PF_FUSED=1` and `=0` - with `STRATA_PREFILL_TIMING=1` and subtract the phase
+tables.**  Phases that do not depend on the expert path stay put; the ones that move are the expert path.
+
+| phase | fused | MMQ | reading |
+| --- | --- | --- | --- |
+| **gemm gate/up** | **4,895** | 4,143 | |
+| **gemm down** | **0** | 2,016 | **the fused path has no separate down phase** |
+| **expert path, total** | **4,895** | **6,159** | **fused is 21% faster** |
+| combine kernels + tail | 1,766 | 2,540 | fused is better here too |
+| gather / dequant | 53 / 0 | 364 / 480 | |
+| hc read, gdn, qsa attn, qsa proj, qsa select | 1,379 / 1,753 / 1,822 / 1,155 / 542 | 1,354 / 1,786 / 1,837 / 1,162 / 547 | **identical - these do not depend on the expert path** |
+
+**So `gemm gate/up` in the fused path is the whole expert path (gate/up 3,511 + down 1,357 = 4,868, and the phase
+reads 4,895), and 8i22's "1,711 ms of dense work" was arithmetic across two instruments - the exact error 8i30
+warned about, now corrected.**  There is no dense gate/up hiding inside that phase.
+
+**What the target now needs, exactly.**  The prompt is ~16,480 ms of GPU time in the fused path, of which
+**4,895 ms (29.7%) is the expert path**.  Reaching 1,200 tok/s means -7.5% overall, i.e. **-1,230 ms, and with
+everything else untouched that is the expert path at 3,665 ms or less - 25% faster than it is.**  At ~40 TFLOP
+across gate/up and down, 4,868 ms is 8.2 TFLOP/s; 3,665 ms would be **10.9 TFLOP/s, 76% of the 14.4 TFLOP/s
+dense peak**.
+
+**That is the whole remaining task stated as one number: the fused expert kernel needs to go from 57% to 76% of
+the integer-dot peak.**  Nothing else in the prompt path is worth 7.5%, and the second-largest lever (attention,
+11.1%) is already the fast path (8i24's old path is -17%).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
