@@ -1433,6 +1433,17 @@ bool native_supported(int gu_type, int d_type) {
     if (env < 0 && gu_type != T_IQ3_S && gu_type != T_IQ3_XXS) return false;   // default: only these two
     const DevInfo& d = dev_info();
     if (env < 0) return d.ok && d.w12;
+    // STRATA_PF_FUSED_REPORT=1: what the gate decided and why (a one-shot line, for choosing the pack's
+    // expert types and for telling "the fused path ran" apart from "the same numbers came out of MMQ").
+    if (std::getenv("STRATA_PF_FUSED_REPORT") != nullptr) {
+        static bool once = false;
+        if (!once) {
+            once = true;
+            std::fprintf(stderr, "prefill fused gate: gu %d, down %d, covered %d, setup %d, requested %d, w12 %d\n",
+                         gu_type, d_type, (int) (gu_covered(gu_type) && d_covered(d_type)), (int) d.ok,
+                         (int) requested(), (int) d.w12);
+        }
+    }
     const bool ok = d.ok && (requested() || d.w12);
 #if defined(__HIPCC__)
     // self-verification for the opt-in (a path this new must prove it ran, not just that the output matched)
