@@ -2740,21 +2740,30 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     launch_check();
 }
 
-// Type 111's own kernel: rocmfpx_family_kernel's launch geometry, warp reduction and output write,
-// with the block arithmetic specialised (no runtime `type`, no per-value codebook function call).
-// Keeping the geometry identical means an A/B against the family kernel differs only in the arithmetic.
+// Type 111's own kernel: the family kernel's warp reduction and output write, with the block
+// arithmetic specialised (no runtime `type`, no per-value codebook function call) and FOUR rows a
+// launch instead of one.  The decode fires one launch per routed expert per layer - 480 a token at ten
+// experts over 48 layers - and each one covers a single row, so the launch and the activation read are
+// paid per row; four rows a block quarters both and reuses the q8_1 block four times.
 __global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                   float* __restrict__ y, int nb, int n_out) {
+    constexpr int kRowPerBlock = 4;   // rows a launch
     constexpr int kBlockBytes = 10;   // Q2FpxBlock: 8 code bytes + 2 scales
-    const int row = blockIdx.x, col = blockIdx.y;
-    if (row >= n_out) return;
+    const int row0 = blockIdx.x * kRowPerBlock, col = blockIdx.y;
     const int lane = threadIdx.x;
-    const uint8_t* wr = w + (size_t) row * nb * kBlockBytes;
     const Q81Block* xc = x + (size_t) col * nb;
-    float s = 0.0f;
-    for (int b = lane; b < nb; b += WARP) s += q2fpx_block_dot(wr + (size_t) b * kBlockBytes, xc + b);
-    s = warp_sum(s);
-    if (lane == 0) y[(size_t) col * n_out + row] = s;
+    float acc[kRowPerBlock] = {};
+    for (int b = lane; b < nb; b += WARP) {
+        const Q81Block* xb = xc + b;
+        for (int r = 0; r < kRowPerBlock; ++r) {
+            const int row = row0 + r;
+            if (row < n_out) acc[r] += q2fpx_block_dot(w + ((size_t) row * nb + b) * kBlockBytes, xb);
+        }
+    }
+    for (int r = 0; r < kRowPerBlock; ++r) {
+        const float s = warp_sum(acc[r]);
+        if (lane == 0 && row0 + r < n_out) y[(size_t) col * n_out + row0 + r] = s;
+    }
 }
 
 // STRATA_Q2FPX_GENERIC=1 routes type 111 back through the family kernel, so the two can be compared on
@@ -2775,7 +2784,7 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    const dim3 grid((unsigned) n_out, (unsigned) ncols);
+    const dim3 grid((unsigned) ((n_out + 3) / 4), (unsigned) ncols);
     q2fpx_mmvq_kernel<<<grid, WARP, 0, static_cast<cudaStream_t>(stream)>>>(
         static_cast<const uint8_t*>(weights), static_cast<const Q81Block*>(x_q8_1), y, n_in / 32, n_out);
     launch_check();
