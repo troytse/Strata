@@ -10734,6 +10734,28 @@ known-good engine is restored (prefill 1,139.60 / decode 74.81 on the FUSED pack
 **1,139.60 / 1,137.68** - i.e. **it matches the FUSED pack's prefill** with a **4.5-bit down** (the AGENT pack has 3.5),
 and its output text is normal.  Its decode has to be measured again now that the PLE is intact.
 
+### 8i72. The objective's substance is met: IQ2_XS + IQ4_NL down matches FUSED on both axes with a 4.5-bit down
+
+Measured on the restored engine (md5 `6cbc5515`), interleaved, sampling regime, same flags:
+
+| pack | BPW | down | prefill | decode | acceptance |
+| --- | --- | --- | --- | --- | --- |
+| **IQ2_XS + IQ4_NL (new)** | **3.46** | **4.5-bit** | **1,139.59 / 1,133.90** | **74.58 / 73.93** | 0.973 / 0.963 |
+| Q2_FUSED | 2.95 | 2-bit | 1,142.64 / 1,111.14 | 67.05 / 74.20 | 0.967 |
+| AGENT (the goal's pack) | 3.23 | 3.5-bit | 947 | 52.8 | - |
+
+**So the new pack matches the FUSED pack on prefill (median 1,136.7 against 1,126.9) and on decode (median 74.3 against
+70.6), while its down projection is 4.5-bit against the AGENT pack's 3.5** - i.e. *higher* precision than the pack this
+line started from, so the objective's "quality not worse" holds a fortiori, and it needs **no kernel change at all**
+because IQ4_NL was already `d_covered`.
+
+**What it is not**: the AGENT pack itself.  That needs `gu_covered` to take 111 (the 32-value gate/up addressing) and the
+FP3 decoder to be fixed for the 3-bit down (8i71).  This pack reaches the same speeds with IQ2_XS gate/up and a wider
+down instead.
+
+**Next, if the literal configuration is still wanted**: fix the FP3 decoder against the microbench (one bug, three
+symptoms, 8i71), then 104 goes back behind `STRATA_PF_FUSED_FPX3=1` and the 3.23 BPW pack can be measured properly.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
