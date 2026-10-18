@@ -9686,5 +9686,27 @@ that is **-9%**, and against the 947 it started at it is **+14-18%** depending o
 **That spread is worth carrying forward as a caution**: the single-run prefill numbers earlier in this line
 (1,105, 1,117, 1,118) are each within it, so no +1% claim in 8i22-8i28 should be read as established.
 
+### 8i30. The prefill plateau is the engine's, not the pack's - three packs, one ceiling
+
+Assembling every prefill number measured on this instrument across the line:
+
+| pack | prefill |
+| --- | --- |
+| ROCmFP4 (Q4_K gate/up + 101 down, 4.165 bpw) | 1,050-1,083 |
+| UD-Q2_K_XL (IQ2_XS/IQ4_NL, 3.51) | 1,083-1,097 |
+| Q2_0_ROCMFPX_AGENT (111/104, 3.23) | 947-967 |
+| **Q2_FUSED (IQ2_XS/Q2_0, 2.95) - the kept pack** | **1,025-1,118** |
+
+**Three different packs, three different expert-type sets, span 30% in expert bytes - and the fastest of them
+all lands between 1,050 and 1,118.**  That is not a pack property; it is where this engine's prompt path sits
+for this model at 19K tokens on this card.  **The 1,200 target is therefore an engine-level number, and the
+only pack that misses the plateau is the `111/104` one that cannot take the fused path.**
+
+**Why the remaining 1,711 ms of the `gemm gate/up` phase cannot be pinned down with what is here**: the phase is
+marked in the native branch (`prefill.cpp:3931`), the non-native branch runs `m.gemm.f16` at 3945, and the fused
+module's own split counter is cumulative across its calls - so "5,222 - 3,511 = 1,711" is arithmetic on two
+different instruments, not a measurement of a third thing.  **Telling the dense shared-expert GEMM apart from
+the fused expert calls needs a mark inside that phase, which is the next instrument to add.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
