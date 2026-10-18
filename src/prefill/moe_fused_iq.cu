@@ -1409,6 +1409,14 @@ bool fpx_on() {
     }();
     return on;
 }
+// opt-in for the 3-bit ROCmFPX down rows, separate from fpx_on() because its decode is not finished (8i71).
+bool fpx3_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_PF_FUSED_FPX3");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
 bool gu_covered(int t) {
     return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS || t == T_IQ3_S || t == T_IQ4_XS
 #if defined(__HIPCC__)
@@ -1424,9 +1432,10 @@ bool d_covered(int t) {
            // ggml's own to_float and the MMQ path by hip_prefill_mmq_parity, but it is a new kernel path, so the
            // default stays on MMQ until it has a measured win.
            || ((t == T_Q4_0_ROCMFP4 || t == T_Q4_0_ROCMFP4_FAST) && fpx_on())
-           // The family's 3-bit down rows (Q3_0_ROCMFPX), same opt-in: this is what lets a pack keep its
-           // 3-bit down projection and still take the fused path.
-           || (t == T_Q3_0_ROCMFPX && fpx_on())
+           // The family's 3-bit down rows (Q3_0_ROCMFPX).  KNOWN BROKEN (8i71): the decode produces zero (engine) and
+           // nan (the microbench) contributions, so it is behind its own flag - STRATA_PF_FUSED_FPX3=1 - and must not
+           // be enabled by the 4-bit FPX switch that the production pack needs.
+           || (t == T_Q3_0_ROCMFPX && fpx3_on())
 #endif
         ;
 }
