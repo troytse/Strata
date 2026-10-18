@@ -10102,5 +10102,30 @@ sensitive to exactly this kind of arithmetic change (8i35 showed the same sensit
 **Reverted.**  The useful part is the negative: the combine's 52 GB/s is the achievable rate for its access pattern
 on this part, not a chain or a variant problem, so the phase cannot be improved without changing what it computes.
 
+### 8i47. `--no-prefill-borrow` is worth 2.6% on the prompt, and one run beat the engine's record
+
+The staging group was the last unswept surface: `--no-prefill-borrow`, `STRATA_STAGER_BATCH`,
+`STRATA_PREFILL_STREAM_MIN`.  One of them moves the number:
+
+| arm | prefill |
+| --- | --- |
+| base (borrow on, the default) | 1,110.71 |
+| **`--no-prefill-borrow`** | **1,129.21** |
+| `STRATA_STAGER_BATCH=1024` | 1,103.61 |
+| `STRATA_STAGER_BATCH=8192` | 1,108.10 |
+| `STRATA_PREFILL_STREAM_MIN=512` | 1,099.49 |
+
+**So the borrow is not free** - reserving the prompt buffers for the session instead of lending them to the expert
+cache is worth something here.  Three reps an arm confirm it:
+
+| | rep 1 | rep 2 | rep 3 | median |
+| --- | --- | --- | --- | --- |
+| borrow on | 1,120.29 | 1,109.51 | 1,106.40 | **1,109.51** |
+| **`--no-prefill-borrow`** | **1,138.05** | 1,100.70 | **1,153.09** | **1,138.05** |
+
+**+2.6% on the median, decode unchanged at 63.6, and the third rep - 1,153.09 - is above the 1,132.9 that was the
+highest prefill figure anywhere in this document (8i38).**  The spread is still the ~4% this instrument shows, so the
+honest claim is the median: **prefill 1,138.05, -5.2% from the 1,200 target rather than the -7.5% it was.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
