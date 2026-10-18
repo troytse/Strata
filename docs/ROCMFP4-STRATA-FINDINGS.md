@@ -9200,5 +9200,26 @@ diagnostic has to be GPU-side, per phase - the CLI prints no decode breakdown** 
 only fires on the serve path, and `STRATA_VERIFY_PROFILE` shows the host and pool phases at 0.000 because
 all 480 expert matmuls run on the GPU).
 
+### 8i13. `--mtp-q4` no longer aborts on a narrow head, and the Q2 pack gets nothing from it
+
+`--mtp-q4 all` took the whole run down on the Q2_0_ROCMFPX_AGENT pack: `make_q4_head` replaces the draft
+head's rows **in place** with Q4_0's 18-byte rows, and "in place" only holds while Q4_0 is not wider.  A
+pack whose head is 4 bits or narrower has `in_row < out_row`, so the copy back wrote past `dhead_` and
+the CUDA error surfaced as `mtp: writing the draft head` with no other message.
+
+**Fixed in two places**: `make_q4_head` now checks the width before the copy and says so, and the caller
+treats a head that cannot take the rows as a **skipped optimisation, not a failure** - it warns and keeps
+the head's own format, so `--mtp-q4 all` still converts the ten projections.
+
+**Impact on this pack, measured**: 27.95 without it, **27.21 with it** (the projections convert to 37.3
+MiB of Q4_0, the head stays wide).  So the flag is now usable but **not a win here** - it is a
+`--mtp-q4 proj` sized optimisation and this pack's head cannot join it.
+
+**Two process notes worth keeping.**  The fix did not reach the binary on the first two attempts: the
+`git bundle` was cut from `a3ed72f4` (a doc commit that came *after* the container's HEAD) so the
+prerequisite was missing, `git fetch` failed, and the `&&` chain swallowed it - the source had no guard
+and the md5 never moved.  **Cut the bundle from the other side's actual HEAD and assert the file content
+arrives before building.**  And `ccache` was not the cause here, but the md5 check is what caught both.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
