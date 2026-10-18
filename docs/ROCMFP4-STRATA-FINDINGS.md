@@ -9566,5 +9566,36 @@ MMQ), the tile/occupancy/scheduling switches (8i22-8i23, all inside the band), t
 the attention/select switches (here).  **The remaining 7.2% is the fused expert kernel's inner loop, which
 the arithmetic puts at 59% of the integer-dot peak (8i22); that is a kernel rewrite, not a setting.**
 
+### 8i25. The fused expert kernel is hard-capped at one block per WGP, which is the whole remaining 7%
+
+`STRATA_PF_KERNEL_INFO=1` prints what the fused kernel costs:
+
+    prefill kernel Q4_K gate/up : 256 VGPRs, LDS 41472 B  -> 1 block per WGP
+    prefill kernel Q4_K gate/up ALIAS: 256 VGPRs, LDS 24832 B -> 2 blocks per WGP
+    prefill kernel ROCmFP4 down : 240 VGPRs, LDS 24832 B  -> 2 blocks per WGP
+    prefill kernel: 1 resident blocks per WGP (d.occ), NW_ROWS 128, WLD 80
+
+**The kernel sits at the 256-VGPR ceiling and 41 KB of LDS, so it gets one block per WGP - and the
+occupancy switch cannot move it.**  Every combination still reports one resident block:
+
+| arm | prefill | resident blocks |
+| --- | --- | --- |
+| tile 128 / occ 2 | 1,114.31-1,118.43 | **1** |
+| tile 128 / occ 4 | 1,118.43 | **1** |
+| tile 64 / occ 4 | 1,105.87 | **1** |
+| tile 64 / occ 6 | 1,112.27 | **1** |
+
+**So `STRATA_PF_OCC` sets a request, not the occupancy: the hardware caps it at one because of the register
+and LDS footprint.**  That is the mechanistic form of 8i22's "59% of peak": one block a WGP is half the
+latency hiding the ALIAS variant gets with two.
+
+**What is left, precisely.**  Prefill 1,114 (median, 8i24) against 1,200 needs -7.2%, and the only place it
+can come from is this kernel's inner loop: fewer live fragments (the 256 VGPRs) or less staging (the 41 KB
+LDS) to reach two blocks a WGP, as the Q4_K ALIAS variant does.  **That is a rewrite of the most tuned
+kernel in the engine - the one whose fused path is worth +47% over MMQ (8i23) - so it carries a real risk of
+losing more than it gains, and it is not a setting.**
+
+**Decode's criterion is met at 63.26 (8i24)** and its ceiling is the drafter (3.65-3.70 tokens a round).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
