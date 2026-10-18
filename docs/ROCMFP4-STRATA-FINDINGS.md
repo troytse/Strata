@@ -10541,6 +10541,30 @@ of them, and two things are missing here to attempt it:**
 screened, three packs built and measured, and three self-corrections where the instrument was mistaken for the machine
 (8i47, 8i48, 8i60).
 
+### 8i64. Q3_0_ROCMFPX (104) in the fused down path: implemented, builds, and the gate is mid-debug
+
+The user's original first path (add 111/104 to the fused prefill) is now started.  **Why the down type came first**: the
+gate/up slot's covered types are all 256-value super-blocks (IQ2_XS/XXS/S, IQ3_XXS/S, IQ4_XS), while 104 and 111 are
+**32-value** blocks - so 104 fits the down slot, which already takes 32-value blocks (IQ4_NL, `d_pair`), and 111 in the
+gate/up slot would need new addressing.
+
+**What was added** (`src/prefill/moe_fused_iq.cu`, eight sites, behind the existing `STRATA_PF_FUSED_FPX` opt-in so the
+default path is unchanged): the type constant with the layout in a comment, `block_bytes` = 14, `raw_words` = 4,
+`d_pair` = true, the `load_unit` branch (three words + the two scale bytes), the `convert` branch (four 3-byte groups of
+eight 3-bit codes, magnitudes {0,1,2,4} with bit 2 as the sign, `rocmfp4_scale` for the two UE4M3 scales), `d_covered`,
+and the down dispatch.  **Builds clean, binary changed (`d216d0cc` -> `6cbc5515`).**
+
+**The gate now has the pair**: `tests/cuda/prefill_fused_iq_test` gained `IQ2_XS / Q3_0_ROCMFPX`, and `fill_matrix`
+writes `block_rocmfp3`'s two UE4M3 scale bytes at the block's **end** (12, 13) in the 2^-7..2^-5 range - without that
+every block would decode to zero and the check would be vacuous.
+
+**It fails, and the failure is at the MMQ comparison, not (yet) at the fused one**: `a non-finite output` is thrown by
+`compare(y_mmq, mrow, ref, ...)` at line 401, i.e. by **MMQ's** output for the synthetic 104 blob, before line 402
+compares the fused path at all.  So the next step is to establish which side produces it - run the pair with the MMQ
+comparison skipped, or print per-side - rather than assume the new decode is wrong.
+
+**Status: implemented and building; not yet verified, therefore not committed to the default path.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
