@@ -10336,6 +10336,28 @@ named from the start (`--mtp-max-t 2-3` with `--spec-min-p 0.20`), not the `mt4 
 * mt4/p0.20 buys the most tokens a round (4.21) but is slower than mt2/p0.20 (69.74 against 75.86): the bigger window
   costs more per round than the extra tokens pay.
 
+### 8i56. Long context: prefill decays under 3%, decode ~10%, and the budget cannot fix it
+
+Sampling mode (`mt2 / p0.20`, temp 0.7, top-p 0.9), the same instrument at four lengths:
+
+| context | prefill | vs 19K | decode | vs 19K | tokens a round |
+| --- | --- | --- | --- | --- | --- |
+| 19K | 1,111.64 / 1,079.41 | - | **72.81 / 74.55** | - | 3.53 / 4.22 |
+| 38K | 1,105.16 | **-0.6%** | 66.98 | -8.0% | 2.88 |
+| 57K | 1,084.38 | **-2.5%** | 65.56 | -10.0% | 2.84 |
+
+**Prefill decays 0.6% at 38K and 2.5% at 57K - inside the 5% the objective remembered for ROCmFP4, and it is the
+engine's own cost.**  **Decode loses 8-10%, and the cause is the drafter, not the kernels**: tokens a round falls
+3.53 -> 2.88 -> 2.84 while the acceptance rate *rises* (0.954 -> 0.978 -> 0.963), i.e. the drafts are individually
+more often right but the chain breaks sooner.
+
+**And the budget cannot recover it** - at 57K, `mt2 / p0.20` is the best of five (65.49), with every larger window
+worse: mt3 61.81, mt4/p0.20 58.73, mt4/p0.10 58.82, mt6 53.14.  So the long-context decode decay is a property of the
+draft layer's agreement with a long context, i.e. model-side, exactly as the 70-80 target's upper half was (8i21).
+
+**What this means for deployment**: the prompt path is flat to within 3% out to 57K, and decode's long-context cost is
+the drafter's.  If the decay must be controlled further, it is a draft-model change, not an engine knob.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
