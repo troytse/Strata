@@ -9539,5 +9539,32 @@ this whole line.
 fused expert kernel's own inner loop, at 59% of the integer-dot peak.**  Note the run-to-run spread on
 prefill is ~90 tok/s (8%), so a median over several reps is what the criterion needs, not a single best.
 
+### 8i24. Medians over three reps: prefill 1,113.95, decode 63.26
+
+The single-run numbers were 8% apart on prefill, so the criterion needs medians.  Three reps, the fused pack,
+every flag as in 8i22-8i23:
+
+| rep | prefill | decode |
+| --- | --- | --- |
+| 1 | 1,113.95 | 62.92 |
+| 2 | 1,090.42 | 63.26 |
+| 3 | 1,117.97 | 63.45 |
+| **median** | **1,113.95** | **63.26** |
+
+**And the last two unclaimed attention knobs are not levers either**: `STRATA_SELECT_SIMT=1` 1,101.53,
+`STRATA_SEL_OVERLAP=1` 1,064.25, both inside or below the band.
+
+**Where this line stands against its two criteria:**
+
+| | target | median | |
+| --- | --- | --- | --- |
+| **decode** | 60-80 | **63.26** | **met** (3.65-3.70 tokens a round is the drafter's ceiling: 8i21) |
+| **prefill** | 1,200 | **1,113.95** | **-7.2%** |
+
+**Everything that can be chosen has been**: the expert types (8i19, +16%), the fused path (8i23, +47% over
+MMQ), the tile/occupancy/scheduling switches (8i22-8i23, all inside the band), the draft budget (8i21), and
+the attention/select switches (here).  **The remaining 7.2% is the fused expert kernel's inner loop, which
+the arithmetic puts at 59% of the integer-dot peak (8i22); that is a kernel rewrite, not a setting.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
