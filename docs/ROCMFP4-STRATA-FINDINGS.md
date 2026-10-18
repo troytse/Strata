@@ -10083,5 +10083,24 @@ multi-day work with numerics changes.
 **The line's final numbers stand**: prefill 1,109.51 median / 1,127 best, decode 64.02 median (met), the reshaped
 2.95-bpw pack winning on both axes at its own draft budget (8i44).
 
+### 8i46. The combine's chain is not its limit - the two-accumulator test, rejected
+
+8i45 closed on "the combine is the 4-wide kernel at ~52 GB/s", leaving one hypothesis untested: the ten-term `fmaf`
+chain.  A `STRATA_COMBINE_ACC2=1` opt-in split the sum into two accumulators (k<5, k>=5) and combined them, halving
+the chain, and the phase was timed with it on and off:
+
+| arm | prefill | `combine kernels` | decode |
+| --- | --- | --- | --- |
+| acc2 off | 1,044-1,118 | 1,044 / 1,009 | **63.50 / 63.55** |
+| **acc2 on** | 1,113-1,064 | **1,013 / 1,011** | **45.43 / 45.01** |
+
+**`combine kernels` does not move** - 1,009-1,044 either way - so **the dependency chain is not what limits that
+phase**; the loads are hoisted (8i45 read) and there is enough warps to hide a ten-deep chain, which is what the
+0 change says.  **And the change costs 29% of decode**, because it is not bitwise: the pack's draft agreement is
+sensitive to exactly this kind of arithmetic change (8i35 showed the same sensitivity on `--spec-min-p`).
+
+**Reverted.**  The useful part is the negative: the combine's 52 GB/s is the achievable rate for its access pattern
+on this part, not a chain or a variant problem, so the phase cannot be improved without changing what it computes.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
