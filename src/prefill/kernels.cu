@@ -1624,33 +1624,10 @@ __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t*
             v[k] = make_float4(v[k].x * sd, v[k].y * sd, v[k].z * sd, v[k].w * sd);
         }
     }
-    // STRATA_COMBINE_ACC2=1: the ten-term sum split into two accumulators, halving the dependency chain.  NOT
-    // bitwise with the scalar kernel (the rounding order changes), so it is opt-in and is verified by the task gates
-    // rather than by criterion (5)'s byte-identical rule.  It exists to answer whether the chain is what limits this
-    // phase at ~52 GB/s, which is the one thing the counters cannot be asked (they deadlock, 8i36).
-    static const bool acc2 = [] {
-        const char* e = std::getenv("STRATA_COMBINE_ACC2");
-        return e != nullptr && e[0] == '1';
-    }();
-    if (acc2) {
-        float4 s2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-#pragma unroll
-        for (int k = 0; k < 5; ++k) {
-            s.x = fmaf(ww[k], v[k].x, s.x); s.y = fmaf(ww[k], v[k].y, s.y);
-            s.z = fmaf(ww[k], v[k].z, s.z); s.w = fmaf(ww[k], v[k].w, s.w);
-        }
-#pragma unroll
-        for (int k = 5; k < 10; ++k) {
-            s2.x = fmaf(ww[k], v[k].x, s2.x); s2.y = fmaf(ww[k], v[k].y, s2.y);
-            s2.z = fmaf(ww[k], v[k].z, s2.z); s2.w = fmaf(ww[k], v[k].w, s2.w);
-        }
-        s.x += s2.x; s.y += s2.y; s.z += s2.z; s.w += s2.w;
-    } else {
 #pragma unroll
     for (int k = 0; k < 10; ++k) {
         s.x = fmaf(ww[k], v[k].x, s.x); s.y = fmaf(ww[k], v[k].y, s.y);
         s.z = fmaf(ww[k], v[k].z, s.z); s.w = fmaf(ww[k], v[k].w, s.w);
-    }
     }
 #endif
     const float g = sigm(sg[t]);
