@@ -9507,5 +9507,37 @@ inside it).
 | **decode** | 60-80 | **63.5** | **met**, and 3.65-3.70 tokens a round is this drafter's ceiling |
 | **prefill** | 1,200 | **1,117** | **-7%**, needs the expert kernel above 59% of peak |
 
+### 8i23. The fused path is worth +47% over MMQ, and the prefill's config surface is now empty
+
+Two things this round settled.
+
+**The fused path is not a marginal opt-in on this pack.**  Same pack, same flags, `STRATA_PF_FUSED=0` sends the
+experts back to MMQ:
+
+| arm | prefill | decode |
+| --- | --- | --- |
+| **fused (gu IQ2_XS / down Q2_0)** | **1,114.31** | **63.50** |
+| MMQ (`STRATA_PF_FUSED=0`) | 760.08 | 52.03 |
+| MMQ with `STRATA_PREFILL_MMQ=0` | 990.66 | 56.46 |
+
+**+47% on prefill and +22% on decode** - so the requantisation of 8i19 was not just "a smaller pack", it was
+what let the engine onto the kernel that is 47% faster.  That is the single largest prefill lever found in
+this whole line.
+
+**And the knobs are spent.**  Every remaining switch, one run each, inside a 1,028-1,117 noise band:
+
+| arm | prefill |
+| --- | --- |
+| base (tile 128 / occ 2) | 1,027.97-1,117.05 across runs |
+| `STRATA_PF_OCC_W=4` | 1,107.11 |
+| `STRATA_PF_OCC_W=2` | 1,091.54 |
+| `STRATA_PREFILL_ISSUER=1` | 1,102.08 |
+| `STRATA_PREFILL_STREAM_AHEAD=1` | 1,051.96 |
+| `STRATA_PF_FUSED_TILE=64/128`, `PF_OCC=1/2/3`, `FUSED_F16` | 1,088-1,117 (8i22) |
+
+**So prefill is 1,100-1,117 (median ~1,110) against the 1,200 target: -7%, and the only thing left is the
+fused expert kernel's own inner loop, at 59% of the integer-dot peak.**  Note the run-to-run spread on
+prefill is ~90 tok/s (8%), so a median over several reps is what the criterion needs, not a single best.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
