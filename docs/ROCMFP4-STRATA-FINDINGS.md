@@ -10248,6 +10248,37 @@ the prompt (8i50's phase table), which is per-phase at its arithmetic limit (8i3
 **Final state of this line: prefill 1,146-1,153 (median of the kept configuration, 1% spread) with decode 63.4-63.7,
 or prefill ~1,188 with decode ~60.1 if the XXS pack is preferred - and 1,200 is not reachable from either.**
 
+### 8i53. `STRATA_HC_Q8=1` wins on both axes: +3.9% prefill and +7.2% decode, gate clean
+
+The hyper-connection read is 8.2% of the prompt, and three of its switches had never been tried (`HC_Q8`,
+`HC_Q8_INJECT`, `HC_SPLIT` - `HC_UPMIX` and `HCD_EXACT` were 8i41).  One of them is a real gain, interleaved:
+
+| arm | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| HC_Q8 off (three pairs) | 1,090.50 / 1,119.57 / 1,083.84 | 63.20 / 63.33 / 62.99 | 3.65 |
+| **HC_Q8 on** | **1,134.01 / 1,132.71 / 1,132.41** | **66.78 / 66.60 / 67.48** | **3.70** |
+| **median** | **+3.9%** | **+5.7%** | 3.65 -> 3.70 |
+
+**All three pairs favour it on both axes**, and five reps confirm the decode side is remarkably stable:
+
+| rep | prefill | decode |
+| --- | --- | --- |
+| 1-5 | 1,138.22 / 1,148.69 / 1,147.57 / 1,121.48 / 1,129.24 | **68.11 / 67.70 / 67.97 / 67.75 / 68.17** |
+| **median** | **1,138.22** | **67.97** |
+
+**`HC_Q8` is the S23 experiment that does the HC read with the GGUF's Q8_0 projections** (`fused_gr.cu:1351`,
+`launch_q8` at 1982), so it is not one of the gfx1151 defaults - it has to be asked for.  **Its gate passes**:
+`gr_parity` reports `gr_read/gr_write: 0 failures` both with and without it, and with it the run additionally covers
+the BF16/Q8_0 path (`BF16 activation/capture pass`, `scalar final mixer BF16 pass`).
+
+**What it changes for the objective**: decode is now **67.97**, not 63.4 - **7.2% better and moving toward the 70-80
+half of the criterion**, with tokens a round at 3.70.  Prefill gains 3.9% relative in the same window; its absolute
+value still tracks the machine's state (1,121-1,149 here against 1,146-1,153 earlier), so the honest comparison is the
+paired one.
+
+* `HC_Q8_INJECT=1` is **-11%** (1,011.84) - rejected.
+* `HC_SPLIT=1` is neutral on prefill (1,144.52) and costs decode (61.80) - rejected.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
