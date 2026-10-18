@@ -887,6 +887,7 @@ __device__ __forceinline__ nw_i8 nw_wmma(nw_ab a, nw_ab b, nw_i8 c) {
 // the halves directly (28.76 against 29.41 ms at chains=8) and 1.33-1.54x the int8 loop; 8eb measured the
 // decode's rounding at 2.8e-4 worst on real Q4_K rows.  Opt-in, off by default: it is NOT byte-identical by
 // construction, so 8bg's protocol is what checks it and criterion (5) still governs the default path.
+__device__ int g_dbg104 = 0;   // STRATA_PF_DEBUG_104=1: one block's decode, for the 3-bit down
 template <int WT, bool GU, bool ALIAS = false, int LB = 0, bool F16 = false>
 __global__ void __launch_bounds__(NW_THREADS) __attribute__((amdgpu_waves_per_eu(LB > 0 ? LB : 1)))
 native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
@@ -949,6 +950,12 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #else
             convert<WT>(raw, sgrid, kv, q, s0, s1, ssign);
 #endif
+            if constexpr (WT == T_Q3_0_ROCMFPX) {
+                if (g_dbg104 && blockIdx.x == 0 && tid == 0 && buf == 0)
+                    std::printf("dbg104: s0 %g s1 %g  w3 %08x  q0 %08x  e0 %u e1 %u\n",
+                                (double) s0, (double) s1, raw[3], q[0],
+                                (unsigned) (raw[3] & 0xff), (unsigned) ((raw[3] >> 8) & 0xff));
+            }
             uint4* d = (uint4*) &wt[buf][ur][32 * uj];
             d[0] = make_uint4(q[0], q[1], q[2], q[3]);
             d[1] = make_uint4(q[4], q[5], q[6], q[7]);
@@ -1621,6 +1628,15 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         return;
     }
 #endif
+    static const int dbg104 = [] {
+        const char* v = std::getenv("STRATA_PF_DEBUG_104");
+        return v != nullptr && v[0] == '1' ? 1 : 0;
+    }();
+    static const bool dbg104_sent = [] {
+        cudaMemcpyToSymbol(g_dbg104, &dbg104, sizeof(int));
+        return true;
+    }();
+    (void) dbg104_sent;
     const int ww = pick_ww(n, n_expert);
     // the most 64-row tiles the batch can have (every row in it, plus a partial tile per expert) - the items of the
     // ones inside a larger item end at once
