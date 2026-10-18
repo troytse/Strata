@@ -58,7 +58,8 @@ struct Pair {
     const char* name;
 };
 // MMQ covers this pair (the HIP build has no Q4_K / Q5_K / Q5_1 MMQ: those pairs are checked against the reference only)
-bool mmq_ok(const Pair& p) { return mmq::supported((int) p.gu) && mmq::supported((int) p.d); }
+bool g_mmq_on = true;   // --no-mmq: skip the MMQ comparison (a diagnostic; the FP64 reference stays)
+bool mmq_ok(const Pair& p) { return g_mmq_on && mmq::supported((int) p.gu) && mmq::supported((int) p.d); }
 
 struct Geo {
     size_t gu_row, d_row, up_off, down_off, bytes;
@@ -680,6 +681,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             if (std::strcmp(argv[i], "--no-timing") == 0) timing = false;
             if (std::strcmp(argv[i], "--no-ref") == 0) ref = false;
+            if (std::strcmp(argv[i], "--no-mmq") == 0) g_mmq_on = false;
             if (std::strncmp(argv[i], "--chunks=", 9) == 0) {
                 chunks.clear();
                 for (const char* c = argv[i] + 9; *c;) {
