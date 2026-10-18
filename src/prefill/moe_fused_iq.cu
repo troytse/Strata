@@ -544,8 +544,10 @@ __device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* 
         for (int k = 0; k < 8; ++k)
             q[k] = (uint32_t) v[4 * k] | ((uint32_t) v[4 * k + 1] << 8) |
                    ((uint32_t) v[4 * k + 2] << 16) | ((uint32_t) v[4 * k + 3] << 24);
-        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[3] & 0xff));
-        s1 = strata::kernels::rocmfp4_scale((uint8_t) ((w[3] >> 8) & 0xff));
+        // EXPERIMENT (8i78): the scales forced to 1, to tell a scale-path bug from a weights-in-LDS bug
+        s0 = 1.0f;
+        s1 = 1.0f;
+        (void) w[3];
     } else {   // Q2_0: code - 1 via a byte table {-1, 0, 1, 2}
 #pragma unroll
         for (int h = 0; h < 4; ++h) {
