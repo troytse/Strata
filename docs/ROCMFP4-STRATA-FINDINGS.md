@@ -9925,5 +9925,34 @@ line).  With this, every phase in the prompt has its fast path on and its knobs 
 **Prefill 1,116 in this run, median 1,109.51 (8i37) against a 1,200 target that is 6% above this engine's best
 recorded number (8i38).**  What is left is not a fix - it is a different algorithm for one of those phases.
 
+### 8i40. The combine's 10-way expansion is inherent, and it is ALU-bound, not at the wall
+
+8i39 left combine (1,798 ms, 10.7% of the prompt) as the last candidate on the strength of "40 GB at 40 GB/s is
+not the memory wall".  Reading the kernel shows why there is no cheap win there either:
+
+    moe_combine_kernel: for each output element (t, d):
+        s = sum over k = 0..9 of  w[t*10+k] * Dm[slot[t*10+k]*N + d]
+        out = s + shared * sigm(sg[t])
+
+`Dm` is indexed by **routed row**, so a token's result is a 10-term weighted reduction over ten rows that the expert
+GEMMs wrote.  That is **~93 GB of `Dm` reads** across the chunk (10 x T x N x 4 B x 48 layers), not 40, which puts
+the phase at **~52 GB/s** - still 4.5x below the wall, so it is **ALU/latency-bound on the ten `fmaf`s**, not on
+bytes.  **A bf16 `Dm` would therefore buy little**, and the alternatives are worse:
+
+* **accumulate into the token's output instead of materialising `Dm`** needs 10 contended atomic adds per element,
+  and the shared term (`shared * sigm(sg)`) still has to be added exactly once - the atomics would very likely cost
+  more than the reads they save;
+* the **4-column variant** (`moe_combine4_kernel`) that already exists is documented as **bitwise equal** to the
+  scalar one, i.e. the obvious ILP widening is already in.
+
+**So the prompt path has no remaining lever of any kind**: every phase's fast path is on, every knob is at its
+optimum, the expert path is above the dense reference, the attention is on matrix cores, and the two phases that
+looked like algorithmic candidates (combine, GDN) are bound by their own arithmetic.  **Prefill 1,109.51 median
+(8i37) against a target 6% above this engine's best recorded number (8i38).**
+
+**A further attempt would be a research project, not a round**: a fused-MoE output with a different reduction
+scheme, or a parallel-scan GDN, both multi-day with numerics changes and no instrument on this box to steer them
+(8i36).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
