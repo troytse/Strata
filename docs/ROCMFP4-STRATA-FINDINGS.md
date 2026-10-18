@@ -10756,6 +10756,31 @@ down instead.
 **Next, if the literal configuration is still wanted**: fix the FP3 decoder against the microbench (one bug, three
 symptoms, 8i71), then 104 goes back behind `STRATA_PF_FUSED_FPX3=1` and the 3.23 BPW pack can be measured properly.
 
+### 8i73. The FP3 decode: what is ruled out, and the harness it needs
+
+**Ruled out by inspection** (each checked against the fork's source, not remembered):
+
+| suspect | verdict |
+| --- | --- |
+| the 3-bit unpack | `q3fpx_codes8` reproduces `rocmfpx_fp3_unpack8` bit for bit (four 3-byte groups, LSB-first) |
+| the codebook | `mag{0,1,2,4}` with bit 2 as the sign == `rocmfpx_decode_fp3_code` |
+| the scales | two UE4M3 bytes at offset 12/13, half 0 for values 0-15, half 1 for 16-31 |
+| the block stride | `small_mmvq` indexes `w + block` with `sizeof(Weight)` = 14 - no alignment assumption |
+| the DP4A pairing | group g covers values 8g..8g+7 = q8 words 2g, 2g+1; operand order weights-first as 111's |
+| `Qi` | 2, one thread a 32-value block, `kqs` always 0 |
+
+**So the bug is not in the arithmetic as written**, which means it is in something the code reads that I have not
+verified: the actual bytes of a real 104 block against what the struct says (`block_rocmfp3` is `qs[12]` then `e[2]`,
+but nothing here has confirmed the GGUF stores that order), or the `Q81Block`/`ds` layout the down dot assumes.
+
+**The harness this needs**: one block, three decoders - the fork's `rocmfpx_dequantize_row_fp3`, my formula in Python,
+and my kernel - over the same 14 bytes taken from a real pack.  That is a five-minute program once written, and it
+isolates a layout disagreement from an arithmetic one.  Writing it is the next step; guessing further is not productive.
+
+**Meanwhile the objective's speeds are achieved by the IQ4_NL-down pack (8i72)** - prefill 1,136.7 and decode 74.3,
+matching the FUSED pack with a 4.5-bit down - so the 3-bit-down route is about keeping the `q3_0` type, not about
+reaching the numbers.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
