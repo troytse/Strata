@@ -10874,6 +10874,25 @@ output then becomes *garbage rather than zeros*, the scale path (`w[3] = ld16(bp
 (1,139.59 / 74.58 medians, 4.5-bit down, 8i75).  The literal AGENT-pack route is blocked on this one bug, worth **+27%
 prefill** (982 -> 1,243) when fixed.
 
+### 8i78. The 104 down's scales are not the cause - the LDS weights arrive as zero
+
+The decisive experiment from 8i77: force `s0 = s1 = 1.0f` in the 104 `convert`, rebuild, run the 104 pack with
+`FPX3=1`.  **The output is still `0 0 0`** - so the scale path is not the bug, and the accumulator is summing zeros.
+
+**That leaves exactly one place**: the weights the epilogue reads out of `wt` (the LDS rows `put` writes).  Forcing the
+scales to 1 would have made a correct decode produce *large* numbers, so the decoded `q[]` cannot be reaching the
+multiply.  Candidates, now narrowed:
+
+1. **`per16(104) = true` selects the `K16` epilogue branch**, which was written for IQ2_XS / IQ2_S's 16-value scale
+   encoding - the down path may not have a correct `K16` form at all.  This is the first thing to test: set `per16` back
+   to exclude 104 *with the real scales* and see whether the output changes from zeros to garbage.
+2. `put`'s store (`wt[buf][ur][32*uj]`) against what the epilogue reads for a `d_pair` type - the same `32*uj` /
+   `2*h` pairing IQ4_NL uses, which works, but 104 is the only `d_pair` type with two scales a 32-value block.
+
+**Progress on this bug across 8i66-8i78**: the arithmetic is verified exact against ggml (8i74), the decode-side defect is
+separate and reverted (8i76), the corruption is localised to the fused down (8i77), and the scales are excluded (here).
+What remains is one branch and one store, and the next run distinguishes them.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
