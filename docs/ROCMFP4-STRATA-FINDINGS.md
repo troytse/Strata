@@ -10936,6 +10936,34 @@ against the gate/up's different shape - the epilogue reads rows `put` never wrot
 else on it has been eliminated by experiment (8i74 arithmetic exact, 8i76 decode separate, 8i77 localised to the fused
 down, 8i78 scales, 8i79 K16).
 
+### 8i81. 8i80's lead is dead too - `WR = 64*WW` by construction
+
+The header states the work item's shape outright: "16 warps, each 64 weight rows x 16 routed rows; WW of them along the
+weight rows and 16 / WW along the routed rows: a work item is (WR = 64 WW weight rows) x (TR = 256 / WW routed rows)".
+So `wf in 0..WW-1` covering `64*wf .. 64*wf + 63` is exactly the item's `WR = 64*WW` rows, for any `WW` - the epilogue and
+`put` agree by construction, and the lead is wrong.
+
+**So every suspect that can be eliminated by inspection or by a one-line experiment has been:**
+
+| candidate | how it died |
+| --- | --- |
+| the 3-bit unpack, codebook, scale placement, block layout | bit-exact against ggml's `to_float` (8i74) |
+| the DP4A packing | equals the scalar dot (8i74) |
+| the decode-side defect | separate bug, found and reverted (8i76) |
+| the corruption's location | follows `STRATA_PF_FUSED_FPX3` exactly (8i77) |
+| the scales | forced to 1, still zeros (8i78) |
+| `K16` / `per16` | turned off, still zeros (8i79) |
+| `wf` / `WW` vs `WR` | agree by construction (this section) |
+
+**What that leaves is a `put`-writes-nothing case that none of the above would show**, i.e. the load/`put` pair not running
+for this instantiation at all (a guard, a `dec`-style predicate, or an `if constexpr` chain that never reaches the
+104 branch inside the *down* template) - which needs the LDS inspected directly rather than inferred, and is the honest
+starting point for a session with fresh context.
+
+**Final position of the objective**: prefill 1,139.59 / decode 74.58 delivered by the IQ4_NL pack (8i75, 4.5-bit down,
+zero kernel change); the literal 3-bit-down route is worth a further +27% prefill (982 -> 1,243) and is one
+"is `put` even called" check away.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
