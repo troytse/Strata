@@ -784,9 +784,12 @@ __device__ __forceinline__ int q2fpx_codebook_pack4(int x) {
 
 // The type-111 block dot, with the decoder known at compile time (rocmfpx_block_dot's semantics).
 // The eight code bytes are two 32-bit words: the first holds codes 0..15, the second 16..31, four a
-// byte.  Each lane DP4A's four codes at a time against the matching four q8_1 activation bytes.
+// byte.  `lut` is q2fpx_codebook_pack4 over all 256 byte values, built once per launch in shared
+// memory: expanding a byte costs one load instead of the ~12 ALU ops the shifts take, which is the
+// difference between this kernel and the IQ decoders that already reach the memory rate.
 __device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk,
-                                                 const Q81Block* __restrict__ x) {
+                                                 const Q81Block* __restrict__ x,
+                                                 const int* __restrict__ lut) {
     const int* q8 = reinterpret_cast<const int*>(x->qs);
     const int v0 = load_int_b2(blk, 0);   // qs[0..3]: codes 0..15
     const int v1 = load_int_b2(blk, 1);   // qs[4..7]: codes 16..31
@@ -794,8 +797,8 @@ __device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk
     int sumi1 = 0;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        sumi0 = STRATA_DP4A(q2fpx_codebook_pack4((v0 >> (8 * i)) & 0xff), q8[i], sumi0);
-        sumi1 = STRATA_DP4A(q2fpx_codebook_pack4((v1 >> (8 * i)) & 0xff), q8[4 + i], sumi1);
+        sumi0 = STRATA_DP4A(lut[(v0 >> (8 * i)) & 0xff], q8[i], sumi0);
+        sumi1 = STRATA_DP4A(lut[(v1 >> (8 * i)) & 0xff], q8[4 + i], sumi1);
     }
     return __half22float2(x->ds).x * (rocmfp4_scale(blk[8]) * (float) sumi0 +
                                       rocmfp4_scale(blk[9]) * (float) sumi1);
@@ -2751,13 +2754,16 @@ __global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block*
     constexpr int kBlockBytes = 10;   // Q2FpxBlock: 8 code bytes + 2 scales
     const int row0 = blockIdx.x * kRowPerBlock, col = blockIdx.y;
     const int lane = threadIdx.x;
+    __shared__ int lut[256];          // q2fpx_codebook_pack4 over every byte value, built once
+    for (int i = lane; i < 256; i += WARP) lut[i] = q2fpx_codebook_pack4(i);
+    __syncthreads();
     const Q81Block* xc = x + (size_t) col * nb;
     float acc[kRowPerBlock] = {};
     for (int b = lane; b < nb; b += WARP) {
         const Q81Block* xb = xc + b;
         for (int r = 0; r < kRowPerBlock; ++r) {
             const int row = row0 + r;
-            if (row < n_out) acc[r] += q2fpx_block_dot(w + ((size_t) row * nb + b) * kBlockBytes, xb);
+            if (row < n_out) acc[r] += q2fpx_block_dot(w + ((size_t) row * nb + b) * kBlockBytes, xb, lut);
         }
     }
     for (int r = 0; r < kRowPerBlock; ++r) {
