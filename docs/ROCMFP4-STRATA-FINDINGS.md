@@ -9847,5 +9847,30 @@ with `rocprofv3` here**, and §8gv's "trace works" should not be quoted without 
 the fused module's own split counter, and `prefill_fused_iq_test` at `--chunks=19000` (8i33).  Those give phase
 and per-format numbers, not per-kernel occupancy or stall reasons.
 
+### 8i37. Final medians: prefill 1,109.51, decode 64.02
+
+Three reps of the kept configuration (`FUSED_TILE=128`, `PF_OCC=2`, `--mtp-max-t 4 --spec-min-p 0.10`, `--kv int8`):
+
+| rep | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| 1 | 1,120.29 | 64.02 | 3.65 |
+| 2 | 1,109.51 | 64.02 | 3.65 |
+| 3 | 1,106.40 | 63.67 | 3.65 |
+| **median** | **1,109.51** | **64.02** | **3.65** |
+
+**decode meets its 60-80 criterion at 64.02 with a 0.5% spread; prefill is 1,109.51 against 1,200 (-7.5%), with
+the best single run at 1,127.13.**  From the start of this line (decode 52.6, prefill 947) that is **+22% decode
+and +17% prefill**, and both halves are the two findings that matter: the experts had to move onto types the fused
+kernel covers (8i19), and the draft budget had to be re-tuned for the pack that resulted (8i20, 8i35).
+
+**Why 1,200 is not reachable from here, in one paragraph.**  The prompt is ~16,480 ms of GPU time; the expert path
+is 4,895 (29.7%) and runs at 18.3 TFLOP/s (8i33), above the dense reference, so it is not the target.  The other
+70% is gdn 3,674, qsa 3,519, combine 1,766, hc read 1,379, router 644 - all with their knobs at their optimum
+(8i34, 8i24), none of them a candidate the fused path can move, and the combine is at 40 GB/s on 40 GB, i.e. not at
+the memory wall either (so a bf16 `Dm` would not pay).  A real win needs a new kernel for one of those phases -
+the prompt attention has a WMMA path that the engine's own test marks gfx12-only, and the GDN/combine kernels are
+hand-tuned - and the profile that would direct it is not obtainable: `rocprofv3` deadlocks on this engine's prefill
+at both 19K and 8K (8i36).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
