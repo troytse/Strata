@@ -9783,5 +9783,29 @@ beats.  **The expert path is not where the last 9% is.**  What is left is the ot
 router 644 - all of them measured identical between the fused and MMQ runs (8i31), i.e. none of them is the
 expert path and none of them has been attacked yet.
 
+### 8i34. The GDN knobs are at their optimum too - the non-expert 70% has no lever either
+
+8i33 moved the target off the expert path (it runs at ~18.5 TFLOP/s, above the dense reference) and onto the
+other 70% of the prompt, whose largest single block is the GDN (1,753 + 960 + 961 = 3,674 ms, 22.3%).  Its knobs
+are in the arch-defaults table and were tuned on a 64K prompt, so they were re-tested at 19K:
+
+| arm | prefill | decode |
+| --- | --- | --- |
+| **base (`GDN_PP=2`)** | **1,115.34** | 63.31 |
+| `GDN_PP=1` | 1,103.45 | 63.41 |
+| `GDN_PP=4` | 1,103.81 | 62.21 |
+| `GDN_SPLIT=0` | 1,106.91 | 62.92 |
+| `GDN_HEAD=0` | **1,037.48** | 63.07 |
+
+**The defaults are the optimum**; the worst is -7% and everything else is inside the 5% band.  So the second
+largest block has no lever either, and by 8i31's phase table the same is true of what remains: qsa attn/proj/select
+(3,519 ms, and 8i24 already showed the old path is -17%), combine (1,766, memory-bound on `Dm` per 8el), hc read
+(1,379, with `PF_HCDOWN` already on and worth -15.8% of the prompt chunk per the docs), router+shared (644).
+
+**Consolidated: every configurable, type, pack and scheduling lever in the prompt path is measured, most are at
+their optimum, and none of them is worth the 9% the 1,200 target needs.**  The remaining possibility is a kernel
+change in one of the non-expert phases, and there is no instrument in this tree that profiles them at this shape -
+the fused-expert benchmark was just made available (8i33) and its counterpart for qsa/gdn/combine does not exist.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
