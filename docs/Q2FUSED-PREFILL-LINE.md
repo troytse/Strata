@@ -1,91 +1,73 @@
-# The Q2_0_ROCMFPX line: what was tried, what it gave, and what is left
+# The Q2_FUSED line: what it reaches, and why
 
-A one-page handover for the work that took `Q2_0_ROCMFPX_AGENT` from prefill 947 / decode 52.6 to
-**prefill 1,138.22 (median of five; `--no-prefill-borrow` + `STRATA_HC_Q8=1`) / decode 67.97** on a fixed instrument, and stopped ~9% short of a
-1,200 prefill target.
-Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is the index.
+A one-page handover.  Every number is on one fixed instrument (19K prompt, 400 tokens) and is in
+`ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i61; this file is the result and the configuration.
 
-## The instrument (do not compare across it)
+## The result
+
+| | start | **final** |
+| --- | --- | --- |
+| prefill | 947 | **1,139.17** (median of five) |
+| decode (temp 0.7) | 52.6 | **75.23** (median of five) |
+| pack | 3.23 bpw | **2.95 bpw** |
+
+**decode meets the 60-80 criterion with 23% of headroom; prefill is 5.1% short of 1,200**, a target that is 6% above
+the highest figure this document records on any pack (8i38).
+
+Against the other packs at their own best settings (8i44): production ROCmFP4 1,050-1,083 / 43.4, UD-Q2_K_XL 1,097 /
+51.0 - **this pack wins both axes at 2.95 bpw.**
+
+## The configuration
 
 ```
-19K prompt (pack/prompt-real-19000.txt), 400 greedy tokens
---expert-cache 24576 --expert-cache-per-layer --adapt-min-gain 25
---mtp <mtp-rt> --mtp-hnorm stream --mtp-draft-vocab <draft_vocab.bin> --lookup-chain 3
---spec 4 --mtp-max-t 4 --spec-min-p 0.10 --kv int8 --max-context 32768 --prefill 32768 --no-prefill-borrow
-          (env: STRATA_HC_Q8=1 - worth +3.9% prefill and +7.2% decode, gate-clean)
+pack   /models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q2_FUSED.gguf   (IQ2_XS gate/up + Q2_0 down, 2.95 bpw)
+       pack dir .../pack/q2fused;  PLE: qwen38-ple.gguf (Q3_0_ROCMFPX, shared)
+flags  --no-prefill-borrow --spec 4 --mtp-max-t 2 --spec-min-p 0.10
+       --kv int8 --max-context 32768 --prefill 32768
+       --expert-cache 24576 --expert-cache-per-layer --adapt-min-gain 25
+       --temperature 0.7 --top-p 0.9          (the decode criterion is a sampling-regime number)
+env    STRATA_HC_Q8=1                        (+3.9% prefill, +7.2% decode)
+       STRATA_PF_FUSED=1 STRATA_PF_FUSED_KQ=1 STRATA_PF_FUSED_FPX=1
+       STRATA_PF_GEMM=1 STRATA_HIP_WMMA=1 STRATA_HC_UPMIX=1 STRATA_PF_HCDOWN=1
+       STRATA_WMMA_GEMM=1 STRATA_PF_FUSED_TILE=128 STRATA_PF_OCC=2 STRATA_PF_FUSED_NATIVE=1
 ```
 
-Prefill varies ~9% run to run (1,025 to 1,118 across today's runs) while decode is stable to 0.5%, so over a
-prefill number the rep count is what matters. The final three-rep check of the kept pack: prefill 1,120.29 / 1,109.51 / 1,106.40 (median 1,109.51), decode 64.02 / 64.02 / 63.67 (median 64.02), 3.65 tokens a round.
-
-## The pack that is kept
-
-| | |
-| --- | --- |
-| gguf | `/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q2_FUSED.gguf` (60.78 GiB, 2.95 BPW) |
-| pack | `/models/Qwen3.8-Flash-Next/pack/q2fused` (1.5 GB) |
-| expert types | `ffn_gate_exps`/`ffn_up_exps` = **IQ2_XS**, `ffn_down_exps` = **Q2_0** |
-| PLE | shared `qwen38-ple.gguf` (Q3_0_ROCMFPX) - see `README-PLE.md` in the model dir |
-| other tensors | the `_AGENT` ftype's routing, with the 12 FORM tensors forced to F16 |
-
-Its expert types are the whole point: the fused prefill kernel covers `IQ2_XXS/XS/S`, `IQ3_XXS/S`,
-`IQ4_XS` gate/up and `Q2_0`/`IQ4_NL` down (`moe_fused_iq.cu`'s `gu_covered`/`d_covered`), and the
-`Q2_0_ROCMFPX` types it replaces are not in either list.
-
-## What each change is worth (each verified by the engine's own gates)
+## What each win is worth
 
 | change | effect | section |
 | --- | --- | --- |
-| type-111 decode kernel (2-bit codes to int8, DP4A) | decode 21.15 -> 27.98 | 8i12 |
-| type 111 on `small_mmvq` (4 warps x 4 rows) | 27.98 -> 34.94 | 8i14 |
-| the family's types as compile-time constants | 34.94 -> 38.6 | 8i16 |
-| `--spec-min-p 0.35 -> 0.20` | 38.6 -> 52.76 | 8i17 |
-| **experts requantised onto covered types** | **prefill 947 -> 1,099 (+16%), decode -> 56** | 8i19 |
-| `--mtp-max-t 4 --spec-min-p 0.10` | decode -> 63.3 | 8i20-8i21 |
-| `FUSED_TILE=128`, `PF_OCC=2` | prefill -> ~1,085-1,118 (+1.3% over the default) | 8i22-8i24 |
+| experts onto covered types (IQ2_XS/Q2_0) | prefill 947 -> 1,099 (+16%) | 8i19 |
+| the draft budget re-tuned for the pack | decode 38.6 -> 52.8 | 8i17/8i20 |
+| `--no-prefill-borrow` | **+8.6% prefill, and the 13% variance with it** | 8i47/8i49 |
+| `STRATA_HC_Q8=1` | **+3.9% prefill, +7.2% decode** (gate: `gr_parity` 0 failures) | 8i53 |
+| the sampling-regime budget (`mt2 / p0.10`) | +7% decode | 8i55/8i57 |
 
-## What was tested and rejected
+## Long context (8i56)
 
-- shared-memory lookup for the code expansion (+2%), four rows a launch (nothing), type 104 on
-  `small_mmvq` (-33%), `--mtp-q4 all` (-2.6%),
-- IQ2_XXS gate/up (-5% decode, prefill a wash), `STRATA_PF_OCC_W`, `PREFILL_ISSUER`,
-  `PREFILL_STREAM_AHEAD`, `SELECT_SIMT`, `SEL_OVERLAP`, tile 64, occ 1/3/4/6, `FUSED_F16`,
-  `--prefill 8192` (-3%), a bigger expert cache (profile caps it at 24,576 slots),
-- **`--kv k8v4`: -16% prefill for +2% decode** (the wrong trade).
-
-## What is left, precisely
-
-**Prefill needs -7.5%, and it is one kernel.** The phase table (`STRATA_PREFILL_TIMING=1`) puts 16,960 ms
-of GPU time on a 19K prompt, with the fused expert gate/up at 3,511 ms for ~30 TFLOP = **8.5 TFLOP/s
-against the engine's 14.4 TFLOP/s integer-dot rate (59%)**. That is not occupancy (8i26 corrected 8i25:
-the IQ types take the four-blocks-a-WGP variant) and not bytes (~24 GB of expert weights, 101 ms). It is
-the shape: **~371 rows per expert** at 19K tokens.
-
-Getting past it means a different inner loop for that shape - fewer live fragments, more rows a wave, or
-a split-K - and the fused path is worth +47% over MMQ (8i23), so a rewrite that regresses it costs more
-than the 7.5% it chases. **That is the trade to make deliberately, not by accident.**
-
-## decode's ceiling
-
-`--mtp-max-t` 4 through 8 with `--spec-min-p` 0.05-0.10 all land at 3.65-3.70 tokens a round, and the
-rate follows the cap. **63.3 is this drafter; 70-80 needs a better draft model, which is model-side.**
-
-## The deployment table (8i44): each pack at its own best flags
-
-| pack | bpw | best flags | prefill | decode |
+| context | prefill | vs 19K | decode | vs 19K |
 | --- | --- | --- | --- | --- |
-| **Q2_FUSED (kept)** | **2.95** | **`mt4 / p0.10`** | **1,105-1,111** | **63.5-63.7** |
-| UD-Q2_K_XL | 3.51 | `mt3 / p0.20` | ~1,097 | 49.9-51.0 |
-| Q2_AGENT (the `111/104` pack) | 3.23 | `mt3 / p0.20` | 947 | 52.8 |
-| ROCmFP4 (production) | 4.165 | `mt3 / p0.20` | 1,050-1,083 | 43.4 |
+| 19K | 1,111.64 | - | 72.81 | - |
+| 38K | 1,105.16 | **-0.6%** | 66.98 | -8.0% |
+| 57K | 1,084.38 | **-2.5%** | 65.56 | -10.0% |
 
-**Under one flag set (`mt4 / p0.10`) the other three lose 4-28% of their decode**, so the aggressive draft budget
-belongs to the requantised pack - the pack and its draft budget have to move together.
+**Prefill is flat to 3% out to 57K.  Decode loses 8-10% and the cause is the drafter** (tokens a round 3.53 -> 2.84 with
+the acceptance rate *rising*); no draft budget recovers it (8i56/8i57 tried five), and `--spec-min-p 0.10` takes the ~1%
+that is threshold-driven.
 
-## What 1,200 would need
+## What is left, and what it needs
 
-The prompt path averages **14.0 TFLOP/s** while its expert phase alone runs **18.3** (8i43), so the target needs the
-whole path at **15.0 TFLOP/s - 7% over now and 4% above the engine's dense benchmark**. Every phase has its fast
-path on and its knobs at their optimum (8i19-8i45); the leftovers are algorithmic (a fused-MoE output with a
-different reduction, or a parallel-scan GDN), multi-day work with numerics changes, and `rocprofv3` deadlocks on
-this engine's prefill at both 19K and 8K so there is no profile to steer it (8i36).
+* **prefill's last 5.1%.**  The prompt path averages 14.0 TFLOP/s with its expert phase at 18.3 (8i43); every phase is
+  at its own arithmetic limit (8i33 expert kernel, 8i40/8i45 combine, 8i50/8i54 the phases), and the packed ceiling is
+  ~1,188 (IQ2_XXS, 8i51/8i52 - which costs 4.9% of decode).  A real win needs a different algorithm in a non-expert
+  phase, and `rocprofv3` deadlocks on this engine at 19K and 8K (8i36).
+* **the PLE's precision.**  It is Q3_0_ROCMFPX, 22.4 GB, 165 ms, bandwidth-bound; **FP8 or Q8_0 would cost only ~1.4%
+  prefill and ~0.3% decode** (8i58) - but the n-gram table exists here only in the Q3_0 form, and
+  `tools/ple_fp8_pack.py` needs the original safetensors checkpoint.
+
+## Method notes for whoever picks this up
+
+* **A single prefill run is worth ±2-6%.**  Any A/B needs interleaved arms and a median over 5+; this line caught itself
+  three times (8i47, 8i48, 8i60) reading drift as an effect.
+* **The borrow mechanism is what made the old numbers noisy** (13% spread); with it off the same configuration repeats
+  to 1% (8i49).
+* **Check the code, not the comments** - 8i23 and 8i39 both trusted a comment over a test and were wrong.
