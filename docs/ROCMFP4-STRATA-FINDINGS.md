@@ -9668,5 +9668,23 @@ The attention phase is 10.8% of the prompt, so the KV format was worth one test.
 (target 60-80, met).**  The remaining 7.5% is the fused expert kernel's shape-limited efficiency, and every
 lever that can be pulled without rewriting it has now been pulled and recorded.
 
+### 8i29. The final three reps: prefill 1,084.63, decode 63.01, and the prefill spread is real
+
+The kept pack, three reps, the flags of 8i28:
+
+| rep | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| 1 | 1,025.17 | 62.98 | 3.65 |
+| 2 | 1,086.85 | 63.25 | 3.65 |
+| 3 | 1,084.63 | 63.01 | 3.65 |
+| **median** | **1,084.63** | **63.01** | **3.65** |
+
+**decode is stable to half a percent; prefill is not** - 1,025 to 1,118 across the day's runs, so the honest
+statement of that number is a range with a median near 1,090, not the best run.  Against the 1,200 target
+that is **-9%**, and against the 947 it started at it is **+14-18%** depending on which run is quoted.
+
+**That spread is worth carrying forward as a caution**: the single-run prefill numbers earlier in this line
+(1,105, 1,117, 1,118) are each within it, so no +1% claim in 8i22-8i28 should be read as established.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.

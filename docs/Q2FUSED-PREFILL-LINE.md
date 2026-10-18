@@ -1,7 +1,8 @@
 # The Q2_0_ROCMFPX line: what was tried, what it gave, and what is left
 
 A one-page handover for the work that took `Q2_0_ROCMFPX_AGENT` from prefill 947 / decode 52.6 to
-**prefill ~1,110 / decode 63.3** on a fixed instrument, and stopped 7.5% short of a 1,200 prefill target.
+**prefill 1,025-1,118 (median ~1,090) / decode 63.0** on a fixed instrument, and stopped ~9% short of a
+1,200 prefill target.
 Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is the index.
 
 ## The instrument (do not compare across it)
@@ -13,7 +14,9 @@ Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is
 --spec 4 --mtp-max-t 4 --spec-min-p 0.10 --kv int8 --max-context 32768 --prefill 32768
 ```
 
-Prefill varies ~8% run to run, so only medians over 3+ reps mean anything.
+Prefill varies ~9% run to run (1,025 to 1,118 across today's runs) while decode is stable to 0.5%, so over a
+prefill number the rep count is what matters. The last three-rep check of the kept pack: prefill 1,025.17 /
+1,086.85 / 1,084.63 (median 1,084.63), decode 62.98 / 63.25 / 63.01 (median 63.01), 3.65 tokens a round.
 
 ## The pack that is kept
 
@@ -39,7 +42,7 @@ Its expert types are the whole point: the fused prefill kernel covers `IQ2_XXS/X
 | `--spec-min-p 0.35 -> 0.20` | 38.6 -> 52.76 | 8i17 |
 | **experts requantised onto covered types** | **prefill 947 -> 1,099 (+16%), decode -> 56** | 8i19 |
 | `--mtp-max-t 4 --spec-min-p 0.10` | decode -> 63.3 | 8i20-8i21 |
-| `FUSED_TILE=128`, `PF_OCC=2` | prefill -> ~1,114 (+1.3%) | 8i22-8i24 |
+| `FUSED_TILE=128`, `PF_OCC=2` | prefill -> ~1,085-1,118 (+1.3% over the default) | 8i22-8i24 |
 
 ## What was tested and rejected
 
