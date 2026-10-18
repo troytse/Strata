@@ -10148,6 +10148,29 @@ has been chasing.  So the honest statement of the prefill number is a **range: 1
 it is worth stating for anyone picking this up: **on this box a prefill A/B needs interleaved arms and a median over
 5+, and a single run is worth ±6%.**
 
+### 8i49. Strict interleaved A/B: `--no-prefill-borrow` is +8.6%, and it is what the variance was
+
+8i47 measured the borrow switch non-interleaved (+3.5%) and 8i48 then saw a 6% swing between two runs of the same
+base.  Both were resolved by the strict A/B - three interleaved pairs, identical configuration otherwise:
+
+| pair | borrow ON | **`--no-prefill-borrow`** | delta |
+| --- | --- | --- | --- |
+| 1 | 1,106.81 | **1,139.04** | +2.9% |
+| 2 | **973.08** | **1,142.76** | **+17.4%** |
+| 3 | 1,052.28 | **1,153.98** | +9.7% |
+| **median** | **1,052.28** | **1,142.76** | **+8.6%** |
+
+**All three pairs favour no-borrow, and the effect is larger than 8i47's non-interleaved estimate.**  More
+importantly, look at the two arms' spreads: **borrow ON reads 973-1,107 (a 13% spread) while no-borrow reads
+1,139-1,154 (1%)**.  **So the "±6% instrument drift" of 8i48 was not the machine - it was the borrow mechanism**,
+which lends the prompt buffers to the expert cache and pays to refill what it evicts, at a cost that varies with
+what the cache held.  **That is why interleaving found it and sequential runs did not.**
+
+**What this changes**: prefill's honest number is **1,142.76 (median of three interleaved pairs) with a 1% spread**,
+not a 1,078-1,157 range, and the 1,200 target is **-4.8%** away rather than -5 to -9%.  decode 62.9-63.8 throughout.
+**And it means the configuration to deploy has `--no-prefill-borrow` set** - not for a 3% gain but because without it
+the prompt path's cost depends on whatever the expert cache happened to hold.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
