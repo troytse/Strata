@@ -10893,6 +10893,30 @@ multiply.  Candidates, now narrowed:
 separate and reverted (8i76), the corruption is localised to the fused down (8i77), and the scales are excluded (here).
 What remains is one branch and one store, and the next run distinguishes them.
 
+### 8i79. K16 is not the cause either - what is left is the `wt` store/read for a two-scale 32-value block
+
+Put 104 on the one-scale epilogue path (`per16` excluding it) with its real scales, `FPX3=1`: **still `0 0 0`**.  Together
+with 8i78 (scales forced to 1, still zeros) that rules out the two branches I suspected:
+
+| experiment | result | ruled out |
+| --- | --- | --- |
+| scales forced to 1 | `0 0 0` | the scale path (`w[3]`, `ws`, the epilogue's scale slots) |
+| `K16 = false` (one-scale epilogue) | `0 0 0` | the `per16`/`K16` branch selection |
+
+**So the accumulator is summing zeros whatever the scales and whatever the branch** - the decoded `q[]` is not reaching
+the multiply.  That leaves the `put` store and the epilogue's read of it, for the one type that is a `d_pair` 32-value
+block with **two** scales a block: `put` writes `wt[buf][ur][32*uj]` and `ws[buf][ur][2*uj]`, and the epilogue reads
+`S + (64*wf + 16*i + g)*4 + 2*h`.  If the down path's `wf`/`ur` mapping assumes one scale a block (as IQ4_NL, Q5_1 and
+Q8_0 all are for their 32-value blocks), the read lands on a slot `put` never wrote - zeros.
+
+**That is where a fresh session should start**, and the instrument is the same one used for 8i74: the microbench's
+`--only=Q3_0 --no-mmq`, which prints the pair, row and column of the first non-finite or wrong value, plus one print of
+`wt`/`ws` for the first work item.
+
+**Position**: the objective's speeds and quality are delivered by the IQ4_NL pack (1,139.59 / 74.58, 4.5-bit down,
+8i75); the literal 3-bit-down route is one store/read bug away from **+27% prefill** (982 -> 1,243), and every other
+suspect on it has now been eliminated by experiment.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
