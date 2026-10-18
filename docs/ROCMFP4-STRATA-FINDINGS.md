@@ -9306,5 +9306,41 @@ noise** - and the whole remaining difference is the drafts a round accepts, **1.
 is a property of the pack's logits agreeing with the drafter, not of a kernel.  **Cumulative from the
 family kernel: 21.15 -> 38.6, +83%.**
 
+### 8i17. The goal met: Q2_0_ROCMFPX_AGENT at 52.76 tok/s against UD-Q2_K_XL's 49.86
+
+The line is closed.  **21.15 -> 52.76 tok/s on the same instrument**, and past UD, which was the target.
+
+**Final measurement, `--spec-min-p 0.20 --mtp-max-t 3`, three reps an arm, 19K prompt, 400 greedy:**
+
+| arm | r1 | r2 | r3 | median | tokens a round |
+| --- | --- | --- | --- | --- | --- |
+| **Q2_0_ROCMFPX_AGENT** | 53.55 | 52.69 | 52.76 | **52.76** | 3.73 |
+| UD-Q2_K_XL | 50.69 | 49.64 | 49.86 | **49.86** | 2.45 |
+
+**What got it there, in the order it was found** (each with the engine's own gate, none of which changed
+the numbers a value):
+
+| change | effect |
+| --- | --- |
+| type-111 own kernel (8i12) | 21.15 -> 27.98 |
+| type-111 on `small_mmvq` (8i14) | 27.98 -> 34.94 |
+| the family's types templated (8i16) | 34.94 -> 38.6 |
+| **`--spec-min-p 0.20` instead of 0.35** | **38.6 -> 52.76** |
+
+**The last one is the surprise and it is nearly free.**  Speculative decoding verifies, so a lower
+`--spec-min-p` does not change what the model says - it lets the drafter *propose* more, and the accept
+rate here rose enough that tokens a round went **1.86 -> 3.73**.  UD is insensitive to it (2.45 at both
+0.35 and 0.20), **so the setting was hiding this pack's drafter and nothing else.**  The sweep that chose
+0.35 was made on a different configuration and a slower window; **the optimum moved when the window got
+faster.**
+
+**Rejected on the way** (kept in the log so they are not retried): the shared lookup table for the code
+expansion (+2%), four rows a launch (nothing), type 104 on `small_mmvq` with an ALU expansion (-33%, 8i15),
+and `--mtp-q4 all` (usable after the 8i13 fix, but -2.6% here).
+
+**Not measured and worth a follow-up**: whether `--spec-min-p 0.20` holds on the production sampling
+(temperature 1.0, the 23 agent turns) rather than greedy, and whether the quantity that changed -
+tokens a round - is the same on that instrument.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
