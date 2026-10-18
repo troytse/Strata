@@ -10205,6 +10205,28 @@ rather than kernel time.
 **State: prefill 1,146-1,153 (stable, 1% spread) against 1,200 = -4.4%; decode 63.4-63.7.**  What remains is spread
 across phases that are each at their own arithmetic limit (8i33, 8i40, 8i45).
 
+### 8i51. IQ2_XXS re-measured on a stable instrument: +3.3% prefill, -4.9% decode
+
+8i27 rejected `IQ2_XXS` gate/up on a 1,102-1,109 prefill against the XS pack's 1,089-1,118 - a wash measured under the
+borrow mechanism's 13% swing (8i49).  That instrument could not resolve a 3% effect, so the pack was rebuilt
+(2.84 BPW, `llama-quantize` with `ffn_gate_exps/ffn_up_exps=iq2_xxs`, `ffn_down_exps=q2_0`, then `iq_pack.py
+--compat-bf16`) and measured interleaved with the borrow off:
+
+| arm | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| **IQ2_XS (kept)** | 1,100.51 / 1,138.24 (median 1,119) | **63.07 / 63.04** | 3.65 |
+| **IQ2_XXS** | **1,164.19 / 1,148.95 (median 1,157)** | 60.23 / 59.97 | 3.47 |
+
+**So 8i27's "not faster" was wrong: interleaved in the same window, XXS is +3.3% on prefill.**  The microbench had said
+so all along (8i33: 90.44 vs ~99.3 ms a layer) and it is the faithful predictor - 8i27 just could not see it through
+the borrow noise.  **But it costs 4.9% of decode**, 63.1 -> 60.1, which sits exactly on the 60 criterion's floor, and
+tokens a round falls 3.65 -> 3.47 (the XXS pack is not on the decode kernel's fast path, 8i17).
+
+**Scaled to a good window (XS at 1,150), XXS would be ~1,188 - still short of 1,200, and at the cost of the decode
+criterion's margin.**  So the kept pack stays IQ2_XS: it trades 3.3% of prefill for 4.9% of decode and three times the
+headroom above 60.  **The XXS variant is recorded as the prefill-leaning alternative** for anyone who would rather have
+1,188 than 1,150.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
