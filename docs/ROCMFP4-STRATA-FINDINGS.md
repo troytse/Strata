@@ -10171,6 +10171,40 @@ not a 1,078-1,157 range, and the 1,200 target is **-4.8%** away rather than -5 t
 **And it means the configuration to deploy has `--no-prefill-borrow` set** - not for a 3% gain but because without it
 the prompt path's cost depends on whatever the expert cache happened to hold.
 
+### 8i50. With the borrow off: the cache is already complete, and the phases are unchanged
+
+The phase table with `--no-prefill-borrow` and the kept configuration (16,480.7 ms, 1,152.59 tok/s):
+
+| phase | ms | share |
+| --- | --- | --- |
+| expert path (`gemm gate/up`) | 4,894 | 29.9% |
+| qsa attn | 1,811 | 11.1% |
+| gdn | 1,757 | 10.7% |
+| hc read | 1,343 | 8.2% |
+| qsa proj | 1,152 | 7.1% |
+| combine kernels | 999 | 6.1% |
+| gdn recurrence / out proj | 953 / 952 | 5.8% / 5.8% |
+| combine tail | 782 | 4.8% |
+| router+shared | 643 | 3.9% |
+| qsa select | 538 | 3.3% |
+| gdn conv+gates, ple, gather, embed | 289 / 159 / 53 / 16 | 3.1% |
+
+**The distribution is the same as the borrow-on run's** (8i42), so 8i49's +8.6% came out of the unattributed wait
+between marks, not out of any phase - which is consistent with the borrow mechanism's cost being buffer reclamation
+rather than kernel time.
+
+**Two levers died on the same run:**
+
+* **the expert cache is already complete.**  The log says `experts streamed 0 (0 by DMA, host 0.0 ms), resident
+  24576`, and `tools/make_profile.py` documents why: the shipped profile ranks **all 24,576 (layer, expert) pairs**,
+  which is exactly 48 x 512.  So there is nothing to grow and nothing streaming to save - a bigger `--expert-cache`
+  cannot exist.
+* **`--max-context` is not a sizing lever.**  Interleaved 32,768 against 20,480: 1,150.85 / 1,141.77 vs 1,023.57 /
+  1,149.63 - the same, with one outlier.  The prompt path sizes by the tokens actually present.
+
+**State: prefill 1,146-1,153 (stable, 1% spread) against 1,200 = -4.4%; decode 63.4-63.7.**  What remains is spread
+across phases that are each at their own arithmetic limit (8i33, 8i40, 8i45).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
