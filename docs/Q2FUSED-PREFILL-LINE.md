@@ -1,7 +1,7 @@
 # The Q2_0_ROCMFPX line: what was tried, what it gave, and what is left
 
 A one-page handover for the work that took `Q2_0_ROCMFPX_AGENT` from prefill 947 / decode 52.6 to
-**prefill 1,025-1,118 (median ~1,090) / decode 63.0** on a fixed instrument, and stopped ~9% short of a
+**prefill 1,109.51 (median of three; best single 1,127) / decode 64.02** on a fixed instrument, and stopped ~9% short of a
 1,200 prefill target.
 Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is the index.
 
@@ -15,8 +15,7 @@ Every number is in `ROCMFP4-STRATA-FINDINGS.md` sections 8i12-8i28; this file is
 ```
 
 Prefill varies ~9% run to run (1,025 to 1,118 across today's runs) while decode is stable to 0.5%, so over a
-prefill number the rep count is what matters. The last three-rep check of the kept pack: prefill 1,025.17 /
-1,086.85 / 1,084.63 (median 1,084.63), decode 62.98 / 63.25 / 63.01 (median 63.01), 3.65 tokens a round.
+prefill number the rep count is what matters. The final three-rep check of the kept pack: prefill 1,120.29 / 1,109.51 / 1,106.40 (median 1,109.51), decode 64.02 / 64.02 / 63.67 (median 64.02), 3.65 tokens a round.
 
 ## The pack that is kept
 
