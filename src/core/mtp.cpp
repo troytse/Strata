@@ -227,6 +227,12 @@ bool MtpDrafter::make_q4_head(std::string& err) {
     const auto* tt = ggml_get_type_traits((ggml_type) head_->type());
     if (tt == nullptr || tt->to_float == nullptr || N % 32 != 0) { err = "mtp: --mtp-q4 cannot read the head's format"; return false; }
     const size_t in_row = head_->row_bytes(), out_row = (size_t) (N / 32) * 18;
+    // The Q4_0 rows replace the head's rows IN PLACE, and "in place" only holds while Q4_0 is not
+    // wider.  A pack whose head is 4 bits or narrower (Q2_0/Q3_0_ROCMFPX and friends) has in_row <
+    // out_row, and the copy back would write past dhead_ - the CUDA error that used to surface as
+    // "mtp: writing the draft head" and abort the whole run.  This is an optimisation, so a head that
+    // cannot take it is skipped by the caller, not failed.
+    if (out_row > in_row) { err = "the head's rows are narrower than Q4_0's, so Q4_0 cannot replace them in place"; return false; }
     std::vector<uint8_t> src((size_t) n_dvocab_ * in_row), dst((size_t) n_dvocab_ * out_row);
     if (cudaMemcpy(src.data(), dhead_, src.size(), cudaMemcpyDeviceToHost) != cudaSuccess) { err = "mtp: reading the draft head"; return false; }
     std::vector<float> row((size_t) N);
@@ -735,7 +741,14 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             std::fprintf(stderr, "strata mtp: draft head over %lld tokens (%.1f MiB)\n", (long long) n_dvocab_,
                          (double) (n_dvocab_ * row_bytes) / 1048576.0);
             dhead_type_ = head->type();
-            if (q4_head_ && !make_q4_head(err)) return false;
+            if (q4_head_ && !make_q4_head(err)) {
+                // --mtp-q4 is an optimisation, not a correctness requirement: a head that cannot take
+                // the Q4_0 rows keeps its own format and the run continues (the projections, if asked
+                // for, still converted).  Before this, the width guard above turned the failed copy
+                // into a fatal error that took the whole request down.
+                std::fprintf(stderr, "strata mtp: --mtp-q4 head skipped: %s\n", err.c_str());
+                err.clear();
+            }
             if (dhead_type_ == 14 && strata::kernels::native_q6_k_packed_enabled())   // STRATA_Q6_PACKED=1
                 strata::kernels::native_q6_k_pack(dhead_, (int) (row_bytes / 210) * 256, (int) n_dvocab_,
                                                   "MTP draft head");
