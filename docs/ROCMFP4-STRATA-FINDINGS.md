@@ -9381,5 +9381,38 @@ Q4_0, BF16 or Q3_0_ROCMFPX`.  **So:**
 one type, one file - but it puts UD 1.4% below what its own table gives, and it means **any pack comparison
 has to state which PLE it ran with.**  The number is not "the pack's speed"; it is "the pack with this PLE".
 
+### 8i19. The prefill gap was the expert TYPE, not the kernel: requantising the experts to covered types is +18%
+
+8i18 closed with the Q2 pack at prefill 947-967 and the fused prefill kernel covering only Q4_K/Q5_K gate/up
+and 101 down.  **Reading `moe_fused_iq.cu`'s predicates showed the cheaper route:**
+
+    gu_covered: IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, (Q4_K/Q5_K with kq_on)
+    d_covered:  Q2_0, IQ4_NL, (Q5_1/Q8_0 with kq_on), (Q4_0_ROCMFP4/_FAST with fpx_on)
+
+**So no kernel work was needed: requantise the experts onto types the engine already covers.**  A pack with
+`ffn_gate_exps/ffn_up_exps = IQ2_XS` (2.375 bpw, *smaller* than the Q2_0_ROCMFPX it replaces) and
+`ffn_down_exps = Q2_0` (2.56) comes out at **2.95 BPW overall against the AGENT pack's 3.23**, and its
+expert types are both covered.
+
+**Measured, same instrument, 19K / 400 greedy:**
+
+| pack | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| AGENT (gu 111, down 104) | 947 | 52.64 | 3.74 |
+| **FUSED (gu IQ2_XS, down Q2_0)** | **1,099-1,105** | **56.0-56.5** | 2.75 |
+| FUSED with `STRATA_PF_OCC=2` | **1,113.64** | 56.61 | 2.75 |
+| FUSED with `STRATA_PF_FUSED_TILE=64` | 1,088.88 | 56.26 | 2.75 |
+
+**So the type change is +16% on prefill and +7% on decode, and it makes the pack smaller at the same time.**
+The two knobs add ~1% (`occ 2`) and cost ~1% (`tile 64`).
+
+**The fused kernel's own line never printed** - `prefill fused` appears zero times - so what was measured is
+the generic MMQ of the new types, not the fused path; `STRATA_PF_KERNEL_INFO=1` does show the module setting
+up its kernels (Q4_K gate/up 1 block a WGP, ALIAS and ROCmFP4 down 2), and its dispatch does not announce
+this pair.  **So there is a second, unclaimed layer here, and the next round should establish whether the
+fused path is actually running for IQ2_XS/Q2_0 before attributing anything to it.**
+
+**Still short of the 1200 / 60 targets**: 1,114 against 1200 (-7%) and 56.6 against 60 (-6%).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
