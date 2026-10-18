@@ -10011,5 +10011,28 @@ microbenchmark - whether the expert kernel itself is efficient (it is, 18.3 TFLO
 number; decode 64.02 median against 60-80, met.**  Reaching the prefill target would need a different algorithm for
 one of the phases (8i40) and an instrument this box cannot run (8i36).
 
+### 8i43. The FLOP ledger: 14.0 TFLOP/s overall, 18.3 on the experts, 15.0 needed
+
+Putting the measured phase times next to an arithmetic count of the work, for 19,000 tokens, 48 layers, top 10 over
+512 experts:
+
+| | TFLOP (estimate) | seconds | TFLOP/s |
+| --- | --- | --- | --- |
+| experts (gate/up + down) | 89.7 | 4.894 | **18.3** (matches the microbench, 8i33) |
+| trunk (q,k,v,o + the dense gate/up) | 59.8 | - | - |
+| attention (full quadratic - an upper bound) | 88.7 | 1.809 | *above* 14.4, so the QSA is sparse and the
+real count is lower |
+| **total** | **238.1** | **17.0** | **14.0** |
+| **1,200 tok/s needs** | 238.1 | 15.83 | **15.0** |
+
+**So the prompt path averages 14.0 TFLOP/s while its expert phase alone runs at 18.3**: the shortfall the 7.5% target
+needs is not one slow kernel but a set of non-expert phases that sit below the expert path's rate - and 8i40 showed
+the largest of them (combine) is ALU-bound on its ten-term reduction rather than on bytes.  The attention row is
+deliberately an upper bound: 88.7 TFLOP in 1.8 s would be 49 TFLOP/s, so the sparse QSA is doing much less work than
+the quadratic count suggests, and the ledger should not be quoted for that phase.
+
+**The useful reading**: to reach 1,200 the whole path has to average 15.0 TFLOP/s, i.e. **+7% over what it does now
+and 4% above the dense benchmark the engine reports** - which is why no configuration reaches it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
