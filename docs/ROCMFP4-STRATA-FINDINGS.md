@@ -10463,6 +10463,37 @@ something.
 the highest figure recorded anywhere in this document on any pack.**  Decode in the sampling regime the objective means
 is 72.3-77.7 (8i55).
 
+### 8i61. The final configuration, measured five times: prefill 1,139.17, decode 75.23
+
+The whole line's result, on the fixed instrument in the regime the objective means (`--temperature 0.7 --top-p 0.9`),
+with every win of the last rounds in place - `--no-prefill-borrow` (8i47/8i49), `STRATA_HC_Q8=1` (8i53),
+`--mtp-max-t 2 --spec-min-p 0.10` (8i55/8i57), `FUSED_TILE=128`, `PF_OCC=2`, the eight PF switches:
+
+| rep | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| 1 | 1,136.91 | 75.23 | 3.67 |
+| 2 | 1,052.75 | 67.89 | 3.67 |
+| 3 | 1,145.82 | 75.30 | 3.67 |
+| 4 | 1,139.17 | 75.39 | 3.67 |
+| 5 | 1,141.71 | 75.14 | 3.67 |
+| **median** | **1,139.17** | **75.23** | **3.67** |
+
+**Four of the five decode reps sit in 75.1-75.4**, and the fifth (67.89) came with the prefill outlier (1,052.75) - one
+slow run, both halves.  So: **decode 75.23, inside the 70-80 half of the criterion and 23% above the 60 floor; prefill
+1,139.17, which is -5.1% from 1,200.**
+
+**Against where this line started (prefill 947, decode 52.6): prefill +20%, decode +43%.**  The pack is 2.95 bpw against
+the 3.23 it replaced, and the same configuration beats the production pack (1,050-1,083 / 43.4) and UD (1,097 / 51.0) on
+both axes (8i44).
+
+**What produced it, in order of size**: the experts moved onto covered types (+16% prefill, 8i19); the draft budget
+re-tuned for the pack (+20% decode, 8i20/8i35); the borrow dropped (+8.6% prefill and the variance with it, 8i49);
+`HC_Q8` (+3.9% prefill, +7.2% decode, 8i53); and the sampling-regime budget (+7% decode, 8i55).
+
+**What is left**: prefill's last 5.1%, which is 6% above the highest figure recorded in this document on any pack and
+needs an algorithmic change in one of the non-expert phases (8i40, 8i45, 8i50) with an instrument this box cannot run
+(8i36); and the PLE's precision, which costs 1.4% and needs the original checkpoint (8i58).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
