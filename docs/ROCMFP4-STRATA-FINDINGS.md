@@ -10494,6 +10494,24 @@ re-tuned for the pack (+20% decode, 8i20/8i35); the borrow dropped (+8.6% prefil
 needs an algorithmic change in one of the non-expert phases (8i40, 8i45, 8i50) with an instrument this box cannot run
 (8i36); and the PLE's precision, which costs 1.4% and needs the original checkpoint (8i58).
 
+### 8i62. IQ2_XXS with everything on: +0.6% prefill and -26% decode - definitively rejected
+
+8i51 measured the XXS pack before `HC_Q8` was known; rebuilt and re-measured with the full final configuration
+(`HC_Q8`, `--no-prefill-borrow`, `mt2 / p0.10`, sampling regime):
+
+| pack | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| **IQ2_XS (kept)** | 1,146.12 / 1,143.50 (median 1,144.81) | **74.84 / 74.71** | **3.67** |
+| IQ2_XXS | 1,176.35 / 1,127.51 (median 1,151.93) | **54.95 / 55.30** | **1.94** |
+
+**So the XXS prefill gain is +0.6% - inside the noise - and its decode is 26% worse**, because its draft agreement
+collapses to 1.94 tokens a round in the sampling regime (8i51 saw 3.47 in greedy; sampling makes the pack's agreement
+matter far more).  **Rejected for good, and its artifacts are deleted.**
+
+**That closes the last pack-side option.**  Prefill's ceiling on this engine is **1,139-1,146** (median of five 8i61 and
+this pair), -4.8% from 1,200, which is 6% above any figure this document records, and decode at 74.7-75.2 is in the
+70-80 half of its criterion.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
