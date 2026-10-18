@@ -783,15 +783,19 @@ __device__ __forceinline__ int q2fpx_codebook_pack4(int x) {
 }
 
 // The type-111 block dot, with the decoder known at compile time (rocmfpx_block_dot's semantics).
+// The eight code bytes are two 32-bit words: the first holds codes 0..15, the second 16..31, four a
+// byte.  Each lane DP4A's four codes at a time against the matching four q8_1 activation bytes.
 __device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk,
                                                  const Q81Block* __restrict__ x) {
     const int* q8 = reinterpret_cast<const int*>(x->qs);
+    const int v0 = load_int_b2(blk, 0);   // qs[0..3]: codes 0..15
+    const int v1 = load_int_b2(blk, 1);   // qs[4..7]: codes 16..31
     int sumi0 = 0;
     int sumi1 = 0;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        sumi0 = STRATA_DP4A(q2fpx_codebook_pack4(load_int_b2(blk, i)), q8[i], sumi0);
-        sumi1 = STRATA_DP4A(q2fpx_codebook_pack4(load_int_b2(blk, 4 + i)), q8[4 + i], sumi1);
+        sumi0 = STRATA_DP4A(q2fpx_codebook_pack4((v0 >> (8 * i)) & 0xff), q8[i], sumi0);
+        sumi1 = STRATA_DP4A(q2fpx_codebook_pack4((v1 >> (8 * i)) & 0xff), q8[4 + i], sumi1);
     }
     return __half22float2(x->ds).x * (rocmfp4_scale(blk[8]) * (float) sumi0 +
                                       rocmfp4_scale(blk[9]) * (float) sumi1);
