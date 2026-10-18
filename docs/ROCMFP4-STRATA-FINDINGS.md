@@ -10420,6 +10420,25 @@ name), and `tools/ple_fp8_pack.py` needs the original safetensors checkpoint (`m
 not on this box.  **To raise it, the original checkpoint (or an f16/bf16 PLE) has to be fetched, then
 `ple_fp8_pack.py --model <dir> --out <ple.gguf>` writes it.**
 
+### 8i59. The PLE's I/O mode is not a lever either
+
+`--ple-io mmap | direct | auto` (and `STRATA_PLE_AUTO_MMAP=1`), with the kept configuration:
+
+| arm | prefill | `ple` phase |
+| --- | --- | --- |
+| `mmap` | 1,134.54 | 169 ms |
+| `direct` | 1,092.48 | 160 ms |
+| `auto` | **failed** | - |
+| `auto` + `PLE_AUTO_MMAP=1` | **failed** | - |
+| `mmap` (again) | **1,079.25** | 158 ms |
+
+**The same `mmap` arm read 1,134.54 and 1,079.25 - a 5% swing - so the mmap/direct difference is inside the noise**, and
+the PLE phase itself is 158-169 ms regardless.  **`--ple-io auto` does not run at all** (both arms produced no output).
+
+**So the PLE is closed as a lever on all three of its surfaces**: its type (8i58: ~1.5% for FP8/Q8), its phase (165 ms,
+bandwidth-bound), and its I/O mode (this section, neutral).  **The only thing left there is a precision upgrade, which
+needs the original checkpoint.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
