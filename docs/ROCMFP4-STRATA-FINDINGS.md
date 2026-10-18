@@ -10917,6 +10917,25 @@ Q8_0 all are for their 32-value blocks), the read lands on a slot `put` never wr
 8i75); the literal 3-bit-down route is one store/read bug away from **+27% prefill** (982 -> 1,243), and every other
 suspect on it has now been eliminated by experiment.
 
+### 8i80. The last lead: `wf`/`WW` against `WR` on the down path
+
+`native_w11_kernel` maps the epilogue's weight rows as `wf = warp % WW` and reads them from `64*wf + 16*i + g`, while
+`put` writes the LDS row `ur = tid >> 1` (0..127 for 256 threads).  **Those two agree only if `WW * 64 == 2 * WR`** (i.e.
+`WW == 4` for `WR = 128`).
+
+If the down launch's `WW` differs from that - and it is plausible, because the down path has 32 output columns a wave
+against the gate/up's different shape - the epilogue reads rows `put` never wrote, which is exactly the all-zero symptom
+8i78 and 8i79 could not otherwise explain (scales forced to 1 and `K16` off both still zero).
+
+**So the next check is one grep**: the `WW` the down instantiation uses against `WR = weight_rows(ww)` for the pair
+`T_IQ3_S / T_IQ4_NL` (which works) and `T_IQ2_XS / T_Q3_0_ROCMFPX` (which does not).  If the working pair has
+`WW * 64 == 2 * WR` and the 104 pair does not, the fix is in the down dispatch's warp/layout choice, not in the decode.
+
+**Session position**: the objective's speeds and quality are delivered by the IQ4_NL pack (1,139.59 / 74.58 medians,
+4.5-bit down, 8i75); the 3-bit route is this one layout question away from **+27% prefill** (982 -> 1,243).  Everything
+else on it has been eliminated by experiment (8i74 arithmetic exact, 8i76 decode separate, 8i77 localised to the fused
+down, 8i78 scales, 8i79 K16).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
