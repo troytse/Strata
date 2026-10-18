@@ -1218,6 +1218,41 @@ struct SmallTraits<RocmFp4FastBlock, 4> {
 };
 
 template<>
+struct SmallTraits<Q2FpxBlock, 2> {
+    using Block = Q2FpxBlock;
+    static constexpr int DIV = 32, T = 2, KBY = 1, BPI = 2 * WARPS * WARP / 2;
+    // Qi = 2: a whole 32-value block is one thread's work, so the intra-block start is always 0.
+    __device__ static int kqs(int tid) { (void) tid; return 0; }
+    struct W { int v[8]; float d0, d1; };   // the eight code bytes, expanded to int8 codebook values
+    __device__ static W load(const Block* __restrict__ w, int iqs) {
+        (void) iqs;
+        W r;
+        const int v0 = load_int_b2(w->qs, 0);   // codes 0..15
+        const int v1 = load_int_b2(w->qs, 1);   // codes 16..31
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            r.v[i] = q2fpx_codebook_pack4((v0 >> (8 * i)) & 0xff);
+            r.v[4 + i] = q2fpx_codebook_pack4((v1 >> (8 * i)) & 0xff);
+        }
+        r.d0 = rocmfp4_scale(w->e[0]);
+        r.d1 = rocmfp4_scale(w->e[1]);
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ x, int iqs) {
+        (void) iqs;
+        const int* q8 = reinterpret_cast<const int*>(x->qs);
+        int sumi0 = 0;
+        int sumi1 = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            sumi0 = STRATA_DP4A(r.v[i], q8[i], sumi0);
+            sumi1 = STRATA_DP4A(r.v[4 + i], q8[4 + i], sumi1);
+        }
+        return __half22float2(x->ds).x * (r.d0 * (float) sumi0 + r.d1 * (float) sumi1);
+    }
+};
+
+template<>
 struct SmallTraits<Q50Block, 4> {
     using Block = Q50Block;
     static constexpr int DIV = 32, T = 2, KBY = 1, BPI = 2 * WARPS * WARP / 4;
