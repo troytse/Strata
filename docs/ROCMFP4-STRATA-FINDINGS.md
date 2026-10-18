@@ -9985,5 +9985,31 @@ read and 2% of the prompt.  So the HC axis is closed as well: what the engine do
 (8i38).**  No phase has a lever left, no pack or flag reaches it, and the instrument that would guide an
 algorithmic rewrite deadlocks on this box (8i36).
 
+### 8i42. The chunk axis closed: one 19K chunk is the optimum
+
+The last unexplored configuration was `--prefill`'s shape - its help says `auto` picks "the largest chunk up to 8192
+whose buffers the expert cache can lend", and `auto:16384`/`auto:32768` allow bigger, so fixed 32768 was only one of
+four modes:
+
+| mode | chunks | prefill | decode |
+| --- | --- | --- | --- |
+| **fixed 32768 (current)** | **1** | **1,111.93** | **64.02** |
+| `auto:32768` | 1 | 1,098.83 | 63.02 |
+| fixed 16384 | 2 | 1,075.15 | 63.35 |
+| `auto` | 3 | 1,059.22 | 63.79 |
+
+**One chunk is best, and the ranking is monotone in the chunk count** - the prompt is 19,000 tokens, so a fixed 32768
+processes it in a single pass and the smaller modes split it, which costs.  So the current setting was already the
+optimum and the chunk axis is closed.
+
+**That completes the search.**  Over twenty-three rounds every axis has been measured and closed: expert type (two
+packs built), fused vs MMQ (+47%), tile/occupancy/occ_w/issuer/stream-ahead, draft budget (drafter ceiling), KV type,
+attention and select switches, GDN's four knobs, the HC pair, the expert cache size, the chunk modes, and - via the
+microbenchmark - whether the expert kernel itself is efficient (it is, 18.3 TFLOP/s, above the dense reference).
+
+**Final state: prefill 1,109.51 median (1,127 best) against 1,200, which is 6% above this engine's best recorded
+number; decode 64.02 median against 60-80, met.**  Reaching the prefill target would need a different algorithm for
+one of the phases (8i40) and an instrument this box cannot run (8i36).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
