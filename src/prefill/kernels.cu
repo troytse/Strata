@@ -1600,9 +1600,6 @@ __global__ void moe_combine_kernel(const float* __restrict__ Dm, const int32_t* 
 #ifndef STRATA_COMBINE_ABLATION
 #define STRATA_COMBINE_ABLATION 0
 #endif
-// set once by moe_combine() from STRATA_COMBINE_ACC2 (a device function cannot read the environment)
-__device__ int g_comb_acc2 = 0;
-
 __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
                                     const float* __restrict__ w, const float4* __restrict__ shared,
                                     const float* __restrict__ sg, float4* __restrict__ bo, int64_t T,
@@ -1631,7 +1628,11 @@ __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t*
     // bitwise with the scalar kernel (the rounding order changes), so it is opt-in and is verified by the task gates
     // rather than by criterion (5)'s byte-identical rule.  It exists to answer whether the chain is what limits this
     // phase at ~52 GB/s, which is the one thing the counters cannot be asked (they deadlock, 8i36).
-    if (g_comb_acc2) {
+    static const bool acc2 = [] {
+        const char* e = std::getenv("STRATA_COMBINE_ACC2");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (acc2) {
         float4 s2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 #pragma unroll
         for (int k = 0; k < 5; ++k) {
@@ -2210,15 +2211,6 @@ void peer_scatter_add(float* sum, const float* rows, const float* wk, const int3
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
                  int64_t T, void* stream, const float* row_sd) {
 #ifndef STRATA_W_NO_COMB
-    static const int acc2_host = [] {
-        const char* e = std::getenv("STRATA_COMBINE_ACC2");
-        return e != nullptr && e[0] == '1' ? 1 : 0;
-    }();
-    static const bool acc2_sent = [] {
-        cudaMemcpyToSymbol(g_comb_acc2, &acc2_host, sizeof(int));
-        return true;
-    }();
-    (void) acc2_sent;
     if (((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
         moe_combine4_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
             Dm, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T, row_sd);
