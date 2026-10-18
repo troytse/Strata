@@ -10063,5 +10063,25 @@ draft budget have to move together.**
 1,050-1,083, and 63.7 decode against 51.0 and 43.4 - at 2.95 bpw, smaller than any of them except the `111/104`
 pack it replaces.
 
+### 8i45. combine4 is already selected, so the combine's 52 GB/s is what the wide kernel achieves
+
+8i40 left "the combine is ALU-bound at ~52 GB/s on 93 GB" as the closing statement, and the obvious next question is
+whether the 4-column variant is actually being used.  **It is:**
+
+    void moe_combine(...) {
+        if ((Dm | shared | bo) & 15) == 0) { moe_combine4_kernel<<<...>>>(...); return; }     // 4 columns a thread
+        moe_combine_kernel<<<...>>>(...);                                                    // the scalar fallback
+
+and all three are `cudaMalloc` allocations, i.e. 256-byte aligned, so the wide kernel runs.  **So the 1,798 ms phase
+is the 4-wide version's own rate** - 93 GB of `Dm` reads at ~52 GB/s - and the scalar kernel is only a fallback for
+an unaligned buffer.
+
+**That closes the last implementation candidate in the prompt path.**  What remains is not "use the better variant"
+(it already is) nor "a flag" (8i19-8i42 closed those) but a different reduction structure, which 8i40 sized as
+multi-day work with numerics changes.
+
+**The line's final numbers stand**: prefill 1,109.51 median / 1,127 best, decode 64.02 median (met), the reshaped
+2.95-bpw pack winning on both axes at its own draft budget (8i44).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
