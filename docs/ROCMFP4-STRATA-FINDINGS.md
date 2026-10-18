@@ -10711,6 +10711,29 @@ the same expert-type family the fused kernel was tuned on, at ~3.1 BPW.
 passes, since a correct 104 down is worth ~+24% prefill (982 -> 1,223) and keeps the 3.5-bit down exactly; (2) if that
 stalls, build the IQ4_NL-down pack for an immediate, quality-positive delivery.
 
+### 8i71. The 104 decode bug reached further than the down path: the PLE is Q3_0_ROCMFPX, so it broke the whole model
+
+While checking 8i70's fallback pack, the FUSED pack itself read **31.4 tok/s at 0.056 acceptance** - reproducible -
+where it had been 74.81 at 0.967 with the same pack, flags and log lines.  A/B settled it: reverting only
+`src/kernels/cuda/native_mmvq.cu` to the commit before the 104 entry restored **74.81 / 0.967** (md5 `6cbc5515`).
+
+**The mechanism is the useful part: `qwen38-ple.gguf` IS type 104.**  Its PLE table is Q3_0_ROCMFPX, so putting 104 on the
+decode's `small_mmvq` path routed the **per-layer embedding read** through the new (wrong) decoder.  The model still
+produced plausible-looking text, but its logits were subtly wrong: the drafter's drafts then failed, 0.967 -> 0.056
+acceptance, and decode fell 74.81 -> 31.4.  **That is why the pack measured 51/55 tok/s earlier as well - it was never a
+drafter-budget problem, and the "tokens a round 1.98" I reported for the 104 pack (8i68) was this bug, not the pack.**
+
+**So there is one bug, in one decoder, and it has three symptoms**: the engine's all-zero output with a 104 down (8i69),
+the microbench's `nan` (8i66), and this PLE corruption.  A single correct FP3 decode fixes all three.
+
+**Actions taken**: the decode entry is reverted; the fused 3-bit down is now behind **`STRATA_PF_FUSED_FPX3=1`**, separate
+from the 4-bit `STRATA_PF_FUSED_FPX` the production pack needs, so the broken path cannot be reached by accident; and the
+known-good engine is restored (prefill 1,139.60 / decode 74.81 on the FUSED pack).
+
+**And the fallback pack is built and verified sane**: `IQ2_XS gate/up + IQ4_NL down`, **3.46 BPW**, prefill
+**1,139.60 / 1,137.68** - i.e. **it matches the FUSED pack's prefill** with a **4.5-bit down** (the AGENT pack has 3.5),
+and its output text is normal.  Its decode has to be measured again now that the PLE is intact.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
