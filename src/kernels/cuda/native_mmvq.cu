@@ -832,6 +832,32 @@ __device__ __forceinline__ float q2fpx_block_dot(const uint8_t* __restrict__ blk
                                       rocmfp4_scale(blk[9]) * (float) sumi1);
 }
 
+// Type 104's dot in native_small_mmvq_kernel's form: one thread covers a whole 32-value block (Qi = 2), so `iqs`
+// is always 0, and the four three-byte groups feed the eight DP4A operands - groups 0 and 1 the first 16 values,
+// 2 and 3 the second, each half multiplied by its own UE4M3 scale.
+__device__ __forceinline__ float small_q8_dot(const Q3FpxBlock* __restrict__ w,
+                                              const Q81Block* __restrict__ x, int iqs) {
+    (void) iqs;
+    const int* q8 = reinterpret_cast<const int*>(x->qs);
+    int sumi0 = 0, sumi1 = 0;
+#pragma unroll
+    for (int g = 0; g < 2; ++g) {
+        int lo, hi;
+        q3fpx_codes8(w->qs + 3 * g, lo, hi);
+        sumi0 = STRATA_DP4A(lo, q8[2 * g], sumi0);
+        sumi0 = STRATA_DP4A(hi, q8[2 * g + 1], sumi0);
+    }
+#pragma unroll
+    for (int g = 2; g < 4; ++g) {
+        int lo, hi;
+        q3fpx_codes8(w->qs + 3 * g, lo, hi);
+        sumi1 = STRATA_DP4A(lo, q8[2 * g], sumi1);
+        sumi1 = STRATA_DP4A(hi, q8[2 * g + 1], sumi1);
+    }
+    return __half22float2(x->ds).x * (rocmfp4_scale(w->e[0]) * (float) sumi0 +
+                                      rocmfp4_scale(w->e[1]) * (float) sumi1);
+}
+
 // The same dot in native_small_mmvq_kernel's form (Qi = 2 means one thread covers a whole 32-value
 // block, so `iqs` is always 0).  This is the path the IQ and ROCmFP4 blocks take, with four warps and
 // four rows a warp for latency hiding; the single-warp kernel above measured 28 tok/s against 51 for
