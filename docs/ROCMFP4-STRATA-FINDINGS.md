@@ -10439,6 +10439,30 @@ the PLE phase itself is 158-169 ms regardless.  **`--ple-io auto` does not run a
 bandwidth-bound), and its I/O mode (this section, neutral).  **The only thing left there is a precision upgrade, which
 needs the original checkpoint.**
 
+### 8i60. Two more experiments looked like +2% and were drift - the switch space is now closed
+
+`GR_V3` and `QSA_CLUSTER` (both non-default, in the gdn/gr and qsa paths) first read 1,149.35 and 1,148.83 against base
+arms of 1,128.93 and 1,122.04, which looks like +2%.  Interleaved with two reps each:
+
+| arm | prefill |
+| --- | --- |
+| base | 1,125.83 / 1,148.96 (spread 2%) |
+| `GR_V3=1` | 1,140.36 / 1,130.54 (median 1,135.45) |
+| `QSA_CLUSTER=1` | 1,143.69 / 1,106.91 (median 1,125.30) |
+| both | 1,150.50 |
+
+**Everything is inside the base's own 2% spread, so neither is distinguishable** - the first reading was the machine
+drifting, which is now the third time this line has caught itself doing that (8i47, 8i48, this).
+
+**With this the switch space is closed as far as it can be measured on this box**: of 597 `STRATA_*` names, the ones
+that matter are `HC_Q8` (+3.9% prefill, +7.2% decode, 8i53), `HC_UPMIX`, `PLE_BATCH`, `MMVF_ROWS`, `GDN_HEAD`, and the
+`--no-prefill-borrow` flag (8i47) - and every other candidate that was tried either does nothing measurable or costs
+something.
+
+**Prefill's final honest number: 1,125-1,150 (median ~1,140) with a 2% spread, against a 1,200 target that is 6% above
+the highest figure recorded anywhere in this document on any pack.**  Decode in the sampling regime the objective means
+is 72.3-77.7 (8i55).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
