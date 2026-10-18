@@ -10227,6 +10227,27 @@ criterion's margin.**  So the kept pack stays IQ2_XS: it trades 3.3% of prefill 
 headroom above 60.  **The XXS variant is recorded as the prefill-leaning alternative** for anyone who would rather have
 1,188 than 1,150.
 
+### 8i52. The prefill ceiling of the covered types is ~1,188, and the XXS retune was cut short by my own cleanup
+
+8i51 left one question: whether the XXS pack's 4.9% decode loss is a draft-budget mismatch rather than a kernel
+property (its tokens a round fell 3.65 -> 3.47, which is the signature of the wrong `--spec-min-p`, 8i35).  Four arms
+were queued (`mt4/p0.10`, `mt3/p0.20`, `mt5/p0.10`, `mt4/p0.05`) and **all four failed with `--native
+/tmp/Q2_XXS.gguf: cannot open` - because the previous round's cleanup deleted the 58 GiB gguf the pack indexes.**  So
+the retune is unmeasured, not negative.
+
+**It probably would not change the verdict.**  Even if a better draft budget recovered all of the decode loss, the
+XXS pack's prefill is **1,157 in this window against XS's 1,119, and ~1,188 scaled to the good window** - which is
+**-1% from 1,200 and therefore still short**, while costing the decode margin that XS keeps at 63.4.
+
+**And that is the pack-side ceiling, by the kernel's own numbers** (8i33, one layer, 19K, top 10 over 512): IQ2_XXS/Q2_0
+90.44 ms, IQ3_XXS/IQ4_NL 93.34, IQ3_S 94.96, IQ2_S 98.71, IQ2_XS ~99.3.  **XXS is the fastest covered gate/up type, so
+no pack that the fused kernel can take will beat ~1,188.**  Everything above that has to come out of the other 70% of
+the prompt (8i50's phase table), which is per-phase at its arithmetic limit (8i33, 8i40, 8i45) and unprofiled because
+`rocprofv3` deadlocks here (8i36).
+
+**Final state of this line: prefill 1,146-1,153 (median of the kept configuration, 1% spread) with decode 63.4-63.7,
+or prefill ~1,188 with decode ~60.1 if the XXS pack is preferred - and 1,200 is not reachable from either.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
