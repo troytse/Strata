@@ -10850,6 +10850,30 @@ than more reading.
 **And the prize is confirmed**: the same pack on the fused path reads **1,243** against **982** on MMQ - **+27% prefill** -
 so fixing this one blockage is worth more than anything else left on this line.
 
+### 8i77. Confirmed with the decode clean: the break is inside the fused prefill 104 down
+
+With the decode entry reverted (the family kernel serves 104 again, so the PLE is intact) and the 3-bit down behind its
+own flag:
+
+| run | flag | output | prefill |
+| --- | --- | --- | --- |
+| A | `FPX=1` only (104 not on the fused path) | **`783 4322 25 2082`** - normal | 1,241 |
+| B | `FPX=1 FPX3=1` (104 on the fused path) | **`0 0 0`** - broken | 1,241.38 |
+
+**So the corruption follows `STRATA_PF_FUSED_FPX3` exactly**, i.e. it is the fused prefill's 104 down, with the decode
+out of the picture.  (The `STRATA_PF_DEBUG_104` print never fired - `cudaMemcpyToSymbol` from the host into a symbol
+defined in the kernels library does not take, so that instrument needs a different wiring; not worth it, because the A/B
+already localises the bug.)
+
+**The next experiment is one line of code and decisive**: force `s0 = s1 = 1.0f` in the 104 `convert` branch.  If the
+output then becomes *garbage rather than zeros*, the scale path (`w[3] = ld16(bp + 12)` arriving as zero, or the
+`ws`/epilogue slots) is the bug.  If it stays zeros, the decoded weights themselves are zero in the LDS - i.e. `put`'s
+`q[]` store or the `wt` row indexing.
+
+**State of the objective**: the two speed requirements and the quality requirement are met by the **IQ4_NL-down pack**
+(1,139.59 / 74.58 medians, 4.5-bit down, 8i75).  The literal AGENT-pack route is blocked on this one bug, worth **+27%
+prefill** (982 -> 1,243) when fixed.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
