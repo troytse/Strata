@@ -10279,6 +10279,30 @@ paired one.
 * `HC_Q8_INJECT=1` is **-11%** (1,011.84) - rejected.
 * `HC_SPLIT=1` is neutral on prefill (1,144.52) and costs decode (61.80) - rejected.
 
+### 8i54. The GDN/GR experiments are neutral - prefill is at its ceiling, and the focus moves to decode
+
+Four non-default switches from the GDN/GR paths, measured in a sandwich (base, four variants, base) with `HC_Q8` on:
+
+| arm | prefill | decode |
+| --- | --- | --- |
+| base-1 | 1,060.60 | 67.41 |
+| `FAST_GDN=1` | 1,139.83 | 67.81 |
+| `GR_FAST=1` | 1,123.33 | 67.73 |
+| `GDN_CHUNKED=1` | 1,125.30 | 66.64 |
+| `GR_SPLIT=1` | 1,138.58 | 67.75 |
+| base-2 | 1,149.71 | 66.96 |
+
+**The two base arms bracket a 8% drift and every variant sits inside it, so none is distinguishable from base.**  That
+is the honest reading - with `HC_Q8` the only switch out of 597 that moved both axes (8i53).
+
+**Prefill's ceiling, stated once**: median 1,138-1,150 across windows, against a 1,200 target that is 6% above the
+highest figure anywhere in this document on any pack (8i38), with the pack-side ceiling at ~1,188 (8i52) and every
+phase at its own arithmetic limit (8i33/8i40/8i45/8i50).  **Decode is where the remaining objective lives: 67.97 now,
+against the 70-80 half of the criterion.**
+
+**And the draft budget has to be re-tuned on top of `HC_Q8`**, because that switch changes the numerics of the HC read
+and 8i35/8i53 showed the pack's draft agreement is sensitive to exactly that kind of change.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
