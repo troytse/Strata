@@ -825,6 +825,51 @@ __device__ __forceinline__ float small_q8_dot(const Q2FpxBlock* __restrict__ w,
                                       rocmfp4_scale(w->e[1]) * (float) sumi1);
 }
 
+// ---- Q3_0_ROCMFPX (ggml type 104) ------------------------------------------------------------------
+//
+// 32 values a block in 14 bytes: twelve code bytes (three bits a value, LSB first, so eight values to
+// three bytes) and two UE4M3 scales of 16 values each.  The fp3 codebook is magnitude in {0,1,2,4} with
+// the top bit a sign, so the values are {0, +-1, +-2, +-4} - all inside int8, which is what lets it take
+// the same DP4A path as the 2-bit type.  The 3-bit stream does not line up with bytes, so the codes are
+// pulled out arithmetically (this is not the bottleneck: on type 111 a table expansion moved 2%).
+struct Q3FpxBlock {
+    uint8_t qs[12];  ///< 32 three-bit codes, LSB first
+    uint8_t e[2];    ///< one UE4M3 scale for each half
+};
+
+__device__ __forceinline__ int q3fpx_code_value(int code) {
+    const int mag = code & 3;
+    const int v = mag == 0 ? 0 : mag == 1 ? 1 : mag == 2 ? 2 : 4;
+    return (code & 4) ? -v : v;
+}
+
+// Four consecutive 3-bit codes from bit 3*i of a 24-bit word (i 0 or 4), one int8 a value.
+__device__ __forceinline__ int q3fpx_expand4(uint32_t w, int i) {
+    int r = 0;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        r |= (q3fpx_code_value((int) ((w >> (3 * (i + k))) & 7u)) & 0xff) << (8 * k);
+    }
+    return r;
+}
+
+__device__ __forceinline__ float small_q8_dot(const Q3FpxBlock* __restrict__ w,
+                                              const Q81Block* __restrict__ x, int iqs) {
+    (void) iqs;
+    const int* q8 = reinterpret_cast<const int*>(x->qs);
+    int sumi0 = 0;
+    int sumi1 = 0;
+#pragma unroll
+    for (int g = 0; g < 4; ++g) {
+        const uint32_t w24 = (uint32_t) w->qs[3 * g] | ((uint32_t) w->qs[3 * g + 1] << 8) |
+                             ((uint32_t) w->qs[3 * g + 2] << 16);
+        sumi0 = STRATA_DP4A(q3fpx_expand4(w24, 0), q8[2 * g], sumi0);
+        sumi1 = STRATA_DP4A(q3fpx_expand4(w24, 4), q8[2 * g + 1], sumi1);
+    }
+    return __half22float2(x->ds).x * (rocmfp4_scale(w->e[0]) * (float) sumi0 +
+                                      rocmfp4_scale(w->e[1]) * (float) sumi1);
+}
+
 __device__ __forceinline__ float small_q8_dot(const Q50Block* __restrict__ w,
                                              const Q81Block* __restrict__ x, int iqs) {
     int sumi = 0;
@@ -1247,6 +1292,40 @@ struct SmallTraits<Q2FpxBlock, 2> {
         for (int i = 0; i < 4; ++i) {
             sumi0 = STRATA_DP4A(r.v[i], q8[i], sumi0);
             sumi1 = STRATA_DP4A(r.v[4 + i], q8[4 + i], sumi1);
+        }
+        return __half22float2(x->ds).x * (r.d0 * (float) sumi0 + r.d1 * (float) sumi1);
+    }
+};
+
+template<>
+struct SmallTraits<Q3FpxBlock, 2> {
+    using Block = Q3FpxBlock;
+    static constexpr int DIV = 32, T = 2, KBY = 1, BPI = 2 * WARPS * WARP / 2;
+    __device__ static int kqs(int tid) { (void) tid; return 0; }
+    struct W { int v[8]; float d0, d1; };
+    __device__ static W load(const Block* __restrict__ w, int iqs) {
+        (void) iqs;
+        W r;
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            const uint32_t w24 = (uint32_t) w->qs[3 * g] | ((uint32_t) w->qs[3 * g + 1] << 8) |
+                                 ((uint32_t) w->qs[3 * g + 2] << 16);
+            r.v[2 * g] = q3fpx_expand4(w24, 0);
+            r.v[2 * g + 1] = q3fpx_expand4(w24, 4);
+        }
+        r.d0 = rocmfp4_scale(w->e[0]);
+        r.d1 = rocmfp4_scale(w->e[1]);
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ x, int iqs) {
+        (void) iqs;
+        const int* q8 = reinterpret_cast<const int*>(x->qs);
+        int sumi0 = 0;
+        int sumi1 = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            sumi0 = STRATA_DP4A(r.v[2 * i], q8[2 * i], sumi0);
+            sumi1 = STRATA_DP4A(r.v[2 * i + 1], q8[2 * i + 1], sumi1);
         }
         return __half22float2(x->ds).x * (r.d0 * (float) sumi0 + r.d1 * (float) sumi1);
     }
@@ -2849,6 +2928,26 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     small_mmvq<Q2FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
+// Type 104's launcher, same shape; STRATA_Q2FPX_GENERIC=1 puts it back on the family kernel.
+void native_q3_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
+                              int n_in, int n_out, int ncols, void* stream) {
+    static const bool generic = [] {
+        const char* v = std::getenv("STRATA_Q2FPX_GENERIC");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (generic) {
+        native_rocmfpx_family_mmvq(104, weights, x_q8_1, y, n_in, n_out, ncols, stream);
+        return;
+    }
+    validate_shape(n_in, ncols, 32);
+    if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    validate_stream(stream);
+    small_mmvq<Q3FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
@@ -2865,8 +2964,10 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 42: native_q2_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 100: native_rocmfp4_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 101: native_rocmfp4_fast_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 102: case 103: case 104: case 107: case 108: case 109: case 110:
+    case 102: case 103: case 107: case 108: case 109: case 110:
         native_rocmfpx_family_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 104:
+        native_q3_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 111:
         native_q2_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 16: case 17: case 18: case 21: case 22: case 29:
