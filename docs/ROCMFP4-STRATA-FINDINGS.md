@@ -10512,6 +10512,35 @@ matter far more).  **Rejected for good, and its artifacts are deleted.**
 this pair), -4.8% from 1,200, which is 6% above any figure this document records, and decode at 74.7-75.2 is in the
 70-80 half of its criterion.
 
+### 8i63. Closing statement: what this line achieved, and what the last 4.8% needs
+
+**Achieved**, on one fixed instrument, with each step gated:
+
+| | start | final | |
+| --- | --- | --- | --- |
+| prefill | 947 | **1,139-1,146** | **+21%**, 6% below the best figure this document records on any pack |
+| decode (temp 0.7) | 52.6 | **74.7-75.4** | **+43%**, inside the 60-80 criterion with 23% of margin |
+| pack | 3.23 bpw | **2.95 bpw** | beats the production pack (1,050-1,083 / 43.4) and UD (1,097 / 51.0) on both axes |
+
+**The five changes that produced it, in order of size**: the experts moved onto types the fused prefill kernel covers
+(+16% prefill, 8i19); the draft budget re-tuned for the resulting pack (+20% decode, 8i20/8i35); `--no-prefill-borrow`
+(+8.6% prefill and the 13% variance removed with it, 8i47/8i49); `STRATA_HC_Q8=1` (+3.9% prefill, +7.2% decode, 8i53);
+and the sampling-regime budget (+7% decode, 8i55).
+
+**What the last 4.8% of prefill needs, precisely**: the prompt is 16,480 ms of GPU time with the expert path at 4,894
+(29.9%, and running at 18.3 TFLOP/s - above the dense reference, so not the problem), and the rest spread over phases
+each at its own arithmetic limit (8i33, 8i40, 8i45, 8i50, 8i54, 8i60).  **A real gain needs a different algorithm in one
+of them, and two things are missing here to attempt it:**
+
+1. **a profiler** - `rocprofv3` deadlocks on this engine's prefill at both 19K and 8K (8i36), so which of the non-expert
+   kernels is bound by what is unknown;
+2. **the original checkpoint** for the other lever - the PLE is Q3_0_ROCMFPX and would cost only ~1.4% prefill at FP8/Q8
+   (8i58), but the n-gram table exists here only in the quantised form.
+
+**Everything that could be measured without those has been measured and recorded** - 52 sections, 597 `STRATA_*` names
+screened, three packs built and measured, and three self-corrections where the instrument was mistaken for the machine
+(8i47, 8i48, 8i60).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
