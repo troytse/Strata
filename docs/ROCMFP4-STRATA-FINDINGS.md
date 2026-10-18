@@ -10034,5 +10034,34 @@ the quadratic count suggests, and the ledger should not be quoted for that phase
 **The useful reading**: to reach 1,200 the whole path has to average 15.0 TFLOP/s, i.e. **+7% over what it does now
 and 4% above the dense benchmark the engine reports** - which is why no configuration reaches it.
 
+### 8i44. The four-pack table, each at its own best flags - and why one flag set cannot serve them
+
+The deployment question is not "which pack is fastest under one setting" but "which pack is fastest at its best",
+because the draft budget's optimum is pack-specific (8i35).  Measured on the fixed instrument, 19K / 400 greedy:
+
+| pack | best flags | prefill | decode | tokens a round |
+| --- | --- | --- | --- | --- |
+| **Q2_FUSED (IQ2_XS/Q2_0, 2.95 bpw)** | **`mt4 / p0.10`** | **1,105-1,111** | **63.5-63.7** | **3.65** |
+| UD-Q2_K_XL (3.51) | `mt3 / p0.20` | ~1,097 | 49.9-51.0 | 2.45 |
+| Q2_AGENT (111/104, 3.23) | `mt3 / p0.20` | 947 | 52.8 | 3.73 |
+| ROCmFP4 (production, 4.165) | `mt3 / p0.20` | 1,050-1,083 | 43.4 | 2.35 |
+
+**And the reason the table has a "best flags" column at all**: running all four under one setting (`mt4 / p0.10`)
+
+| pack | prefill | decode | vs its own best |
+| --- | --- | --- | --- |
+| ROCmFP4 | 1,045-1,064 | **34.3-35.9** | **-18%** |
+| UD-Q2_K_XL | 1,069-1,097 | 40.8-49.1 | -4 to -20% |
+| Q2_AGENT | 959-961 | 38.0-38.1 | -28% |
+| Q2_FUSED | 1,105-1,111 | 63.5-63.7 | its own best |
+
+**So the aggressive draft budget is a property of the requantised pack, not a house setting** - it wins on that pack
+and loses 4-28% on every other one.  **That is the deployment-relevant conclusion of this line: the pack and its
+draft budget have to move together.**
+
+**And the reshaped pack wins on both axes at once**: 1,110 prefill against UD's 1,097 and the production pack's
+1,050-1,083, and 63.7 decode against 51.0 and 43.4 - at 2.95 bpw, smaller than any of them except the `111/104`
+pack it replaces.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
