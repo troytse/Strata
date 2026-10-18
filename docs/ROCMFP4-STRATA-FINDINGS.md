@@ -9342,5 +9342,44 @@ and `--mtp-q4 all` (usable after the 8i13 fix, but -2.6% here).
 (temperature 1.0, the 23 agent turns) rather than greedy, and whether the quantity that changed -
 tokens a round - is the same on that instrument.
 
+### 8i18. The PLE table is a separate file for a reason, and it is not interchangeable
+
+`qwen38-ple.gguf` looked redundant next to packs that carry their own `per_layer_token_embd`, so it was
+checked. **It is not redundant, and the rule is type-driven.**
+
+**What each model has:**
+
+| gguf | own `per_layer_token_embd` | type | usable by the PLE reader? |
+| --- | --- | --- | --- |
+| **ROCmFP4** (`-FAST-v2-ple16`) | **absent** | - | n/a |
+| **UD-Q2_K_XL** | present | **IQ4_NL** | **yes** |
+| **Q2_0_ROCMFPX_AGENT** | present | **Q4_0_ROCMFP4_FAST** | **no** |
+| **`qwen38-ple.gguf`** (20.9 GiB, 51.20 B params) | - | **Q3_0_ROCMFPX** | **yes** |
+
+**The reader takes a fixed list**, and its own message names it: `not IQ4_NL, Q5_0, FP8 (I8), Q5_1, Q8_0,
+Q4_0, BF16 or Q3_0_ROCMFPX`.  **So:**
+
+* **ROCmFP4 needs `--ple-gguf` because its gguf has no table at all** - without it:
+  `--native requires --ple-gguf (the PLE key is native too), and no shard of the model holds
+  per_layer_token_embd.weight`.
+* **Q2_0_ROCMFPX_AGENT needs it because its own table is Q4_0_ROCMFP4_FAST, which the reader refuses** -
+  the pack's 51.2 B-parameter table is unusable dead weight, and that is a pack-building lesson: **the PLE
+  table has to be quantised to one of the eight accepted types (Q3_0_ROCMFPX and IQ4_NL both work).**
+* **UD-Q2_K_XL does not need it** - its own table is IQ4_NL, and it runs without the flag.
+
+**Measured, same flags, one rep an arm, 19K / 400 greedy:**
+
+| arm | decode | note |
+| --- | --- | --- |
+| AGENT + shared `qwen38-ple.gguf` (Q3) | **52.64** | the only way it runs |
+| AGENT + its own table | **fails** | `Q4_0_ROCMFP4_FAST` is not a PLE type |
+| UD + shared (Q3) | 51.31 | |
+| **UD + its own (IQ4_NL)** | **52.02** | **+1.4%** |
+| ROCmFP4 without `--ple-gguf` | **fails** | no table in its gguf |
+
+**So the three-way table in 8i17 is a shared-Q3-PLE comparison.**  That is fair across the three - one PLE,
+one type, one file - but it puts UD 1.4% below what its own table gives, and it means **any pack comparison
+has to state which PLE it ran with.**  The number is not "the pack's speed"; it is "the pack with this PLE".
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
