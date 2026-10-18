@@ -10781,6 +10781,30 @@ isolates a layout disagreement from an arithmetic one.  Writing it is the next s
 matching the FUSED pack with a 4.5-bit down - so the 3-bit-down route is about keeping the `q3_0` type, not about
 reaching the numbers.
 
+### 8i74. The FP3 arithmetic is verified exact - the bug is in the GPU plumbing, not the decode
+
+Two standalone checks against one real 14-byte block (`blk.0.ffn_down_exps.weight` of the 104 pack,
+`qs=[192,3,23,177,172,212,234,252,245,110,131,116]`, `e=[8,6]`):
+
+**1. My decode == ggml's own `to_float` for type 104, bit for bit** (`rel RMS 0.000e+00`, first values
+`0, 0, -0.03125, 0.0078125, 0, -0.015625` both sides; `ggml` reports type_size 14, blck 32).  So the layout
+(`qs[12]` then `e[2]`), the 3-bit unpack, the `{0,1,2,4}` codebook with bit 2 as the sign, and the two UE4M3 scales
+per 16 values are all correct as written.
+
+**2. The DP4A packing is correct**: `q3fpx_codes8`'s `lo`/`hi` words, multiplied byte-wise against a known activation
+and summed, give `420 / 30` - identical to the scalar product over the same 32 decoded values.
+
+**So the arithmetic is not the bug.**  What is left is the GPU-side plumbing, and it narrows to three things:
+
+* **`launch_multi` / `SmallTraits<Q3FpxBlock,2>`** - the multi-column path (which the PLE read very likely takes) may
+  assume a block size that is a multiple of 4 or 16; 14 is neither.
+* **the fused down kernel's LDS/LDS-stride plumbing** (`WLD = 80`, the `2*uj` scale slots), which the microbench
+  exercises and still reports `nan`/zeros.
+* **`weight_rows`/`NFB` accounting** for a 14-byte block in the down slot (unverified, though the addresses check out).
+
+**That is a materially better position than 8i73**: the arithmetic is proven, so the next test is a single kernel call -
+`native_mmvq(104, ...)` on one row against `to_float`'s dot - which will point at the plumbing immediately.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
