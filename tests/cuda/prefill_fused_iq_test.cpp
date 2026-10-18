@@ -88,6 +88,13 @@ void fill_matrix(uint8_t* m, ggml_type t, int64_t rows, int64_t cols, std::mt199
     std::uniform_real_distribution<float> sc(lo, 6.0f * lo);
     for (size_t i = 0; i < nb * bs; ++i) m[i] = (uint8_t) byte(rng);
     for (size_t b = 0; b < nb; ++b) {
+        if (t == GGML_TYPE_Q3_0_ROCMFPX) {
+            // block_rocmfp3 { uint8_t qs[12]; uint8_t e[2]; }: two UE4M3 scales at the END, one per 16 values
+            // (rocmfpx_scale_table: e = 8..15 is 2^-7 .. 2^-5, the range a 2-3 bit expert's weights need)
+            m[b * bs + 12] = (uint8_t) (8 + (rng() & 7));
+            m[b * bs + 13] = (uint8_t) (8 + (rng() & 7));
+            continue;
+        }
         const ggml_fp16_t h = ggml_fp32_to_fp16(sc(rng));
         std::memcpy(m + b * bs, &h, 2);
         if (t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q5_K || t == GGML_TYPE_Q5_1) {   // the minimum's scale, either sign
@@ -661,7 +668,10 @@ int main(int argc, char** argv) {
             {GGML_TYPE_Q4_K, GGML_TYPE_Q4_0_ROCMFP4_FAST, "Q4_K / ROCmFP4_FAST"},
             // the Coder IQ1_M pack's other pairs (appended: the default timing set takes pairs 0, 1, 4, 3 by index)
             {GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL, "IQ2_S / IQ4_NL"},   {GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0, "IQ3_XXS / Q2_0"},
-            {GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, "IQ3_S / Q2_0"},       {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"}};
+            {GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, "IQ3_S / Q2_0"},       {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"},
+            // the ROCmFPX 3-bit down rows (ggml 104), opt-in on STRATA_PF_FUSED_FPX: the down type a pack
+            // keeps when it does not want to trade its 3 bits for Q2_0's 2
+            {GGML_TYPE_IQ2_XS, GGML_TYPE_Q3_0_ROCMFPX, "IQ2_XS / Q3_0_ROCMFPX"}};
         const char* only = nullptr;   // --only=NAME: the pairs whose name contains NAME
         for (int i = 1; i < argc; ++i)
             if (std::strncmp(argv[i], "--only=", 7) == 0) only = argv[i] + 7;
