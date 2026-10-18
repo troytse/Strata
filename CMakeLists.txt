@@ -725,6 +725,18 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME hip_prefill_hcd_exact_parity COMMAND hip_prefill_hcd_exact_parity)
     set_tests_properties(hip_prefill_hcd_exact_parity PROPERTIES SKIP_RETURN_CODE 77)
     list(APPEND _strata_hip_tests hip_prefill_hcd_exact_parity)
+    # #136 on gfx11: the CUDA-side target for this test sits inside STRATA_ENABLE_CUDA, so a HIP build had no way
+    # to measure the fused int8 expert kernel it actually runs. Same source, the HIP runtime target, and the MMQ
+    # module it compares against. --chunks= accepts any chunk size, which is what makes a 19K prompt's shape
+    # (~371 rows an expert) measurable rather than only the 2048/3584/8192 the test defaults to.
+    if(STRATA_BUILD_TESTS)
+      add_executable(prefill_fused_iq_test tests/cuda/prefill_fused_iq_test.cpp)
+      target_include_directories(prefill_fused_iq_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/prefill")
+      target_link_libraries(prefill_fused_iq_test PRIVATE strata_prefill strata_mmq ggml-base strata_hip_runtime)
+      add_test(NAME prefill_fused_iq_test COMMAND prefill_fused_iq_test)
+      set_tests_properties(prefill_fused_iq_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+      list(APPEND _strata_hip_tests prefill_fused_iq_test)
+    endif()
     # S6: the AMD fast router against the portable kernel, bitwise
     add_executable(hip_router_fast tests/hip/router_fast.cpp)
     target_link_libraries(hip_router_fast PRIVATE strata_kernels strata_hip_runtime)
