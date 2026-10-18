@@ -769,6 +769,34 @@ struct Q2FpxBlock {
     uint8_t e[2];    ///< one UE4M3 scale for each half
 };
 
+// Type 104: 32 values a block in 14 bytes - twelve code bytes and two UE4M3 scales, one for each 16-value half.
+// The codes are a 3-bit LSB-first stream over the magnitudes {0, 1, 2, 4} with bit 2 as the sign
+// (rocmfpx_decode_fp3_code), eight codes a three-byte group (rocmfpx_fp3_unpack8), so a DP4A operand of four
+// values straddles byte boundaries and the expansion is arithmetic: there is no per-byte table to index.
+struct Q3FpxBlock {
+    uint8_t qs[12];   ///< four groups of three bytes, eight codes each, low bits first
+    uint8_t e[2];     ///< one UE4M3 scale for each half
+};
+
+// Eight 3-bit codes of one three-byte group as two DP4A words of four int8 values each.
+__device__ __forceinline__ void q3fpx_codes8(const uint8_t* __restrict__ b, int& lo, int& hi) {
+    const uint32_t c0 = b[0], c1 = b[1], c2 = b[2];
+    const uint32_t c[8] = {c0 & 7u, (c0 >> 3) & 7u, ((c0 >> 6) & 3u) | ((c1 & 1u) << 2),
+                           (c1 >> 1) & 7u, (c1 >> 4) & 7u, ((c1 >> 7) & 1u) | ((c2 & 3u) << 1),
+                           (c2 >> 2) & 7u, (c2 >> 5) & 7u};
+    uint32_t l = 0, h = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t m3 = c[i] & 3u;
+        const uint32_t mag = m3 == 0u ? 0u : m3 == 1u ? 1u : m3 == 2u ? 2u : 4u;
+        const uint32_t v = (c[i] & 4u) ? (0u - mag) : mag;
+        if (i < 4) l |= (v & 0xffu) << (8 * i);
+        else       h |= (v & 0xffu) << (8 * (i - 4));
+    }
+    lo = (int) l;
+    hi = (int) h;
+}
+
 // Four 2-bit codes to the four int8 codebook values {-4, -1, 1, 4}, one per byte.  The 4-byte table is
 // one immediate, so the arithmetic is the same on every backend (no perm instruction to guard).
 __device__ __forceinline__ int q2fpx_codebook_pack4(int x) {
@@ -1243,6 +1271,34 @@ struct SmallTraits<Q2FpxBlock, 2> {
         const int* q8 = reinterpret_cast<const int*>(x->qs);
         int sumi0 = 0;
         int sumi1 = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            sumi0 = STRATA_DP4A(r.v[i], q8[i], sumi0);
+            sumi1 = STRATA_DP4A(r.v[4 + i], q8[4 + i], sumi1);
+        }
+        return __half22float2(x->ds).x * (r.d0 * (float) sumi0 + r.d1 * (float) sumi1);
+    }
+};
+
+template<>
+struct SmallTraits<Q3FpxBlock, 2> {
+    using Block = Q3FpxBlock;
+    static constexpr int DIV = 32, T = 2, KBY = 1, BPI = 2 * WARPS * WARP / 2;
+    __device__ static int kqs(int tid) { (void) tid; return 0; }
+    struct W { int v[8]; float d0, d1; };
+    __device__ static W load(const Block* __restrict__ w, int iqs) {
+        (void) iqs;
+        W r;
+#pragma unroll
+        for (int g = 0; g < 4; ++g) q3fpx_codes8(w->qs + 3 * g, r.v[2 * g], r.v[2 * g + 1]);
+        r.d0 = rocmfp4_scale(w->e[0]);
+        r.d1 = rocmfp4_scale(w->e[1]);
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ x, int iqs) {
+        (void) iqs;
+        const int* q8 = reinterpret_cast<const int*>(x->qs);
+        int sumi0 = 0, sumi1 = 0;
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             sumi0 = STRATA_DP4A(r.v[i], q8[i], sumi0);
@@ -2905,6 +2961,20 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     small_mmvq<Q2FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
+// Type 104 (Q3_0_ROCMFPX): the same fast path as 111, with the 14-byte block and a 3-bit expansion.  Without this the
+// down projection of a pack that keeps its 3 bits falls back to the family vec-dot, which is where the decode went
+// from 75 to 51 tok/s (8i67).
+void native_q3_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
+                              int n_in, int n_out, int ncols, void* stream) {
+    validate_shape(n_in, ncols, 32);
+    if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    validate_stream(stream);
+    small_mmvq<Q3FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
@@ -2921,8 +2991,10 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 42: native_q2_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 100: native_rocmfp4_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 101: native_rocmfp4_fast_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 102: case 103: case 104: case 107: case 108: case 109: case 110:
+    case 102: case 103: case 107: case 108: case 109: case 110:
         native_rocmfpx_family_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 104:
+        native_q3_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 111:
         native_q2_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 16: case 17: case 18: case 21: case 22: case 29:
