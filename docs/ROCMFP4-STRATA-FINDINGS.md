@@ -9620,5 +9620,23 @@ lever of the configurable kind left.**  Reaching 1,200 would need a different ke
 - not a knob, not a type, not a pack - and the measurement that would justify it is a per-shape roofline,
 which the engine's instrument does not give.
 
+### 8i27. IQ2_XXS gate/up is not faster than IQ2_XS - the type space is closed too
+
+The fused module's own comment records IQ2_XXS as the cheapest gate/up in its own microbenchmarks ("IQ2_S 5.2
+-> 6.7... IQ2_XXS 4.2"), and it is smaller (2.06 against 2.375 bpw), so a pack was built with
+`ffn_gate_exps/ffn_up_exps = IQ2_XXS` and the same `down = Q2_0`.  **It is 2.84 BPW against the IQ2_XS pack's
+2.95 - and it is not faster:**
+
+| pack | prefill | decode |
+| --- | --- | --- |
+| **IQ2_XS gate/up (the one kept)** | **1,089-1,118** | **62.8-63.5** |
+| IQ2_XXS gate/up | 1,102-1,109 | **59.6-60.2** |
+
+**The fused gate prints `gu 16` for XXS and `gu 17` for XS, so both went down the fused path; the XXS variant
+is simply the slower one for this shape, and its decode is 5% worse.**  Rejected.
+
+**With that, every choice on this axis is spent**: eight covered gate/up types and three down types exist, two
+packs were built and measured, and the best is IQ2_XS/Q2_0 at 2.95 bpw, prefill ~1,114, decode ~63.3.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
