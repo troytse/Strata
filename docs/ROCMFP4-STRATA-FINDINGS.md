@@ -9807,5 +9807,25 @@ their optimum, and none of them is worth the 9% the 1,200 target needs.**  The r
 change in one of the non-expert phases, and there is no instrument in this tree that profiles them at this shape -
 the fused-expert benchmark was just made available (8i33) and its counterpart for qsa/gdn/combine does not exist.
 
+### 8i35. The 60+ decode needs the requantised pack - the flags alone make the original worse
+
+The question worth pinning down: was decode 63 a property of the flags (`--mtp-max-t 4 --spec-min-p 0.10`) or of
+the requantisation?  The same flags on the original `111/104` pack answer it:
+
+| pack | flags | prefill | decode | tokens a round |
+| --- | --- | --- | --- | --- |
+| AGENT (111/104) | `mt3 / p0.20` | 947 | **52.76** | 3.73 |
+| **AGENT (111/104)** | **`mt4 / p0.10`** | 966-970 | **38.07-38.13** | **1.96** |
+| FUSED (IQ2_XS/Q2_0) | `mt3 / p0.20` | 1,099 | 56.0 | 2.75 |
+| **FUSED (IQ2_XS/Q2_0)** | **`mt4 / p0.10`** | **1,127** | **64.07** | **3.65** |
+
+**The same aggressive draft budget costs the original pack 28% and gives the requantised one 14%.**  The optimum
+of `--spec-min-p` is a property of how well the drafter's proposals agree with the target's logits: the IQ2_XS
+experts agree well enough that a lower floor buys accepted tokens, while the `111/104` pack's proposals are
+rejected often enough that a lower floor only lengthens the window (tokens a round 3.73 -> 1.96).
+
+**So the answer to "did 60 need the requantisation" is yes**, and it is not a small effect - the two packs want
+opposite settings on the same knob.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
