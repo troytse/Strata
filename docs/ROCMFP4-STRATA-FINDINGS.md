@@ -10640,6 +10640,26 @@ is exactly the change that took type 111 from 27.98 to 34.94 tok/s (8i14), so th
 the 2.95 BPW one, because the down type changed to one the fused kernel now decodes - i.e. coverage, not size, was the
 binding constraint all along (8i19's premise, now demonstrated directly).
 
+### 8i68. prefill 1,223: the 3-bit-down pack passes the 1,200 target
+
+Two changes landed since 8i67: the 104 decode fast path (`Q3FpxBlock` + `small_q8_dot` + the entry, md5 `6cbc5515` ->
+`7d915be9`) and the pack it was measured on (IQ2_XS gate/up + **Q3_0_ROCMFPX** down, 3.23 BPW).  Two reps, sampling
+regime, `STRATA_PF_FUSED_FPX=1`:
+
+| rep | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| 1 | **1,223.42** | 54.99 | 1.98 |
+| 2 | **1,223.37** | 55.17 | 1.98 |
+
+**prefill 1,223 - above the 1,200 target and 7% above the Q2_FUSED pack's ~1,140 - and it repeats to 0.005%.**  That is
+the first configuration in this line to pass criterion 1, and it does it with a **3-bit down projection** (the AGENT
+pack's own precision) rather than Q2_0's 2 bits.
+
+**decode is the other half and it is now drafter-limited**: the fast path moved 51.28 -> 55.0 (+7.6%), but **tokens a
+round collapsed from 3.67 to 1.98**, which is the signature of a draft budget that no longer matches the pack (8i35:
+the same thing happened to the AGENT pack when it took the FUSED pack's flags).  So the next step is the mt/p sweep on
+this pack, exactly as 8i55 did for the other one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
