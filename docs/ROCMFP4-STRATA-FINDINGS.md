@@ -9827,5 +9827,25 @@ rejected often enough that a lower floor only lengthens the window (tokens a rou
 **So the answer to "did 60 need the requantisation" is yes**, and it is not a small effect - the two packs want
 opposite settings on the same knob.
 
+### 8i36. rocprofv3 exists and `--kernel-trace` deadlocks on this engine at two prompt sizes
+
+8gv established that the ROCm profiling stack is installed ("8b is wrong for this environment"), and 8gw narrowed it
+to "tracing works, counter collection does not".  **On this engine the trace does not work either, and now at two
+prompt sizes:**
+
+| run | prompt | result |
+| --- | --- | --- |
+| `rocprofv3 --kernel-trace -f csv` over the 19K prefill | 19,000 tokens | **hung**: `Async signal handler still waiting on signal ... after 1184` repeated, no progress in 4+ minutes |
+| the same over the 8K prefill | 8,192 tokens | **rc=124** (killed by a 420 s timeout) |
+
+**So the accurate statement is narrower than 8gv and wider than 8gw**: the stack is installed, and **both** the
+counter path (8gw) and the kernel-trace path deadlock against this engine's prefill - at 19K and at 8K, so it is not
+one large-grid kernel that trips it.  **Which means the per-kernel attribution this line needs is not obtainable
+with `rocprofv3` here**, and §8gv's "trace works" should not be quoted without that qualification.
+
+**What did work** for attribution, and is what the line used instead: `STRATA_PREFILL_TIMING=1` (the phase table),
+the fused module's own split counter, and `prefill_fused_iq_test` at `--chunks=19000` (8i33).  Those give phase
+and per-format numbers, not per-kernel occupancy or stall reasons.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
