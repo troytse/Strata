@@ -9164,5 +9164,41 @@ measurement's: the decode gain is real and large, and what it costs is precision
 row from 49.20 to roughly 58-62 - **above halogen's published 55** - if the same ratio holds on that instrument.
 **That is the first measured configuration in this whole session that could cross that line.**
 
+### 8i12. A type-111 kernel and four-row launches: correct, +21% for the kernel, and the gap is not where it looked
+
+The Q2_0_ROCMFPX_AGENT pack's decode was 21.15 tok/s against UD-Q2_K_XL's 41.17, and the 19K window said
+the difference was the family kernel's runtime decoder (`rocmfpx_block_dot` switches on the type and
+decodes value by value).  **A dedicated type-111 kernel was added** (`native_mmvq.cu`: `Q2FpxBlock`,
+`q2fpx_codebook_pack4`, `q2fpx_block_dot`, `q2fpx_mmvq_kernel`), with `STRATA_Q2FPX_GENERIC=1` routing
+back to the family kernel for an A/B.
+
+**Two things were established on the way.**  The engine's own gate compares them: both give
+`synthetic q2_0_rocmfpx/q2_0_rocmfpx ... cpu-gpu 2.20e-07 ok`, the same number to three figures - and the
+first version was **wrong** (`load_int_b2`'s index is a 32-bit word, not a byte offset, so indices 2 and 3
+read the two scales; the A/B's acceptance, 0.749 -> 0.548, is what showed it).  **And the UD baseline of
+41.17 was an artefact**: that run passed shard 1, the metadata-only shard, as `--native`.  With shard 2 UD
+is **51.10 tok/s**, so the real gap is 1.8x, not 1.45x.
+
+**What the changes bought, measured two reps an arm, same instrument:**
+
+| arm | decode | tokens a round |
+| --- | --- | --- |
+| AGENT, family kernel (before) | 21-23 | 2.2 |
+| **AGENT, type-111 kernel** | **27.98** | **2.00** |
+| AGENT, + four rows a launch | 27.99 | 2.00 |
+| **UD-Q2_K_XL** | **50.8-51.1** | **2.40** |
+
+**So the specialised decoder is worth ~+21%, and the four-row launch is worth nothing** - the decode is
+not launch-bound after all.  **And the residual gap splits into two parts that are not arithmetic**: the
+round is 71.5 ms against UD's 47.2 (**1.52x**), and the pack accepts fewer drafts a round (**2.00 against
+2.40, 0.83x**), which together make the 1.8x.  **The acceptance difference is a property of the
+quantisation's logits, not of a kernel.**
+
+**What was ruled out**: the expert cache is not the difference (UD with `--expert-cache 0` is 50.60 against
+51.10 with it), and the launch count is not either (four rows a launch changed nothing).  **The next
+diagnostic has to be GPU-side, per phase - the CLI prints no decode breakdown** (`STRATA_DECODE_TIMING`
+only fires on the serve path, and `STRATA_VERIFY_PROFILE` shows the host and pool phases at 0.000 because
+all 480 expert matmuls run on the GPU).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
