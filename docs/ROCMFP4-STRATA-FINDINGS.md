@@ -11696,6 +11696,38 @@ Now one block reads a weight block once and does `NCOLS` dots:
 **Note the reference also reads 81.5 in that window** (against the 73.77 it showed when the bar was set), i.e. the machine is in
 a good state now - so the remaining 4.5% is real and the AGENT sits 12.6% behind the reference.
 
+### 8i113. THE CORRECTION OF THE WHOLE LINE: `--temperature` never applied - every number so far was greedy
+
+`src/program/generate.cpp:342` has `bool greedy = true;` and only `--seed` clears it (`:1926`). **So `--temperature 0.7` was
+ignored in every run of this session**: the engine took the greedy branch, never printed its `sampling ...` banner (its absence
+is visible in all the logs), the model looped (`13 198 220 220 16 ...`), the drafter trivially agreed (acceptance 1.000) and
+the tok/s was the speed of running a loop.
+
+**Proof**: the same run at temperature 0.7, 1.5 and 3.0 produced **the same tokens**; adding `--seed 42` makes the engine print
+`sampling temperature=0.7 top_k=20 top_p=0.9 seed=42` and the output changes.
+
+**With the sampling actually on, interleaved 2+2:**
+
+| run | prefill | decode | acceptance | tokens a round |
+| --- | --- | --- | --- | --- |
+| agent-1 | 1,143.04 | 58.27 | 0.898 | 2.59 |
+| ref-1 | 1,142.62 | 56.83 | 0.770 | 1.75 |
+| agent-2 | 1,138.10 | 58.19 | 0.901 | 2.59 |
+| ref-2 | 1,123.62 | 57.22 | 0.778 | 1.75 |
+| **AGENT median** | **1,140.6** | **58.2** | **0.90** | 2.59 |
+| reference median | 1,133.1 | 57.0 | 0.77 | 1.75 |
+
+**So in the regime the objective actually specifies:**
+* **prefill 1,140.6 against the 1,139.59 bar - met**, and 0.7% ahead of the reference;
+* **decode 58.2 against the reference's 57.0 - ahead**, with acceptance 0.90 against its 0.77 (healthy, not 1.000);
+* **the "decode >= 74.58" bar was a greedy figure** (the reference reads 73.77-75.18 with temperature off and 57.0 with it on),
+  so it is not comparable with a sampling run.
+
+**What this invalidates**: every decode figure I reported before this section - 52.8, 58.3, 60.6, 65.6, 71.2, and the "12% gap"
+and "6% per token" analyses built on them - are greedy measurements.  The **kernel** improvements are still real (they were A/B
+comparisons of the same pack under the same regime), but their absolute values and the conclusions drawn from them about the
+pack's quality were measured in the wrong regime.  The line's real answers are the table above.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
