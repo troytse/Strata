@@ -12488,6 +12488,35 @@ pack were deleted (92 GB + 1.5 GB); the original pack and GGUF were never touche
 the two library facts it produced: the Q4_0 `raw_shape` convention (`reversed(shape[1:]) + [row bytes]`), and that 1-D tensors
 cannot use it because the reader counts a single dim as elements.
 
+### 8i147. The Q4 line, closed out: what landed, what the limits are, and what is left
+
+**Landed** (measured, quality-checked, committed):
+
+| change | effect |
+| --- | --- |
+| `kTileRows` 64 -> 96 with `ALIAS=false` on the launch path | expert phase **-28%** (gate/up 3,827 -> 2,747 ms, down 1,525 -> 1,069), prefill **+9%** |
+| attention `WCH` 32 -> 64 cells per chunk | 19K prefill **-4.7%** (15,896/16,403 -> 15,434/15,346) |
+| `STRATA_PF_PAD=0` in production | 1K **-3.7%**, 19K flat, output token-identical |
+
+**Final numbers**: prefill **1,272 tok/s** at 18.5K (server-side, warm process, three repetitions) = **85% of the 1,500
+target**; decode **52.0 tok/s** = **95% of the measured 55 ceiling**, with 70 needing 306 GB/s against a measured 240 GB/s (and
+256 theoretical).
+
+**Every lever, with the measurement that closed it**:
+
+| lever | verdict | evidence |
+| --- | --- | --- |
+| int8 dense / int8 attention | **nothing to gain** | int8 and fp16 WMMA both peak at ~55 (53.1/55.4 TOPS vs 54.3/54.1 TFLOPS); `STRATA_PA_FAST=1` halved the QK WMMAs for 0.7% *slower* |
+| dense GEMM BN 512 | **LDS** | 92,160 B against the 64 KB limit (BN 256 uses 55,296) |
+| expert tile beyond 96 | **LDS** | 128 rows wants 70,656 B |
+| PLE's second | **SSD random reads** | 95 MB in 1,017 ms = 93 MB/s; `--ple-io ram` and the inflight/row-cache knobs are all flat |
+| lower the dense to Q4_0 | **regression, rejected** | dense 2,932 -> 2,329 MiB but decode 58.2 -> 51.2 and 19K prefill -7.8%, with expert residency 24,576 -> 16,924 |
+| attention epilogue | **near its floor** | ~3.0 s composite floor against 4.7 measured; the four scale groups' partials already go through shared memory scaled |
+
+**What is left, honestly**: the attention's ~1.7 s gap between 4.7 s and its composite floor is an overlap problem, and
+attributing it needs a profiler this environment does not have (no rocprof in the build container). Everything else is at 79-95%
+of a measured floor.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
