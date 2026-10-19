@@ -661,6 +661,10 @@ native_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_
             uint32_t q[8];
             float s0, s1;
             convert<WT>(raw, sgrid, kv, q, s0, s1);
+            if constexpr (WT == T_Q3_0_ROCMFPX) {
+                if (blockIdx.x == 0 && tid == 0 && buf == 0)
+                    std::printf("dbg104(nk): s0 %g s1 %g w3 %08x q0 %08x\n", (double) s0, (double) s1, raw[3], q[0]);
+            }
             uint4* d = (uint4*) (wt + buf * WT_BYTES + ur * WLD + 32 * uj);
             d[0] = make_uint4(q[0], q[1], q[2], q[3]);
             d[1] = make_uint4(q[4], q[5], q[6], q[7]);
