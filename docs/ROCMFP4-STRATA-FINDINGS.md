@@ -11034,6 +11034,28 @@ module's header/API) and see whether it carries a type list that has to accept 1
 print at 1507 (`STRATA_PF_FUSED_REPORT=1`, which already exists) reports `requested()` and `d.ok` directly - **so the next
 run should simply set that env var and read the gate line**, no new code required.
 
+### 8i85. The gate says yes to everything - and the dispatch is still never entered
+
+`STRATA_PF_FUSED_REPORT=1` (the engine's own one-shot line, no new code):
+
+    prefill fused gate: gu 17, down 104, covered 1, setup 1, requested 1, w12 0
+
+**Every condition is true**: the gate/up is IQ2_XS (17), the down is 104, both are covered, the setup probe is fine, the
+opt-in is on.  **So `native_supported` accepts the pair** - and yet:
+
+* my host-side print at the launch switch inside `experts_native` prints **nothing** (0 lines), and
+* the output is still `0 0 0`.
+
+**So the fused expert path is not where the zeros come from, and 8i84's `requested()` hypothesis is dead** (it is 1).  The
+only reading left is that **`experts_native` is never called for this pack** even though the gate accepts it - i.e. the
+caller's per-layer decision (`prefill.cpp:1034`, `if (on && lay.native && fused::native_supported(gt, dt)) p.fo[l] = 1`) or
+the layer's `native` flag must be false, and the experts are then simply **not computed at all** (no MMQ fallback for a
+native pack), which is zeros.
+
+**That is one line to instrument**: `p.fo[l]` / `p.any` / `lay.native` for the first layer, in `prefill.cpp`.  Everything
+else on the 104 route has now been eliminated by measurement rather than by argument (8i74 arithmetic, 8i76 the decode
+side, 8i77 the FPX3 localisation, 8i78 scales, 8i79 K16, 8i81 wf/WR, 8i83 both `put` sites, 8i84/85 the gate).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
