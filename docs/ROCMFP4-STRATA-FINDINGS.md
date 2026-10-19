@@ -11408,6 +11408,39 @@ Q8 PLE + the 104 small path together**, comparing against 75.18; alone, the Q8 P
 (`qwen38-ple-q8.gguf`, `-fixed.gguf`) can be deleted, and the 104 PLE remains the default at
 `/models/Qwen3.8-Flash-Next/qwen38-ple.gguf`.
 
+### 8i100. The 104 down kernel plateaus at 58-61 tok/s whatever its shape - so it is not the bottleneck
+
+Six shapes measured on the AGENT pack at temp 0.7, each with acceptance checked (all 1.000, so none of them is wrong):
+
+| shape | decode | note |
+| --- | --- | --- |
+| generic family kernel (one warp a row, `warp_sum`) | 56.39 / 58.47 | 8i91 |
+| + DP4A block dot, 4 rows a warp | 58.90 / 58.79 | |
+| **+ 16 lanes a row, 2 rows a warp** | **60.31 / 60.21 / 60.97** | best |
+| 8 lanes a row, 4 rows a warp | 59.58 | |
+| 4 warps (8 rows) a block | 60.62 | no gain |
+| **two rows a lane (activation reuse)** | **60.57** | no gain |
+
+**A ~7% gain from the DP4A dot and the lane shape, and then nothing** - which says the down's GEMV is not where the
+remaining 10.7% per token lives (AGENT 16.6 ms a token against the reference's 15.0, measured interleaved in the same
+window).
+
+**What that leaves**, in the order the evidence supports:
+
+1. **The 111 gate/up path** - the other half of the expert work, which I have not been able to vary (its dedicated path is
+   already 8% better than the generic one, measured in 8i93, so it is not obviously broken either).
+2. **The routed expert count per token** - a property of the pack, not of a kernel, and the engine does not print it
+   (`CPU experts 0.00 distinct` and `pcie 0.00` are the same for both packs).
+3. **Thermal state** - the reference pack itself read 73.77 / 75.18 earlier today and 65.78 / 67.34 in the last window, so
+   ~10% of any absolute comparison is machine state.
+
+**That last point matters for the objective**: its bar (decode 74.58) was set from an earlier, cooler window - the
+**reference pack cannot reach it now either** (66.6 median).  The machine-state-free form of the same comparison is
+"AGENT within the reference's per-token cost", and that gap is 10.7% and not moving with down-kernel work.
+
+**The down kernel work is kept** (DP4A + 16 lanes + two rows a warp, acceptance 1.000): it is a real ~4% on decode and it
+is the simplest of the shapes that measured best.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
