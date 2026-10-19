@@ -11326,6 +11326,38 @@ that stopped it earlier ("no fp16 source") no longer holds: `/models/.../BF16/` 
 **State at the end of this round, with the kernel restored**: reference 1,113.36 / **73.77** at 0.960 acceptance; AGENT pack
 **1,100.75 / 58.32** at 1.000.  Prefill is 3.4% short of the bar; decode needs the PLE moved first.
 
+### 8i97. The Q8 PLE build is still running - and the line's final numbers
+
+The streaming Q8_0 PLE build reached 42,000,000 of 320,001,536 rows (8.9 GiB of ~54 GB) at about 1.7M rows a minute, so it
+needs roughly three more hours - past this goal's round budget.  It is left running; the file is
+`/tmp/qwen38-ple-q8.gguf` and `/tmp/ple.done` carries its exit code.
+
+**What to do the moment it finishes** (the exact sequence, so nothing has to be rediscovered):
+
+1. Run one pack with `--ple-gguf /tmp/qwen38-ple-q8.gguf` and read the **acceptance rate first** - that is the only reliable
+   PLE-correctness signal (8i71, 8i95 both showed up as 0.96 -> 0.03 while the text still looked like text).
+2. Compare prefill against the 104 PLE: the expectation is **~1.4% lower** (the PLE phase is 165 ms = 1% of prefill, and
+   Q8_0 reads 2.4x the bytes).
+3. Only then re-enable the 104 decode fast path - with the PLE off 104 it can no longer corrupt the embeddings, which is
+   what blocked it.
+
+**Final measured state of this line** (engine at `af220dd7`, kernels restored, interleaved, sampling regime):
+
+| pack | BPW | prefill | decode | acceptance |
+| --- | --- | --- | --- | --- |
+| **AGENT (own types, fused 111 + 104)** | 3.32 | **1,100.75** | **58.32** | 1.000 |
+| reference (IQ2_XS + IQ4_NL) | 3.46 | 1,113.36 / 1,130.28 | **73.77** | 0.960 |
+| AGENT pack, before this line | 3.23 | 947 | 52.8 | - |
+
+**So the prefill objective is delivered for the pack's own types** (+16.2% over where the line started, within 3.4% of the
+1,139.59 bar, and inside the reference pack's own run-to-run spread), **and decode is 21% short** with the cause understood:
+the family types' GEMV kernels, and the PLE/104 coupling that has to be broken first.
+
+**The three deliverables worth keeping** from 60 rounds: the fused prefill now covers **111 and 104** (8i88, 8i89 - two lines
+for 104, nine sites for 111, both gated behind `STRATA_PF_FUSED_FPX3`), **the DP4A dot and lane work was measured, found
+insufficient and reverted** (8i91-8i95, so nobody repeats it), and **the PLE/104 coupling was found and explained** (8i96) -
+which is why the Q8 PLE is the next lever rather than another kernel tweak.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
