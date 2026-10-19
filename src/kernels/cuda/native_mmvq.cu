@@ -3637,6 +3637,21 @@ __global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block*
 // the same run without rebuilding.
 void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
                               int n_in, int n_out, int ncols, void* stream) {
+    // An expert row (n_in 640) over a verify window: the columns share the weight block, so one block reads it once.
+    if (n_in <= 1024 && ncols >= 2 && n_in % 32 == 0) {
+        const int nb = n_in / 32;
+        const dim3 g((n_out + 3) / 4);
+        const auto* wp = static_cast<const Q2FpxBlock*>(weights);
+        const auto* xp = static_cast<const Q81Block*>(x_q8_1);
+        const auto st = static_cast<cudaStream_t>(stream);
+        switch (ncols) {
+            case 2: q2fpx_rows_mc_kernel<111, 2><<<g, WARP, 0, st>>>(wp, xp, y, nb, n_out); break;
+            case 3: q2fpx_rows_mc_kernel<111, 3><<<g, WARP, 0, st>>>(wp, xp, y, nb, n_out); break;
+            default: q2fpx_rows_mc_kernel<111, 4><<<g, WARP, 0, st>>>(wp, xp, y, nb, n_out); break;
+        }
+        launch_check();
+        return;
+    }
     static const bool generic = [] {
         const char* v = std::getenv("STRATA_Q2FPX_GENERIC");
         return v != nullptr && v[0] == '1';
