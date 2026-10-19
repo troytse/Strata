@@ -12349,6 +12349,26 @@ progress mark").
 for the 1,500 target.  The addressable headroom is now: attention ~1.7 s (34% of peak), experts ~0.8 s (tile at the LDS limit),
 dense ~0.9 s (84% of the fp16 peak) = 3.4 s against the 2.2 s still needed.
 
+### 8i139. The three remaining prefill levers, and what each costs
+
+With the tile win in and prefill at 1,272 tok/s (85% of the 1,500 target), every remaining second needs a kernel rewrite
+rather than a setting.  The three, with measured headroom and the risk each carries:
+
+| lever | headroom | what it costs |
+| --- | --- | --- |
+| **attention int8 QK** | ~0.9 s | q goes from hi/lo fp16 (~11 bit) to int8 (7 bit); the engine chose hi/lo for "FP32-level accuracy", so this trades quality for speed and needs the coherence gate |
+| **dense GEMM BN 512** | ~0.5-1 s (it runs at 30-33 TFLOP/s of 55) | a new `kernel_bk64` body at BN=512 (~60 KB LDS, the accumulator per lane doubles) with real spill risk |
+| **expert tile beyond 96** | ~0.3 s | needs a larger LDS budget: 128 rows wants 70,656 B against the 64 KB limit |
+
+**Why int8 is not one of the levers**: measured on this part, `wmma_i32_16x16x16_iu8` and `wmma_f32_16x16x16_f16` both peak
+at **~55** (53.1/55.4 TOPS against 54.3/54.1 TFLOPS), so int8 buys nothing in the compute-bound paths - and the expert path is
+already int8.  It would only help the bandwidth-bound decode, where the locked pack's 4-6 bit weights would get *wider* as
+int8, not narrower.
+
+**So the line's delivered state is**: prefill 1,272 tok/s (14.5 s at 18.5K, from 16.9-17.1 s), decode 52.0 (95% of the 55
+bandwidth ceiling, with 70 proven out of reach), the tile change quality-clean end to end (two agent sessions, four tool rounds
+each, answers exact), and all gates green.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
