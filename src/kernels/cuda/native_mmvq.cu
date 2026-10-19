@@ -3331,7 +3331,9 @@ __device__ const uint32_t g_fp3_nib4_tab[4096] = {
 };
 
 __device__ __forceinline__ void rocmfpx_fp3_codes8(const uint8_t* b, int& lo, int& hi) {
-    const uint32_t key = (uint32_t) b[0] | ((uint32_t) b[1] << 8) | ((uint32_t) b[2] << 16);   // 24 bits = eight codes
+    // One unaligned 32-bit read instead of three byte loads: the groups sit at 0, 3, 6 and 9 of a 14-byte block, so even
+    // the last one reads bytes 9..12 and never leaves the block.
+    const uint32_t key = __ldg(reinterpret_cast<const uint32_t*>(b)) & 0xFFFFFFu;   // 24 bits = eight codes
     lo = (int) g_fp3_nib4_tab[key & 0xFFFu];          // codes 0..3
     hi = (int) g_fp3_nib4_tab[(key >> 12) & 0xFFFu];  // codes 4..7
 }
