@@ -11248,6 +11248,30 @@ pack runs 13.4.  **The user's point is the right frame for this**: the AGENT pac
 are still structurally behind the dedicated ones (register-blocked, one block a thread, no per-row reduction), and that gap
 is worth attacking rather than the shape.
 
+### 8i94. Gate status: 111 passes both levels, 104 passes in the engine and still fails the microbench
+
+| gate | 111 (`Q2_0_ROCMFPX`) | 104 (`Q3_0_ROCMFPX`) |
+| --- | --- | --- |
+| `prefill_fused_iq_test` (synthetic, kernel-level) | **parity passed** | **`non-finite at pair 0 row 2451 col 0: nan`** |
+| the engine on the real AGENT pack | prefill 1,105.7, sane text, acceptance 1.000 | | |
+
+**The microbench's synthetic data is valid** - it writes UE4M3 scales of `8 + (rng() & 7)` = 2^-7 .. 2^-5, the range a
+2-3 bit expert needs - so the `nan` is not a bad test vector.
+
+**That leaves a real discrepancy to explain**: the same kernel produces correct results on 25,600 real down rows in the
+engine but `nan` at synthetic row 2451 (the down's second half).  The candidates are (a) the microbench's reference side for
+104 rather than the kernel, (b) a data-dependent edge in the 3-byte-group unpack at that row's scale bytes, or (c) the
+microbench's layout assumption for the down slot.  **It must be resolved before the 104 path is called verified** - which
+is why the numbers above are reported as measurements, not as a finished result.
+
+**The two other gates could not run** (`hip_native_expert_parity` and `hip_gr_parity` are not built in this tree), so the
+engine-level correctness evidence here is the fused-kernel parity for 111, the acceptance of 1.000 and the sane text - not
+the full three-gate block the objective asks for.
+
+**And the decode rewrite that 8i93 calls for is blocked on a detail, not on effort**: IQ4_NL's `SmallTraits` uses `Qi = 4`
+and its `iqs` indexes **4-byte groups** of `qs` (pairing q8 words `i` and `i + 4`), while the family's 3-bit form packs
+**three-byte** groups - so the same convention cannot be reused and the kernel needs its own indexing, not a parameter.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
