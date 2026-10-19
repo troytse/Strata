@@ -29,6 +29,9 @@
 #endif
 #ifndef STRATA_ABL_EXP
 #define STRATA_ABL_EXP 0
+#endif
+#ifndef STRATA_ABL_GU1
+#define STRATA_ABL_GU1 0
 #endif   // the ROCmFPX family's codebook and UE4M3 scale (the down experts)
 
 #include <cuda_fp16.h>
@@ -1498,7 +1501,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         const int fb = w % NFB, e = tl.x, row0 = tl.y, nrows = min(kTileRows, tb.off[e + 1] - row0);
         const uint8_t* blob = b.blob[e - b.e0];
         const int rbase = fb * NW_ROWS;
-        const uint8_t* wrow = GU ? blob + ((ur & 1) ? geo.up_off : 0) + (size_t) (fb * (NW_ROWS / 2) + (ur >> 1)) * geo.gu_row
+        const uint8_t* wrow = GU ? blob + ((STRATA_ABL_GU1 ? 0 : ((ur & 1) ? geo.up_off : 0))) + (size_t) (fb * (NW_ROWS / 2) + (ur >> 1)) * geo.gu_row
                                  : blob + geo.down_off + (size_t) (rbase + ur) * geo.d_row;
         auto unit = [&](int s) -> const uint8_t* {
             if (GU) return wrow + (s >> 2) * BS;
