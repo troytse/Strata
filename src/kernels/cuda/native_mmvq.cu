@@ -821,8 +821,8 @@ __device__ __forceinline__ float small_q8_dot(const Q2FpxBlock* __restrict__ w,
         sumi0 = STRATA_DP4A(q2fpx_codebook_pack4((v0 >> (8 * i)) & 0xff), q8[i], sumi0);
         sumi1 = STRATA_DP4A(q2fpx_codebook_pack4((v1 >> (8 * i)) & 0xff), q8[4 + i], sumi1);
     }
-    return __half22float2(x->ds).x * (rocmfp4_scale(w->e[0]) * (float) sumi0 +
-                                      rocmfp4_scale(w->e[1]) * (float) sumi1);
+    return __half22float2(x->ds).x * (ue4m3_scale(w->e[0]) * (float) sumi0 +
+                                      ue4m3_scale(w->e[1]) * (float) sumi1);
 }
 
 __device__ __forceinline__ float small_q8_dot(const Q50Block* __restrict__ w,
@@ -2813,6 +2813,45 @@ __device__ __forceinline__ float rocmfpx_block_dot_t(const uint8_t* __restrict__
 }
 
 // Eight 3-bit codes (three bytes) as two int8x4 words: LSB-first, the layout rocmfpx_fp3_unpack8 produces.
+// The UE4M3 scale byte as a float, precomputed (256 entries, 1 KB, L1-resident).  The bit-built form in
+// rocmfp4.hpp costs ~5 operations and two branches, and a block of the family types needs two of them.
+__device__ const uint32_t g_ue4m3_bits[256] = {
+0x00000000u, 0x3a800000u, 0x3b000000u, 0x3b400000u, 0x3b800000u, 0x3ba00000u, 0x3bc00000u, 0x3be00000u,
+0x3c000000u, 0x3c100000u, 0x3c200000u, 0x3c300000u, 0x3c400000u, 0x3c500000u, 0x3c600000u, 0x3c700000u,
+0x3c800000u, 0x3c900000u, 0x3ca00000u, 0x3cb00000u, 0x3cc00000u, 0x3cd00000u, 0x3ce00000u, 0x3cf00000u,
+0x3d000000u, 0x3d100000u, 0x3d200000u, 0x3d300000u, 0x3d400000u, 0x3d500000u, 0x3d600000u, 0x3d700000u,
+0x3d800000u, 0x3d900000u, 0x3da00000u, 0x3db00000u, 0x3dc00000u, 0x3dd00000u, 0x3de00000u, 0x3df00000u,
+0x3e000000u, 0x3e100000u, 0x3e200000u, 0x3e300000u, 0x3e400000u, 0x3e500000u, 0x3e600000u, 0x3e700000u,
+0x3e800000u, 0x3e900000u, 0x3ea00000u, 0x3eb00000u, 0x3ec00000u, 0x3ed00000u, 0x3ee00000u, 0x3ef00000u,
+0x3f000000u, 0x3f100000u, 0x3f200000u, 0x3f300000u, 0x3f400000u, 0x3f500000u, 0x3f600000u, 0x3f700000u,
+0x3f800000u, 0x3f900000u, 0x3fa00000u, 0x3fb00000u, 0x3fc00000u, 0x3fd00000u, 0x3fe00000u, 0x3ff00000u,
+0x40000000u, 0x40100000u, 0x40200000u, 0x40300000u, 0x40400000u, 0x40500000u, 0x40600000u, 0x40700000u,
+0x40800000u, 0x40900000u, 0x40a00000u, 0x40b00000u, 0x40c00000u, 0x40d00000u, 0x40e00000u, 0x40f00000u,
+0x41000000u, 0x41100000u, 0x41200000u, 0x41300000u, 0x41400000u, 0x41500000u, 0x41600000u, 0x41700000u,
+0x41800000u, 0x41900000u, 0x41a00000u, 0x41b00000u, 0x41c00000u, 0x41d00000u, 0x41e00000u, 0x41f00000u,
+0x42000000u, 0x42100000u, 0x42200000u, 0x42300000u, 0x42400000u, 0x42500000u, 0x42600000u, 0x42700000u,
+0x42800000u, 0x42900000u, 0x42a00000u, 0x42b00000u, 0x42c00000u, 0x42d00000u, 0x42e00000u, 0x42f00000u,
+0x43000000u, 0x43100000u, 0x43200000u, 0x43300000u, 0x43400000u, 0x43500000u, 0x43600000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u
+};
+
+__device__ __forceinline__ float ue4m3_scale(uint8_t e) { return __uint_as_float(g_ue4m3_bits[e]); }
+
 // Twelve bits of the 3-bit stream (four codes) -> the four int8 values, precomputed.  The 24-bit group is two of
 // these, so a group is two loads instead of ~20 shift/mask/select steps, and a block eight loads against 8 DP4A.
 __device__ const uint32_t g_fp3_nib4_tab[4096] = {
@@ -3351,7 +3390,7 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
         acc = STRATA_DP4A(lo, q8w[2 * g], acc);
         acc = STRATA_DP4A(hi, q8w[2 * g + 1], acc);
     }
-    return __half22float2(x->ds).x * (rocmfp4_scale(blk[12]) * (float) s0 + rocmfp4_scale(blk[13]) * (float) s1);
+    return __half22float2(x->ds).x * (ue4m3_scale(blk[12]) * (float) s0 + ue4m3_scale(blk[13]) * (float) s1);
 }
 
 // Four rows a warp: 16 lanes cover the block range, and each lane carries TWO rows, so the q8 activation block
