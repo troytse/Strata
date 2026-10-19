@@ -1543,7 +1543,9 @@ void quantize_act_native(const float* x, int64_t rows, int64_t cols, void* xa, v
 
 void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n, const void* scratch, const void* xa,
                     const int32_t* src, void* ha, float* dm, void* stream) {
-    if (b.e1 <= b.e0 || n <= 0) return;
+    std::fprintf(stderr, "pfx: experts_native entered e0=%d e1=%d n=%lld gu=%d d=%d\n",
+                 (int) b.e0, (int) b.e1, (long long) n, g.gu_type, g.d_type);
+    if (b.e1 <= b.e0 || n <= 0) { std::fprintf(stderr, "pfx: EARLY RETURN\n"); return; }
     const DevInfo& d = dev_info();
     if (!d.ok || !gu_covered(g.gu_type) || !d_covered(g.d_type)) {
         std::fprintf(stderr, "prefill fused experts (native): types %d / %d are not covered here\n", g.gu_type, g.d_type);
