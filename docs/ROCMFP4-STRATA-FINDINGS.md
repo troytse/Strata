@@ -11573,6 +11573,25 @@ sense AGENTS.md 5.9 means rather than another knob.
 
 **Sizing for the record**: 111 covers 260 of the AGENT pack's 444 expert tensors, so this is the majority of its expert work.
 
+### 8i107. The pair form lands but cannot reach the MoE experts, and the 104 microbench gap stays open
+
+`native_mmvq_pair` now accepts type 111 (the generic multi-column kernel already takes a second matrix and output, so it only
+needed the 2-bit traits and a launcher), and the shared expert's call site already asks for it.
+
+**Measured: prefill 1,128.05, decode 65.57, acceptance 1.000 - no change**, and the reason is structural rather than a
+measurement problem: the multi-column kernel requires `n_in / DIV >= BPI` (128 for these traits), so it only applies to
+large `n_in`.  The **shared expert** has `n_in` 10240 and does qualify, but it is three tensors a layer; the **MoE experts**
+have `n_in` 640 (twenty blocks) and can never satisfy the condition, so the pair form cannot reach the part of the decode
+that dominates.  `native_mmvq_pair` is therefore the right shape for the wrong scope here.
+
+**Gates on the current tree**: `prefill_fused_iq_test --only=Q2_0_ROCMFPX` **parity passed**; `--only=Q3_0_ROCMFPX` still
+reports `non-finite at row 2455`, and the harness also reports that it considers 1,314 of 2,560 rows unwritten - i.e. its own
+tiling of a twenty-expert batch, not the engine's 128-expert calls, which produce correct text and acceptance 1.000.  **That
+discrepancy is still unexplained and is the one verification gap on this line.**
+
+**State**: prefill ~1,128 (bar 1,139.59, -1.0%), decode ~65.6 (bar 74.58, -12%), acceptance 1.000, and every table-shaped and
+shape-shaped lever has been tried.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
