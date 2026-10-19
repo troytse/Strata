@@ -1266,6 +1266,7 @@ struct SmallTraits<Q3FpxBlock, 2> {
     }
 };
 
+template<>
 struct SmallTraits<Q2FpxBlock, 2> {
     using Block = Q2FpxBlock;
     static constexpr int DIV = 32, T = 2, KBY = 1, BPI = 2 * WARPS * WARP / 2;
