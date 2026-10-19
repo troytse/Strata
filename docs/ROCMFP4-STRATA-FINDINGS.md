@@ -11556,6 +11556,23 @@ typical value.
 cost: the candidates are the MTP drafter (4.07 ms a round, 6.5% of it), the PLE's random row gathers, and the routed expert
 count a round touches - none of which is a table-shaped problem.
 
+### 8i106. Four rows a lane changes nothing, and the traffic accounting points at the real structural win
+
+Four rows a lane (eight a warp): prefill 1,137.93, decode 65.97 against 65.66 - no change, which fits 8i105's conclusion that
+the kernel is memory-bound.
+
+**And that is where the accounting gets interesting.  For type 111 a block is 10 bytes of weights against 34 of activation**
+(the q8_1 block is the same 34 bytes for every type), so **the activation is ~77% of the bytes a 2-bit GEMV reads** - and the
+gate and up projections both read the very same activation, twice.
+
+**That is the structural win left**: the tree already has `native_mmvq_pair` ("w1 -> y1 and w2 -> y2, same type / shape /
+input, in ONE launch"), but it only accepts Q8_0 (`ggml_type != 8` returns false), and the MoE path calls the two
+projections separately.  A family-typed pair kernel, plus the caller change in the expert path, would remove about a third of
+the 2-bit GEMV traffic - much larger than anything the per-call shapes could give, and it is an implementation change in the
+sense AGENTS.md 5.9 means rather than another knob.
+
+**Sizing for the record**: 111 covers 260 of the AGENT pack's 444 expert tensors, so this is the majority of its expert work.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
