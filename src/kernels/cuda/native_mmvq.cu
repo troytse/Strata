@@ -3012,8 +3012,8 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     case 101: native_rocmfp4_fast_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 102: case 103: case 104: case 107: case 108: case 109: case 110:
         native_rocmfpx_family_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
-    case 111:
-        native_q2_0_rocmfpx_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 111:   // EXPERIMENT (8i93): route 111 through the family rows kernel, to see which half of the decode it costs
+        native_rocmfpx_family_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 16: case 17: case 18: case 21: case 22: case 29:
         iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     default: throw std::invalid_argument("unsupported native MMVQ GGML type");
