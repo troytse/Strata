@@ -2809,6 +2809,64 @@ __device__ __forceinline__ float rocmfpx_block_dot_t(const uint8_t* __restrict__
                  rocmfp4_scale(blk[f.qs_bytes + 1]) * (float) s1);
 }
 
+// 8 codes of the family's 3-bit form (three bytes) as two int8x4 words - the same bit layout the fused prefill kernel
+// uses, and the one the fork's rocmfpx_fp3_unpack8 produces (LSB-first, 8 codes in 24 bits).
+__device__ __forceinline__ void rocmfpx_fp3_codes8(const uint8_t* b, int& lo, int& hi) {
+    const uint32_t c0 = b[0], c1 = b[1], c2 = b[2];
+    const uint32_t c[8] = { c0 & 7u, (c0 >> 3) & 7u, ((c0 >> 6) & 3u) | ((c1 & 1u) << 2),
+                            (c1 >> 1) & 7u, (c1 >> 4) & 7u, ((c1 >> 7) & 1u) | ((c2 & 3u) << 1),
+                            (c2 >> 2) & 7u, (c2 >> 5) & 7u };
+    uint32_t l = 0, h = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t m3 = c[i] & 3u;
+        const uint32_t mag = m3 == 0u ? 0u : m3 == 1u ? 1u : m3 == 2u ? 2u : 4u;
+        const uint32_t v = (c[i] & 4u) ? (0u - mag) : mag;
+        if (i < 4) l |= (v & 0xffu) << (8 * i); else h |= (v & 0xffu) << (8 * (i - 4));
+    }
+    lo = (int) l; hi = (int) h;
+}
+
+// The two family types that decode four codes a byte get a DP4A inner dot: 111 (2-bit, {-4,-1,1,4}) and 104 (3-bit,
+// magnitudes {0,1,2,4} with bit 2 as the sign).  Both were verified bit-exact against ggml's to_float and against a scalar
+// dot before this was written, and the generic path below stays for every other type.
+template <int TY>
+__device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restrict__ blk,
+                                                        const Q81Block* __restrict__ x) {
+    const int* q8w = reinterpret_cast<const int*>(x->qs);
+    const float d8 = __half22float2(x->ds).x;
+    int s0 = 0, s1 = 0;
+    if constexpr (TY == 111) {
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const uint32_t c = blk[k];
+            uint32_t r = 0;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) r |= (uint32_t) ((0x0401FFFCu >> (8 * ((c >> (2 * i)) & 3u))) & 0xffu) << (8 * i);
+            s0 = STRATA_DP4A((int) r, q8w[k], s0);
+        }
+#pragma unroll
+        for (int k = 4; k < 8; ++k) {
+            const uint32_t c = blk[k];
+            uint32_t r = 0;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) r |= (uint32_t) ((0x0401FFFCu >> (8 * ((c >> (2 * i)) & 3u))) & 0xffu) << (8 * i);
+            s1 = STRATA_DP4A((int) r, q8w[k], s1);
+        }
+        return d8 * (rocmfp4_scale(blk[8]) * (float) s0 + rocmfp4_scale(blk[9]) * (float) s1);
+    } else {
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            int lo, hi;
+            rocmfpx_fp3_codes8(blk + 3 * g, lo, hi);
+            int& acc = g < 2 ? s0 : s1;
+            acc = STRATA_DP4A(lo, q8w[2 * g], acc);
+            acc = STRATA_DP4A(hi, q8w[2 * g + 1], acc);
+        }
+        return d8 * (rocmfp4_scale(blk[12]) * (float) s0 + rocmfp4_scale(blk[13]) * (float) s1);
+    }
+}
+
 template<int TY>
 __global__ void rocmfpx_family_kernel_t(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int nb, int bb, int n_out) {
@@ -2818,7 +2876,10 @@ __global__ void rocmfpx_family_kernel_t(const uint8_t* __restrict__ w, const Q81
     const uint8_t* wr = w + (size_t) row * nb * bb;
     const Q81Block* xc = x + (size_t) col * nb;
     float s = 0.0f;
-    for (int b = lane; b < nb; b += WARP) s += rocmfpx_block_dot_t<TY>(wr + (size_t) b * bb, xc + b);
+    for (int b = lane; b < nb; b += WARP) {
+        if constexpr (TY == 104 || TY == 111) s += rocmfpx_block_dot_dp4a<TY>(wr + (size_t) b * bb, xc + b);
+        else s += rocmfpx_block_dot_t<TY>(wr + (size_t) b * bb, xc + b);
+    }
     s = warp_sum(s);
     if (lane == 0) y[(size_t) col * n_out + row] = s;
 }
