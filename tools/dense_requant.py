@@ -89,8 +89,13 @@ def main() -> int:
 
     moved = copied = 0
     missing = []
+    bad = []
     for t in src.tensors:
-        if stem(t.name) not in only or t.tensor_type.name not in pack_types:
+        shp_probe = [int(x) for x in t.shape]
+        # 1-D tensors cannot take the [row bytes] convention (the reader counts the single dim as ELEMENTS),
+        # so they keep their stored form; they are a few KB each.
+        quantizable = len(shp_probe) >= 2 and shp_probe[0] % GGML_QUANT_SIZES[target][0] == 0
+        if stem(t.name) not in only or t.tensor_type.name not in pack_types or not quantizable:
             if not a.dry_run:
                 w.add_tensor(t.name, t.data, raw_dtype=t.tensor_type)
             copied += 1
@@ -118,9 +123,24 @@ def main() -> int:
         shp = [int(x) for x in t.shape]
         # innermost dim first in ggml order and it carries the byte count: reversed(shp[1:]) + [row bytes]
         rs = list(reversed(shp[1:])) + [shp[0] // blk_elems * blk_bytes]
+        declared = blk_bytes
+        for d in rs[:-1]:
+            declared *= d
+        declared = declared * rs[-1] // blk_bytes if False else int(np.prod(rs[:-1] or [1])) * rs[-1]
+        # the declared size must equal the bytes we hand over, or every later tensor's offset shifts
+        if declared != int(np.asarray(q).nbytes):
+            bad.append((t.name, tuple(shp), rs, declared, int(np.asarray(q).nbytes)))
+            if not a.dry_run:
+                w.add_tensor(t.name, t.data, raw_dtype=t.tensor_type)   # keep the old tensor rather than corrupt the file
+            copied += 1
+            continue
         w.add_tensor(t.name, q, raw_shape=rs, raw_dtype=target)
         moved += 1
 
+    if bad:
+        print(f"  !! {len(bad)} tensors whose declared shape does not match the quantized bytes (kept as-is):", file=sys.stderr)
+        for n, shp, rs, dec, got in bad[:6]:
+            print(f"     {n} shape={shp} raw_shape={rs} declared={dec} bytes={got}", file=sys.stderr)
     if missing:
         print(f"  !! {len(missing)} tensors not found in BF16, copied as-is: {missing[:4]}", file=sys.stderr)
     if a.dry_run:
