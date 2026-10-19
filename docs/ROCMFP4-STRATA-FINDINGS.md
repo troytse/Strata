@@ -11358,6 +11358,30 @@ for 104, nine sites for 111, both gated behind `STRATA_PF_FUSED_FPX3`), **the DP
 insufficient and reverted** (8i91-8i95, so nobody repeats it), and **the PLE/104 coupling was found and explained** (8i96) -
 which is why the Q8 PLE is the next lever rather than another kernel tweak.
 
+### 8i98. Where every artefact now lives, and the exact state of the machine
+
+The container's `/tmp` is ephemeral, so both packs and the rebuilt AGENT gguf were moved to the host model directory
+(which the container sees read-only at `/models/Qwen3.8-Flash-Next/`):
+
+| artefact | host path | size |
+| --- | --- | --- |
+| **AGENT pack (111 + 104)** | `.../Qwen3.8-Flash-Next/q2agent4/` | 1.5 GB |
+| **its gguf (3.32 BPW)** | `.../Qwen3.8-Flash-Next/Q2_AGENT4.gguf` | ~69 GiB (transfer in progress at the end) |
+| reference pack (IQ2_XS + IQ4_NL) | `.../Qwen3.8-Flash-Next/q2xs4nl/` | 1.5 GB |
+| its gguf (3.46 BPW) | `.../Qwen3.8-Flash-Next/Q2_XS_IQ4NL.gguf` | 71.3 GiB (verified byte-for-byte) |
+| shared PLE | `.../Qwen3.8-Flash-Next/qwen38-ple.gguf` | 20.9 GiB (type 104) |
+| **Q8_0 PLE (building)** | `/tmp/qwen38-ple-q8.gguf` in the container | 11.4 GiB of ~54 GB |
+
+**The container copy of `Q2_XS_IQ4NL.gguf` was deleted once the host copy matched byte-for-byte**, taking the disk from 171G
+to **241G free**; the AGENT pack's gguf is being copied the same way.
+
+**Engine state**: `af220dd7` - the fused prefill covers 111 and 104 behind `STRATA_PF_FUSED_FPX3=1`, every decode-side
+experiment from 8i91-8i95 is reverted, and the known-good `native_mmvq.cu` is in place.  Both packs measured this state at
+1,100.75 / 58.32 (AGENT) and 1,130.28 / 73.77 (reference).
+
+**What remains, in order**: finish the Q8_0 PLE (about three hours of streaming at 1.7M rows a minute), verify it by the
+acceptance rate, then re-enable the 104 decode fast path - which is only safe once the PLE no longer shares type 104.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
