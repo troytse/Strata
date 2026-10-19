@@ -661,10 +661,6 @@ native_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_
             uint32_t q[8];
             float s0, s1;
             convert<WT>(raw, sgrid, kv, q, s0, s1);
-            if constexpr (WT == T_Q3_0_ROCMFPX) {
-                if (blockIdx.x == 0 && tid == 0 && buf == 0)
-                    std::printf("dbg104(nk): s0 %g s1 %g w3 %08x q0 %08x\n", (double) s0, (double) s1, raw[3], q[0]);
-            }
             uint4* d = (uint4*) (wt + buf * WT_BYTES + ur * WLD + 32 * uj);
             d[0] = make_uint4(q[0], q[1], q[2], q[3]);
             d[1] = make_uint4(q[4], q[5], q[6], q[7]);
@@ -1596,8 +1592,8 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
             cudaEventCreate(&te0); cudaEventCreate(&te1); cudaEventCreate(&te2);
             cudaEventRecord(te0, s);
         }
-        std::fprintf(stderr, "pfw: enter gu=%d d=%d occ_gu=%d occ_d=%d rows=%d\n",
-                     g.gu_type, g.d_type, (int) occ_gu, (int) occ_d, (int) rows);
+        std::fprintf(stderr, "pfw: enter gu=%d d=%d occ_gu=%d occ_d=%d n=%lld\n",
+                     g.gu_type, g.d_type, (int) occ_gu, (int) occ_d, (long long) n);
         switch (g.gu_type) {
             case T_IQ2_XXS: STRATA_NW_GU(T_IQ2_XXS); break;
             case T_IQ2_XS: STRATA_NW_GU(T_IQ2_XS); break;
