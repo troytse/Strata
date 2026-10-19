@@ -2842,25 +2842,35 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
     return __half22float2(x->ds).x * (rocmfp4_scale(blk[12]) * (float) s0 + rocmfp4_scale(blk[13]) * (float) s1);
 }
 
-// Two rows a warp, 16 lanes each: the down is 640 values = 20 blocks a row, so a 32-lane warp would idle 12 lanes.
-// Measured in 8i93 at acceptance 1.000 (it serves the PLE too, which is itself this type).
-template <int TY, int WARPS_PER_BLOCK = 4>
+// Four rows a warp: 16 lanes cover the block range, and each lane carries TWO rows, so the q8 activation block
+// is decoded once and reused against both rows - the register blocking the dedicated kernels do and the first version
+// of this kernel did not.
+template <int TY>
 __global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                            float* __restrict__ y, int nb, int bb, int n_out) {
     const int lane = threadIdx.x & (WARP - 1);
-    const int warp = threadIdx.x / WARP;
-    const int li = lane & 15, slot = lane >> 4;
-    const int row = (blockIdx.x * WARPS_PER_BLOCK + warp) * 2 + slot;
+    const int li = lane & 15, slot = lane >> 4;          // slot 0: rows r0, r0+1; slot 1: rows r0+2, r0+3
+    const int r0 = blockIdx.x * 4 + 2 * slot;
     const Q81Block* xc = x + (size_t) blockIdx.y * nb;
-    float s = 0.0f;
-    if (row < n_out) {
-        const uint8_t* wr = w + (size_t) row * nb * bb;
-        for (int b = li; b < nb; b += 16) s += rocmfpx_block_dot_dp4a(wr + (size_t) b * bb, xc + b);
+    const uint8_t* wa = (r0 + 0 < n_out) ? w + (size_t) (r0 + 0) * nb * bb : nullptr;
+    const uint8_t* wb = (r0 + 1 < n_out) ? w + (size_t) (r0 + 1) * nb * bb : nullptr;
+    float sa = 0.0f, sb = 0.0f;
+    for (int b = li; b < nb; b += 16) {
+        const Q81Block* xb = xc + b;
+        if (wa) sa += rocmfpx_block_dot_dp4a(wa + (size_t) b * bb, xb);
+        if (wb) sb += rocmfpx_block_dot_dp4a(wb + (size_t) b * bb, xb);
     }
 #pragma unroll
-    for (int off = 8; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off, 16);
-    if (li == 0 && row < n_out) y[(size_t) blockIdx.y * n_out + row] = s;
+    for (int off = 8; off > 0; off >>= 1) {
+        sa += __shfl_down_sync(0xffffffffu, sa, off, 16);
+        sb += __shfl_down_sync(0xffffffffu, sb, off, 16);
+    }
+    if (li == 0) {
+        if (wa) y[(size_t) blockIdx.y * n_out + r0 + 0] = sa;
+        if (wb) y[(size_t) blockIdx.y * n_out + r0 + 1] = sb;
+    }
 }
+
 
 template<int TY>
 __global__ void rocmfpx_family_kernel_t(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
@@ -2896,7 +2906,7 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_rows_kernel<104, 1><<<dim3((n_out + 1) / 2, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_rows_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
