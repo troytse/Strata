@@ -1160,7 +1160,7 @@ constexpr int PA_KL = 8;
 #endif
 typedef _Float16 wh8 __attribute__((ext_vector_type(PA_KL)));
 typedef float wf8 __attribute__((ext_vector_type(8)));
-constexpr int WCH = 32;          // cells per chunk (two 16-cell tiles)
+constexpr int WCH = 64;          // cells per chunk (four 16-cell tiles; was 32 - fewer barriers a cell)
 constexpr int WVS = 80;          // staged V row stride in bytes (64 codes, 16-byte aligned, banks spread)
 struct alignas(16) SmemW {
     float part[4][16][WCH + 1];  // q.k per dim group
