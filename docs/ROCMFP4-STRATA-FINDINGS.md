@@ -11133,6 +11133,27 @@ was right; the PLE corruption of 8i71 was a *separate* defect in the decode-side
 ("bundle from the container's actual HEAD") is the one that was violated, and the check that would have caught it -
 `strings` on the binary for the new print - takes one second.**  Both are now done every time.
 
+### 8i89. The 111 gate/up release rule, and the lesson that made 8i84-8i87 worthless
+
+The 104 down now runs on the fused path (8i88: 982 -> 1,108 prefill on a 3-bit down).  For the **AGENT pack's own types**
+the gate/up still had to be released, because 111 was in no coverage list and the gate/up slot's addressing assumed a
+256-value super-block.  The patch (nine sites, behind the same `STRATA_PF_FUSED_FPX3` opt-in):
+
+| site | change |
+| --- | --- |
+| constant | `T_Q2_0_ROCMFPX = GGML_TYPE_Q2_0_ROCMFPX` with the block layout (`qs[8]` + two UE4M3 scales, 10 B) |
+| `block_bytes` / `raw_words` | 10 / 3 |
+| `d_pair` | true - **111 is a 32-value block like the down** |
+| `per16` | true - two scales a 32-value block |
+| `unit` / `sub` | when `d_pair`, one block a thread (`(2s+uj)*BS`) **for the gate/up too**, not `(s>>2)*BS` |
+| `load_unit` / `convert` | `qs[8]` + the two scales, the `{-4,-1,1,4}` codebook via the same 32-bit LUT the decode kernel uses |
+| `gu_covered` / `occ_gu` / the WMMA `STRATA_NW_GU` case | released behind `fpx3_on()` |
+
+**And the process lesson that dwarfs the code**: my `git bundle` bases were not the container's HEAD for four commits, so
+8i84-8i87's "refutations" (fallback switch, WMMA dispatch, `occ_d`, the entry print) were **all run against the same stale
+binary**.  Their identical zeros meant nothing, and the two lines that actually fixed 104 had been written in that window.
+**The check that catches it is one second**: `strings <binary> | grep <the new print>` - now done after every build.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
