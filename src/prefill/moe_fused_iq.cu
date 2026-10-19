@@ -1752,7 +1752,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                         for (int i = 0; i < 8; ++i) {
                             const float up = __shfl_xor_sync(0xffffffffu, acc[mt][nt][i], 16);
                             const float gt = acc[mt][nt][i];
-                            if (hi == 0) hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + i] = (STRATA_ABL_HS ? 0.0f : ((STRATA_ABL_EXP ? gt : gt / (1.0f + __expf(-gt))) * up))
+                            if (hi == 0) hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + i] = (STRATA_ABL_HS ? 0.0f : ((STRATA_ABL_EXP ? gt : gt / (1.0f + __expf(-gt))) * up));
                         }
 #endif
                     }
