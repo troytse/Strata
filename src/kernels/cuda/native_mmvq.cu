@@ -2896,7 +2896,7 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_rows_kernel<104, 4><<<dim3((n_out + 7) / 8, (unsigned) ncols), 4 * WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_rows_kernel<104, 1><<<dim3((n_out + 1) / 2, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
