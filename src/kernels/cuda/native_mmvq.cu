@@ -3459,6 +3459,46 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
     return __half22float2(x->ds).x * (ue4m3_scale(blk[12]) * (float) s0 + ue4m3_scale(blk[13]) * (float) s1);
 }
 
+// Multi-column expert kernel: a verify window hands the GEMV several token positions at once, and the weight block is the
+// same for all of them.  Reading it once and doing NCOLS dots removes the NCOLS-fold weight re-read that dispatching each
+// column as its own block leaves in.
+template <int TY, int NCOLS>
+__global__ void rocmfpx_family_rows_mc_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                              float* __restrict__ y, int nb, int bb, int n_out) {
+    const int lane = threadIdx.x & (WARP - 1);
+    const int li = lane & 15, slot = lane >> 4;
+    const int r0 = blockIdx.x * 4 + 2 * slot;
+    const uint8_t* wr[2];
+    wr[0] = (r0 + 0 < n_out) ? w + (size_t) (r0 + 0) * nb * bb : nullptr;
+    wr[1] = (r0 + 1 < n_out) ? w + (size_t) (r0 + 1) * nb * bb : nullptr;
+    float acc[2][NCOLS] = {};
+    for (int b = li; b < nb; b += 16) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            if (!wr[r]) continue;
+            const uint8_t* blk = wr[r] + (size_t) b * bb;
+#pragma unroll
+            for (int c = 0; c < NCOLS; ++c)
+                acc[r][c] += rocmfpx_block_dot_dp4a(blk, x + (size_t) c * nb + b);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < 2; ++r)
+#pragma unroll
+        for (int c = 0; c < NCOLS; ++c) {
+#pragma unroll
+            for (int off = 8; off > 0; off >>= 1) acc[r][c] += __shfl_down_sync(0xffffffffu, acc[r][c], off, 16);
+        }
+    if (li == 0) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r)
+            if (wr[r]) {
+#pragma unroll
+                for (int c = 0; c < NCOLS; ++c) y[(size_t) c * n_out + r0 + r] = acc[r][c];
+            }
+    }
+}
+
 // The PLE shape (n_in = 160, five blocks a row) leaves eleven of sixteen lanes idle in the kernel below, so it gets its own
 // form: eight lanes a row and four rows a warp, i.e. five active lanes a row and twenty a warp against five.
 template <int TY>
@@ -3545,8 +3585,15 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 104:
-        if (nb <= 8) rocmfpx_family_nb8_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
-        else rocmfpx_family_rows_kernel<104><<<dim3((n_out + 7) / 8, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
+        if (ncols >= 2) {
+            const dim3 g((n_out + 3) / 4);
+            switch (ncols) {
+                case 2: rocmfpx_family_rows_mc_kernel<104, 2><<<g, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+                case 3: rocmfpx_family_rows_mc_kernel<104, 3><<<g, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+                default: rocmfpx_family_rows_mc_kernel<104, 4><<<g, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+            }
+        } else if (nb <= 8) rocmfpx_family_nb8_kernel<104><<<dim3((n_out + 3) / 4, 1), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
+        else rocmfpx_family_rows_kernel<104><<<dim3((n_out + 7) / 8, 1), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
         break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
