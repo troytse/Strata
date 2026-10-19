@@ -12314,6 +12314,26 @@ re-reads from ~5.8x to ~3.9x, so the expert bytes and the convert work both fall
 total.  Reaching 1,500 tok/s still needs the dense GEMM and the attention, and the tile cannot grow further without a larger
 LDS budget (128 rows needs 70,656 B).
 
+### 8i137. The tile win confirmed on the server path: steady-state prefill 1,272 tok/s
+
+Three repetitions of the warm-process measurement (18.5K-token prose prompt, second request in one process so the ~1.45 s
+per-process startup is out of the window):
+
+| rep | first request | **second (steady state)** |
+| --- | --- | --- |
+| 1 | 1,206.1 | **1,283.8** |
+| 2 | 1,265.1 | 1,272.5 |
+| 3 | 1,259.3 | 1,268.4 |
+| median | 1,259.3 | **1,272.5 tok/s** |
+
+**Against 1,165.6-1,171.8 for the same measurement before the tile change, that is +9%** - which matches the prediction from the
+component split (experts 31% of prefill, cut 28% => +9% total).  So `kTileRows=96` is real at the canonical measurement, not
+just in the CLI's noisier one.
+
+**Where the 1,500 target stands**: 14.5 s of kernel time against the 12.3 s it needs, i.e. **85%**, with ~3.4 s of measured
+headroom left (attention ~1.7 s at 34% of peak, experts ~0.8 s now that the tile is 96, dense ~0.9 s at 84%) - enough, but only
+if each of the three is worked.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
