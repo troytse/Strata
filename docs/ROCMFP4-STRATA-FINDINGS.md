@@ -12369,6 +12369,28 @@ int8, not narrower.
 bandwidth ceiling, with 70 proven out of reach), the tile change quality-clean end to end (two agent sessions, four tool rounds
 each, answers exact), and all gates green.
 
+### 8i140. The dense GEMM cannot tile wider - the LDS budget closes it (BN 512 needs 92 KB)
+
+`kernel_bk64` is fixed at BN=256 with double-buffered fp16 tiles, and that is not a tuning choice: the LDS arithmetic rules
+everything larger out.
+
+| BN | sA (128 x 72 x 2) | sB (BN x 72 x 2) | total | verdict |
+| --- | --- | --- | --- | --- |
+| 128 | 18,432 | 18,432 | 36,864 | fits |
+| **256** | 18,432 | 36,864 | **55,296** | fits - and is what it uses |
+| 512 | 18,432 | 73,728 | **92,160** | **over the 64 KB limit** |
+
+So the dense GEMM's 30-33 TFLOP/s (55-60% of the 55 peak) is what a 64 KB-LDS tile allows, and going further means streaming the
+B operand through registers or a smaller BK - a different data flow, not a bigger tile.
+
+**That closes the last of the three levers without a precision change**: attention int8 QK remains the only one with headroom
+(~0.9 s) and it trades q from ~11-bit hi/lo fp16 down to 7-bit int8, so it is a quality decision rather than an engineering one -
+the engine's own comment says hi/lo was chosen for "FP32-level accuracy".
+
+**Final state of this line, with evidence for each limit**: prefill 1,272 tok/s = 85% of the 1,500 target (the remaining 2.2 s
+sits behind the int8-QK quality trade), decode 52.0 = 95% of the measured 55 ceiling (70 needs 306 GB/s against a measured 240),
+and the one change that landed - `kTileRows` 64 -> 96 - is quality-clean end to end and worth 9% of prefill.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
