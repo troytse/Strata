@@ -3393,6 +3393,25 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
     return __half22float2(x->ds).x * (ue4m3_scale(blk[12]) * (float) s0 + ue4m3_scale(blk[13]) * (float) s1);
 }
 
+// The PLE shape (n_in = 160, five blocks a row) leaves eleven of sixteen lanes idle in the kernel below, so it gets its own
+// form: eight lanes a row and four rows a warp, i.e. five active lanes a row and twenty a warp against five.
+template <int TY>
+__global__ void rocmfpx_family_nb8_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                          float* __restrict__ y, int nb, int bb, int n_out) {
+    const int lane = threadIdx.x & (WARP - 1);
+    const int li = lane & 7, slot = lane >> 3;            // eight lanes a row, four rows a warp
+    const int row = blockIdx.x * 4 + slot;
+    const Q81Block* xc = x + (size_t) blockIdx.y * nb;
+    float s = 0.0f;
+    if (row < n_out) {
+        const uint8_t* wr = w + (size_t) row * nb * bb;
+        for (int b = li; b < nb; b += 8) s += rocmfpx_block_dot_dp4a(wr + (size_t) b * bb, xc + b);
+    }
+#pragma unroll
+    for (int off = 4; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off, 8);
+    if (li == 0 && row < n_out) y[(size_t) blockIdx.y * n_out + row] = s;
+}
+
 // Four rows a warp: 16 lanes cover the block range, and each lane carries TWO rows, so the q8 activation block
 // is decoded once and reused against both rows - the register blocking the dedicated kernels do and the first version
 // of this kernel did not.
@@ -3457,7 +3476,10 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_rows_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104:
+        if (nb <= 8) rocmfpx_family_nb8_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
+        else rocmfpx_family_rows_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
+        break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
