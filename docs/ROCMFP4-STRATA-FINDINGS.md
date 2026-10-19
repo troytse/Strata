@@ -12098,6 +12098,32 @@ the read-only/read-write difference of the microbenchmark.
 
 **And it reopened prefill's framing correctly**: prefill is compute-bound (28% of DP4A), not memory-bound, as 8i123 established.
 
+### 8i128. Prefill is uniformly at ~30% of the int8 peak, not bottlenecked by one path
+
+Measured the per-token prefill cost at three prompt lengths:
+
+| prompt | tokens | time | tok/s | ms a token |
+| --- | --- | --- | --- | --- |
+| 1,023 | 1,023 | 2,671.2 ms | 382.97 | **2.611** |
+| 8,191 | 8,191 | 7,841.2 ms | 1,044.61 | **0.957** |
+| 18,999 | 18,999 | 16,714.4 ms | 1,136.69 | **0.880** |
+
+**The per-token cost falls with length**, so prefill is not quadratic-attention-dominated at these lengths: a linear fit gives
+**t(n) ~= 1,116 ms fixed + 0.82 ms a token**, and the fixed part is only 7% of the 19K run.
+
+**Against the compute roofline** (3.54 GFLOP a token / 14.4 TFLOP/s = **0.246 ms a token**), the measured **0.82 ms is 30%** - the
+same figure the separate expert accounting gave (28%).  In other words **every part of the prefill runs at about 30% of the DP4A
+peak**: the experts are 30% of the time and their own efficiency is 30%, and the attention/dense half is no better.  There is no
+single slow path left to fix.
+
+**And `STRATA_PF_FUSED_REPORT` confirms the delivery path**: "experts streamed 0 (0 by DMA, host 0.0 ms), resident 24576" - the
+whole expert set is resident in VRAM, which is also why decode reads from device memory at 94% of the measured 193 GB/s (8i127).
+
+**So the two sides are now stated in measured terms**: decode **94%** of its memory roofline (3.12 GB a token, 193 GB/s,
+62 tok/s ceiling); prefill **30%** of the compute roofline, uniformly, with the expert path, five ablations, the fp16 loop and
+five tile decompositions (NW_ROWS 32/64/96/128/192) all measured flat or worse.  Getting past the last 3x on prefill is a better
+GEMM (larger tiles, deeper reuse) - a different kernel, not a fix to this one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
