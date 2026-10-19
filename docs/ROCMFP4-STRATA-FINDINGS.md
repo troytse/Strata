@@ -12235,6 +12235,33 @@ could save ~2.3 s; the dense GEMM is at the fp16 peak and would need an int8 (Q6
 
 **Adopted so far: `STRATA_PF_PAD=0`** (1K -3.7%, 19K -0.4%, token-identical output).
 
+### 8i133. gfx1151: int8 WMMA is NOT faster than fp16 - and the real peak is 55, not 30
+
+Measured side by side with the same kernel shape (one 16x16x16 WMMA per lane per iteration, 2048 and 8192 blocks):
+
+| instruction | 2048 blocks | 8192 blocks |
+| --- | --- | --- |
+| `wmma_i32_16x16x16_iu8` (int8) | **53.1 TOPS** | **55.4 TOPS** |
+| `wmma_f32_16x16x16_f16` (fp16) | **54.3 TFLOPS** | **54.1 TFLOPS** |
+
+**So the int8 route buys nothing on this part** - the plan to make the dense GEMM int8 "for 2x" is dead, and the earlier 30 TFLOP/s
+figure (an engine comment for one shape) understated the hardware by ~1.8x.
+
+**Re-scored against the 55 TFLOP/s peak, the prefill blocks have much more room than 8i132 concluded:**
+
+| block | achieved | % of 55 | headroom if it reached the peak |
+| --- | --- | --- | --- |
+| experts | 16.8 TFLOP/s | **31%** | **3.7 s** |
+| attention | 18.9 TFLOP/s | **34%** | **3.1 s** |
+| dense GEMM | 25-37 TFLOP/s | 45-67% | 1.8-3.1 s |
+
+**Total 8.6 s of headroom against the 4 s that 1,500 tok/s needs, and none of it requires a different precision** - it is plain
+kernel efficiency work: the experts (the largest gap) stage weights through LDS with a convert and gather per expert, and the
+attention's int8 KV travels through fp16 WMMA fragments with a hi/lo split.
+
+**The lesson worth keeping**: two of my earlier estimates were wrong in opposite directions (the FFN width, and the peak rate),
+and both were only caught by measuring the hardware directly rather than trusting a number from a comment.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
