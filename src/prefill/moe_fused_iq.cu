@@ -1616,7 +1616,8 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         else if (g.d_type == T_Q4_0_ROCMFP4) STRATA_NW_D(T_Q4_0_ROCMFP4);
         else if (g.d_type == T_Q5_1) STRATA_NW_D(T_Q5_1);
         else if (g.d_type == T_Q8_0) STRATA_NW_D(T_Q8_0);
-        else STRATA_NW_D(T_IQ4_NL);
+        else if (g.d_type == T_Q3_0_ROCMFPX) STRATA_NW_D(T_Q3_0_ROCMFPX);   // 8i86: the WMMA down dispatch is a
+        else STRATA_NW_D(T_IQ4_NL);                                        // SECOND list; 104 was missing from it
 #undef STRATA_NW_D
         if (split_timing) {
             cudaEventRecord(te2, s);
