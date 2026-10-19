@@ -12722,6 +12722,36 @@ patch.
 **State**: `kernels/qsa_prompt_attn.cu` back at HEAD, engine rebuilt clean (md5 `c88f9f6ae8c40d0b94794c117f73a4d9`, 0 errors),
 delivered numbers unchanged (prefill 1,272 tok/s, decode 52.0).
 
+### 8i157. Halving the attention's launches changed nothing, so it is not launch-bound either
+
+8i155 concluded the missing ~5 s was the attention's 982,080 launches (982,080 x ~5 us = 4.9 s).  Tested properly: the
+per-KV-head body moved into a device lambda and the kernel took two KV heads a block, halving the launches to 491,040.
+
+**Measured: 19K 15,324.6 / 15,459.9 ms against a 15,227-15,650 baseline - no change.**  The output ids also differed, which
+would have to be explained before any timing from that build could be trusted, so it was reverted (file back at HEAD, engine
+rebuilt, md5 `c88f9f6ae8c40d0b94794c117f73a4d9`).
+
+**So the launch-count explanation is wrong too.**  What is now excluded, each by measurement:
+
+| candidate | how it was excluded |
+| --- | --- |
+| attention compute | four ablations (QK, softmax, PV, KV): <=2.5% each |
+| attention KV loads | removing them made it +4.6% |
+| attention launch count | halved, no change |
+| GDN commit | 0.0 ms (scope-guard event timing) |
+| HC up-mix | 0.93 s |
+| dense GEMM | 3.2 s |
+| experts | 3.8 s |
+| PLE | 1.0 s |
+| process startup | 1.45 s |
+
+The measured parts sum to **10.4 s of a 15.4 s prefill**, and the remaining 5 s now points at what none of those instruments
+cover: **the expert path's routing/scatter and tile building outside the fused kernel**, and the layer's glue.
+
+**The honest position**: five separate attempts to find that 5 s (three component fits, four kernel ablations, three event-timed
+paths, one launch-count halving) have all missed it; rocprof cannot attach to a workload with this many launches; and the
+delivered numbers stand at prefill **1,272 tok/s (85% of 1,500)** and decode **52.0 (95% of the 55 ceiling)**.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
