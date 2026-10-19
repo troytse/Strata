@@ -12952,6 +12952,27 @@ projections it declines are presumably the small-N/small-K ones (the hyper-conne
 
 **Neither is a tuning change; both are structural, and the trace above is the measurement that justifies them.**
 
+### 8i167. Certified state, and the two structural changes that remain
+
+**Gates on the current engine** (md5 `ebed79da63e2aea83a81e7c2a3e0053e`, the build carrying the opt-in timing and decline
+diagnostics, all off by default): `native_expert_parity --synthetic` **0 failures**, `gr_parity` **0 failures**, and a 19K run at
+15,593.5 ms prefill with sane decode.  The production numbers stand at **prefill 1,303 tok/s = 87% of 1,500** and **decode 52.0 =
+95% of the 55 ceiling**.
+
+**What remains, with the measurements that price it:**
+
+1. **An S23 (WMMA) path for BF16.**  `Gemm::f16` never declines a shape (`STRATA_PF_GEMM_DEBUG=1`: zero declines), so the 6,828
+   hipBLASLt launches are not a fallthrough - they are the **BF16** projections, which have no S23 entry (`pfg::kernel_bk64` is
+   written for `_Float16`).  The pack's FORM tensors (hc/ssm/indexer/ple, 2,932 MiB) are BF16, and the trace shows that path
+   costing `gemm_wmma_16x16_1w` 3,624 + `gemm_wmma_64x64_4w` 2,720 + hipBLASLt 6,828 launches, about 1.2 s.  Templating the S23
+   kernel on the element type (it already has a bf16 WMMA builtin in this tree) would collapse those into a few hundred.
+2. **A grid-wide expert kernel.**  `dequant_gu_kernel`, `dequant_flat...` and `swiglu_il_kernel` are each launched **11,591**
+   times for a 1K prompt - once per expert tile - and the tile count triples at 19K.  A kernel that walks the tile table on the
+   device, the way the Q2 line's "one big blob a layer" did, removes order 2 x 10^5 launches.
+
+Neither is tuning; both are structural, and both are priced by the trace in 8i165.  Together they are the remaining 13% of the
+prefill target.  The decode target (70) stays out of reach: 306 GB/s against 240 measured.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
