@@ -402,145 +402,6 @@ template <int T, int NW> __device__ __forceinline__ void load_unit(const uint8_t
 
 // The sub-block as 32 int8 (q[0..7], natural order) and its scales (s0: values 0-15, s1: 16-31).
 template <int T, int NW>
-__device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* grid, const uint32_t (&kv)[4],
-                                        uint32_t (&q)[8], float& s0, float& s1, const uint4* sgn = nullptr) {
-    if constexpr (T == T_Q4_K || T == T_Q5_K) {
-        const int ib = (int) (w[9] >> 24), sh = 4 * (ib & 1);
-        uint32_t sc, mn;
-        if (ib < 4) { sc = w[9] & 63; mn = (w[9] >> 8) & 63; }
-        else {
-            sc = ((w[9] & 0xF) | (((w[9] >> 8) & 0xC0) >> 2));   // sc[ib + 4] & 15 | (sc[ib - 4] >> 6) << 4
-            mn = (((w[9]) >> 4) & 0xF) | (((w[9] >> 16) & 0xC0) >> 2);   // sc[ib + 4] >> 4 | (sc[ib] >> 6) << 4
-        }
-#pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            q[k] = (w[k] >> sh) & 0x0F0F0F0Fu;
-            if constexpr (T == T_Q5_K) q[k] |= ((w[10 + k] >> ib) & 0x01010101u) << 4;
-        }
-        s0 = half_at(w[8]) * (float) sc;
-        s1 = -(half_at(w[8] >> 16) * (float) mn);
-    } else if constexpr (T == T_Q5_1) {
-#pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            const uint32_t lo = ((w[4] >> (4 * k)) & 0xF) * 0x00204081u, hi = ((w[4] >> (16 + 4 * k)) & 0xF) * 0x00204081u;
-            q[k] = (w[k] & 0x0F0F0F0Fu) | ((lo & 0x01010101u) << 4);
-            q[4 + k] = ((w[k] >> 4) & 0x0F0F0F0Fu) | ((hi & 0x01010101u) << 4);
-        }
-        s0 = half_at(w[5]);
-        s1 = half_at(w[5] >> 16);
-    } else if constexpr (T == T_Q8_0) {
-#pragma unroll
-        for (int k = 0; k < 8; ++k) q[k] = w[k];
-        s0 = s1 = half_at(w[8]);
-    } else if constexpr (T == T_IQ2_XXS) {
-        const uint2* g = (const uint2*) grid;
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            const uint2 e = g[(w[0] >> (8 * l)) & 255];
-#if defined(__HIPCC__)
-            signed8t(e.x, e.y, sgn[(w[1] >> (7 * l)) & 127], q[2 * l], q[2 * l + 1]);
-#else
-            signed8(e.x, e.y, unpack_ksigns(w[1] >> (7 * l)), q[2 * l], q[2 * l + 1]);
-#endif
-        }
-        s0 = s1 = half_at(w[2]) * (float) ((w[1] >> 27) | 1) * 0.125f;
-    } else if constexpr (T == T_IQ2_XS) {
-        const uint2* g = (const uint2*) grid;
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            const uint32_t c = (w[l >> 1] >> (16 * (l & 1))) & 0xFFFF;
-            const uint2 e = g[c & 511];
-#if defined(__HIPCC__)
-            signed8t(e.x, e.y, sgn[(c >> 9) & 127], q[2 * l], q[2 * l + 1]);
-#else
-            signed8(e.x, e.y, unpack_ksigns(c >> 9), q[2 * l], q[2 * l + 1]);
-#endif
-        }
-        const float d = half_at(w[2]);
-        const uint32_t sc = w[2] >> 16;
-        s0 = d * (float) (2 * (sc & 15) + 1) * 0.125f;
-        s1 = d * (float) (2 * ((sc >> 4) & 15) + 1) * 0.125f;
-    } else if constexpr (T == T_IQ2_S) {
-        const uint2* g = (const uint2*) grid;
-        const uint32_t qh = (w[2] >> 16) & 255;
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            const uint2 e = g[((w[0] >> (8 * l)) & 255) | ((qh << (8 - 2 * l)) & 0x300)];
-#if defined(__HIPCC__)
-            signed8t(e.x, e.y, sgn[(w[1] >> (8 * l)) & 255], q[2 * l], q[2 * l + 1]);
-#else
-            signed8(e.x, e.y, ((w[1] >> (8 * l)) & 255) * 0x01010101u, q[2 * l], q[2 * l + 1]);
-#endif
-        }
-        const float d = half_at(w[2]);
-        const uint32_t sc = w[2] >> 24;
-        s0 = d * (float) (2 * (sc & 15) + 1) * 0.125f;
-        s1 = d * (float) (2 * (sc >> 4) + 1) * 0.125f;
-    } else if constexpr (T == T_IQ3_XXS) {
-        const uint32_t* g = (const uint32_t*) grid;
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            const uint32_t i0 = (w[l >> 1] >> (16 * (l & 1))) & 255, i1 = (w[l >> 1] >> (16 * (l & 1) + 8)) & 255;
-#if defined(__HIPCC__)
-            signed8t(g[i0], g[i1], sgn[(w[2] >> (7 * l)) & 127], q[2 * l], q[2 * l + 1]);
-#else
-            signed8(g[i0], g[i1], unpack_ksigns(w[2] >> (7 * l)), q[2 * l], q[2 * l + 1]);
-#endif
-        }
-        s0 = s1 = half_at(w[3]) * (float) (2 * (w[2] >> 28) + 1) * 0.25f;
-    } else if constexpr (T == T_IQ3_S) {
-        const uint32_t* g = (const uint32_t*) grid;
-        const uint32_t qh = (w[3] >> 16) & 255;
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            const uint32_t i0 = (w[l >> 1] >> (16 * (l & 1))) & 255, i1 = (w[l >> 1] >> (16 * (l & 1) + 8)) & 255;
-#if defined(__HIPCC__)
-            signed8t(g[i0 | ((qh << (8 - 2 * l)) & 256)], g[i1 | ((qh << (7 - 2 * l)) & 256)],
-                     sgn[(w[2] >> (8 * l)) & 255], q[2 * l], q[2 * l + 1]);
-#else
-            signed8(g[i0 | ((qh << (8 - 2 * l)) & 256)], g[i1 | ((qh << (7 - 2 * l)) & 256)],
-                    ((w[2] >> (8 * l)) & 255) * 0x01010101u, q[2 * l], q[2 * l + 1]);
-#endif
-        }
-        s0 = s1 = half_at(w[3]) * (float) (1 + 2 * (w[3] >> 24));
-    } else if constexpr (T == T_IQ4_XS || T == T_IQ4_NL) {
-#pragma unroll
-        for (int k = 0; k < 4; ++k) table16(w[k], kv, q[k], q[4 + k]);
-        s0 = s1 = T == T_IQ4_XS ? half_at(w[4]) * (float) ((int) (w[4] >> 16) - 32) : half_at(w[4]);
-    } else if constexpr (T == T_Q4_0_ROCMFP4 || T == T_Q4_0_ROCMFP4_FAST) {
-        // The split-halves nibble: element j (0..15) is the low nibble of qs[j], element 16 + j the high nibble
-        // (rocmfpx_block_code's convention in strata/kernels/rocmfp4.hpp).  The codes are the family's signed
-        // 16-value codebook, the scales UE4M3 - one for the block (FAST), or one per 16 values.  rocmfp4_scale
-        // already returns the float the dot multiplies by.
-        // NOTE: BOTH launch paths must dispatch this type (native_w11_kernel's STRATA_NW_D chain too); missing it
-        // there silently reads the 17-byte block as IQ4_NL's 18 and decodes the whole model to zeros.
-#pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            // (findings 8dw) one hardware byte-permute per word yields both nibble groups, which is what
-            // table16 does one branch above for IQ4_NL and __byte_perm does one branch below for Q2_0 - the
-            // arithmetic codebook was the odd one out in this same function.  Bitwise: 8dt/8du's proof, and the
-            // lookup reads only bits 0-3 of each byte, so the masks the two calls needed are redundant.
-            const int2 cv = strata::kernels::rocmfp4_table_lookup((int) w[k]);
-            q[k] = (uint32_t) cv.x;
-            q[4 + k] = (uint32_t) cv.y;
-        }
-        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[4] & 0xff));
-        s1 = T == T_Q4_0_ROCMFP4_FAST ? s0 : strata::kernels::rocmfp4_scale((uint8_t) ((w[4] >> 8) & 0xff));
-    } else if constexpr (T == T_Q2_0_ROCMFPX) {
-        // 32 two-bit codes over {-4, -1, 1, 4}, two UE4M3 scales of 16 values each.
-        const int lut = 0x0401FFFC;   // little-endian bytes: -4, -1, 1, 4
-#pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            const uint32_t c = w[k >> 2] >> (8 * (k & 3));
-            uint32_t r = 0;
-#pragma unroll
-            for (int i = 0; i < 4; ++i) r |= (uint32_t) ((lut >> (8 * ((c >> (2 * i)) & 3u))) & 0xff) << (8 * i);
-            q[k] = r;
-        }
-        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[2] & 0xff));
-        s1 = strata::kernels::rocmfp4_scale((uint8_t) ((w[2] >> 8) & 0xff));
-    } else if constexpr (T == T_Q3_0_ROCMFPX) {
-        // 3-bit codes, magnitudes {0, 1, 2, 4} with bit 2 as the sign, two UE4M3 scales of 16 values each.
 // Twelve bits of the 3-bit stream (four codes) -> the four int8 values, precomputed.  The 24-bit group is two of
 // these, so a group is two loads instead of ~20 shift/mask/select steps, and a block eight loads against 8 DP4A.
 __device__ const uint32_t g_fp3_nib4_tab_pf[4096] = {
@@ -1057,6 +918,146 @@ __device__ const uint32_t g_fp3_nib4_tab_pf[4096] = {
 0xfcfcfe00u, 0xfcfcfe01u, 0xfcfcfe02u, 0xfcfcfe04u, 0xfcfcfe00u, 0xfcfcfeffu, 0xfcfcfefeu, 0xfcfcfefcu,
 0xfcfcfc00u, 0xfcfcfc01u, 0xfcfcfc02u, 0xfcfcfc04u, 0xfcfcfc00u, 0xfcfcfcffu, 0xfcfcfcfeu, 0xfcfcfcfcu
 };
+
+__device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* grid, const uint32_t (&kv)[4],
+                                        uint32_t (&q)[8], float& s0, float& s1, const uint4* sgn = nullptr) {
+    if constexpr (T == T_Q4_K || T == T_Q5_K) {
+        const int ib = (int) (w[9] >> 24), sh = 4 * (ib & 1);
+        uint32_t sc, mn;
+        if (ib < 4) { sc = w[9] & 63; mn = (w[9] >> 8) & 63; }
+        else {
+            sc = ((w[9] & 0xF) | (((w[9] >> 8) & 0xC0) >> 2));   // sc[ib + 4] & 15 | (sc[ib - 4] >> 6) << 4
+            mn = (((w[9]) >> 4) & 0xF) | (((w[9] >> 16) & 0xC0) >> 2);   // sc[ib + 4] >> 4 | (sc[ib] >> 6) << 4
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            q[k] = (w[k] >> sh) & 0x0F0F0F0Fu;
+            if constexpr (T == T_Q5_K) q[k] |= ((w[10 + k] >> ib) & 0x01010101u) << 4;
+        }
+        s0 = half_at(w[8]) * (float) sc;
+        s1 = -(half_at(w[8] >> 16) * (float) mn);
+    } else if constexpr (T == T_Q5_1) {
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const uint32_t lo = ((w[4] >> (4 * k)) & 0xF) * 0x00204081u, hi = ((w[4] >> (16 + 4 * k)) & 0xF) * 0x00204081u;
+            q[k] = (w[k] & 0x0F0F0F0Fu) | ((lo & 0x01010101u) << 4);
+            q[4 + k] = ((w[k] >> 4) & 0x0F0F0F0Fu) | ((hi & 0x01010101u) << 4);
+        }
+        s0 = half_at(w[5]);
+        s1 = half_at(w[5] >> 16);
+    } else if constexpr (T == T_Q8_0) {
+#pragma unroll
+        for (int k = 0; k < 8; ++k) q[k] = w[k];
+        s0 = s1 = half_at(w[8]);
+    } else if constexpr (T == T_IQ2_XXS) {
+        const uint2* g = (const uint2*) grid;
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint2 e = g[(w[0] >> (8 * l)) & 255];
+#if defined(__HIPCC__)
+            signed8t(e.x, e.y, sgn[(w[1] >> (7 * l)) & 127], q[2 * l], q[2 * l + 1]);
+#else
+            signed8(e.x, e.y, unpack_ksigns(w[1] >> (7 * l)), q[2 * l], q[2 * l + 1]);
+#endif
+        }
+        s0 = s1 = half_at(w[2]) * (float) ((w[1] >> 27) | 1) * 0.125f;
+    } else if constexpr (T == T_IQ2_XS) {
+        const uint2* g = (const uint2*) grid;
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint32_t c = (w[l >> 1] >> (16 * (l & 1))) & 0xFFFF;
+            const uint2 e = g[c & 511];
+#if defined(__HIPCC__)
+            signed8t(e.x, e.y, sgn[(c >> 9) & 127], q[2 * l], q[2 * l + 1]);
+#else
+            signed8(e.x, e.y, unpack_ksigns(c >> 9), q[2 * l], q[2 * l + 1]);
+#endif
+        }
+        const float d = half_at(w[2]);
+        const uint32_t sc = w[2] >> 16;
+        s0 = d * (float) (2 * (sc & 15) + 1) * 0.125f;
+        s1 = d * (float) (2 * ((sc >> 4) & 15) + 1) * 0.125f;
+    } else if constexpr (T == T_IQ2_S) {
+        const uint2* g = (const uint2*) grid;
+        const uint32_t qh = (w[2] >> 16) & 255;
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint2 e = g[((w[0] >> (8 * l)) & 255) | ((qh << (8 - 2 * l)) & 0x300)];
+#if defined(__HIPCC__)
+            signed8t(e.x, e.y, sgn[(w[1] >> (8 * l)) & 255], q[2 * l], q[2 * l + 1]);
+#else
+            signed8(e.x, e.y, ((w[1] >> (8 * l)) & 255) * 0x01010101u, q[2 * l], q[2 * l + 1]);
+#endif
+        }
+        const float d = half_at(w[2]);
+        const uint32_t sc = w[2] >> 24;
+        s0 = d * (float) (2 * (sc & 15) + 1) * 0.125f;
+        s1 = d * (float) (2 * (sc >> 4) + 1) * 0.125f;
+    } else if constexpr (T == T_IQ3_XXS) {
+        const uint32_t* g = (const uint32_t*) grid;
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint32_t i0 = (w[l >> 1] >> (16 * (l & 1))) & 255, i1 = (w[l >> 1] >> (16 * (l & 1) + 8)) & 255;
+#if defined(__HIPCC__)
+            signed8t(g[i0], g[i1], sgn[(w[2] >> (7 * l)) & 127], q[2 * l], q[2 * l + 1]);
+#else
+            signed8(g[i0], g[i1], unpack_ksigns(w[2] >> (7 * l)), q[2 * l], q[2 * l + 1]);
+#endif
+        }
+        s0 = s1 = half_at(w[3]) * (float) (2 * (w[2] >> 28) + 1) * 0.25f;
+    } else if constexpr (T == T_IQ3_S) {
+        const uint32_t* g = (const uint32_t*) grid;
+        const uint32_t qh = (w[3] >> 16) & 255;
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint32_t i0 = (w[l >> 1] >> (16 * (l & 1))) & 255, i1 = (w[l >> 1] >> (16 * (l & 1) + 8)) & 255;
+#if defined(__HIPCC__)
+            signed8t(g[i0 | ((qh << (8 - 2 * l)) & 256)], g[i1 | ((qh << (7 - 2 * l)) & 256)],
+                     sgn[(w[2] >> (8 * l)) & 255], q[2 * l], q[2 * l + 1]);
+#else
+            signed8(g[i0 | ((qh << (8 - 2 * l)) & 256)], g[i1 | ((qh << (7 - 2 * l)) & 256)],
+                    ((w[2] >> (8 * l)) & 255) * 0x01010101u, q[2 * l], q[2 * l + 1]);
+#endif
+        }
+        s0 = s1 = half_at(w[3]) * (float) (1 + 2 * (w[3] >> 24));
+    } else if constexpr (T == T_IQ4_XS || T == T_IQ4_NL) {
+#pragma unroll
+        for (int k = 0; k < 4; ++k) table16(w[k], kv, q[k], q[4 + k]);
+        s0 = s1 = T == T_IQ4_XS ? half_at(w[4]) * (float) ((int) (w[4] >> 16) - 32) : half_at(w[4]);
+    } else if constexpr (T == T_Q4_0_ROCMFP4 || T == T_Q4_0_ROCMFP4_FAST) {
+        // The split-halves nibble: element j (0..15) is the low nibble of qs[j], element 16 + j the high nibble
+        // (rocmfpx_block_code's convention in strata/kernels/rocmfp4.hpp).  The codes are the family's signed
+        // 16-value codebook, the scales UE4M3 - one for the block (FAST), or one per 16 values.  rocmfp4_scale
+        // already returns the float the dot multiplies by.
+        // NOTE: BOTH launch paths must dispatch this type (native_w11_kernel's STRATA_NW_D chain too); missing it
+        // there silently reads the 17-byte block as IQ4_NL's 18 and decodes the whole model to zeros.
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            // (findings 8dw) one hardware byte-permute per word yields both nibble groups, which is what
+            // table16 does one branch above for IQ4_NL and __byte_perm does one branch below for Q2_0 - the
+            // arithmetic codebook was the odd one out in this same function.  Bitwise: 8dt/8du's proof, and the
+            // lookup reads only bits 0-3 of each byte, so the masks the two calls needed are redundant.
+            const int2 cv = strata::kernels::rocmfp4_table_lookup((int) w[k]);
+            q[k] = (uint32_t) cv.x;
+            q[4 + k] = (uint32_t) cv.y;
+        }
+        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[4] & 0xff));
+        s1 = T == T_Q4_0_ROCMFP4_FAST ? s0 : strata::kernels::rocmfp4_scale((uint8_t) ((w[4] >> 8) & 0xff));
+    } else if constexpr (T == T_Q2_0_ROCMFPX) {
+        // 32 two-bit codes over {-4, -1, 1, 4}, two UE4M3 scales of 16 values each.
+        const int lut = 0x0401FFFC;   // little-endian bytes: -4, -1, 1, 4
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t c = w[k >> 2] >> (8 * (k & 3));
+            uint32_t r = 0;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) r |= (uint32_t) ((lut >> (8 * ((c >> (2 * i)) & 3u))) & 0xff) << (8 * i);
+            q[k] = r;
+        }
+        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[2] & 0xff));
+        s1 = strata::kernels::rocmfp4_scale((uint8_t) ((w[2] >> 8) & 0xff));
+    } else if constexpr (T == T_Q3_0_ROCMFPX) {
+        // 3-bit codes, magnitudes {0, 1, 2, 4} with bit 2 as the sign, two UE4M3 scales of 16 values each.
 
         uint8_t b[12];
 #pragma unroll
