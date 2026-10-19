@@ -11993,6 +11993,27 @@ measured 16.67 s = **28%**, so **3.5x of theoretical headroom remains there** an
 **This is the physical statement the objective asked for**: decode is *proven* at its limit with measurement (95%, ceiling
 60 tok/s), and prefill's remaining 3.5x is a compute-side restructure, not a bandwidth question.
 
+### 8i124. The fp16 gate/up loop is flat too, and my earlier "occupancy" test was invalid
+
+The kernel's own comment offers an fp16 form of the gate/up inner loop ("1.33-1.54x the int8 loop" in the context it was
+measured, opt-in as `STRATA_PF_FUSED_F16`, not byte-identical by construction).  Measured here:
+
+| `STRATA_PF_FUSED_F16` | prefill | gate/up | down |
+| --- | --- | --- | --- |
+| 0 (int8 loop) | **1,131.61** | 3,263.7 ms | 1,856.6 ms |
+| 1 (fp16 loop) | 1,120.79 | 3,221.0 ms | 1,856.6 ms |
+
+**Flat (within noise, and prefill slightly worse)** - so that route is closed for this pack too.
+
+**And a correction to 8i116's occupancy test**: `constexpr int NFB = (GU ? 1280 : 2560) / NW_ROWS;` with `NW_ROWS` a
+compile-time 128 means **the gate/up has ten work items and the down twenty**, and `STRATA_PF_FUSED_TILE` does **not** change
+that - so the TILE=64 run that "excluded occupancy" was measuring something else.  **The 2x work-item asymmetry is still
+untested**, and it is the natural explanation for a 1.7x time difference between two halves that do the same MAC count.
+
+**So the next concrete action on prefill is a compile-time split of `NW_ROWS` for the GU path** (128 -> 64 gives it the down's
+twenty work items) - a tile-decomposition change inside the fused kernel, not a knob.  It is the last identified lever with a
+mechanism.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
