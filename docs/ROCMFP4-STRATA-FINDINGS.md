@@ -12680,6 +12680,29 @@ everything measured directly did.
 expert tiles above 96 (LDS), the PLE's second (SSD), lowering the dense to Q4_0 (a regression: slower kernel path plus a third
 of the expert residency), and the HC up-mix two-tile split (no gain, indexing unproven).
 
+### 8i155. The missing 5 s is the attention's LAUNCH COUNT - 982,080 launches a prefill, not its work
+
+The GDN commit was the last suspect and it is not it: instrumented with a scope guard (`STRATA_PF_GDN_TIMING=1`) it prints
+**0.0 ms over 1 call**.  So the priced pieces are experts 3.8 s, dense GEMM 3.2 s, HC up-mix 0.93 s, PLE 1.0 s, GDN ~0, startup
+1.45 s = 10.4 s of the 15.4 s measured, and ~5 s remains.
+
+**The attention's own ablations (8i150) are the answer**: removing the q.k WMMAs, the exp2 chain, the p.v WMMAs and *all* KV loads
+each changed the prefill by at most +2.5% (and removing the KV made it slower), i.e. **none of the kernel's work is the cost** -
+but the launches are still there.  The kernel is launched once per (q position, KV head):
+
+```
+19,000 q  x  20 KV heads  x  48 layers  =  982,080 launches a prefill
+982,080  x  ~5 us of launch/teardown  ~=  4.9 s
+```
+
+which matches the unattributed 5.0 s to within the noise. **The attention is launch-bound, not compute- or bandwidth-bound** -
+and that also explains why the fallback kernel was 3.44 s *slower* despite doing the same arithmetic: its launch structure differs.
+
+**The fix is therefore structural and cheap to state: fewer launches.**  `blockIdx.y` is the KV head today; having one block own
+several KV heads (or several q positions) divides the launch count directly.  At 4 KV heads a block the launches drop to 245,520
+and, if the model holds, the prefill loses ~3.7 s of its 15.4 - i.e. **~2,180 tok/s against the 1,500 target**, with the
+arithmetic unchanged (the same per-cell work, just fewer blocks) so the quality gate should be a formality.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 

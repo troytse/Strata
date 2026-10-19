@@ -1016,9 +1016,47 @@ void gdn_conv_commit(float* history, const float* qkv, int channels, const int32
     check("gdn_conv_commit");
 }
 
+namespace {
+// STRATA_PF_GDN_TIMING=1: GPU-event timing of the GDN commit, printed at exit.
+struct GdnTiming {
+    bool on = false;
+    cudaEvent_t a{}, b{};
+    long calls = 0;
+    double total = 0.0;
+    GdnTiming() {
+        const char* v = std::getenv("STRATA_PF_GDN_TIMING");
+        on = v != nullptr && v[0] != '0' && v[0] != '\0';
+        if (!on) return;
+        cudaEventCreate(&a); cudaEventCreate(&b);
+        std::atexit([] {
+            auto& g = inst();
+            std::fprintf(stderr, "prefill gdn timing: %.1f ms (%ld calls)\n", g.total, g.calls);
+        });
+    }
+    static GdnTiming& inst() { static GdnTiming g; return g; }
+    void begin(void* st) { if (on) { cudaEventRecord(a, reinterpret_cast<cudaStream_t>(st)); ++calls; } }
+    void end(void* st) {
+        if (!on) return;
+        cudaEventRecord(b, reinterpret_cast<cudaStream_t>(st));
+        cudaEventSynchronize(b);
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, a, b);
+        total += (double) ms;
+    }
+};
+struct GdnScope {                       // covers every return path
+    void* st_;
+    explicit GdnScope(void* st) : st_(st) { GdnTiming::inst().begin(st_); }
+    ~GdnScope() { GdnTiming::inst().end(st_); }
+    GdnScope(const GdnScope&) = delete;
+    GdnScope& operator=(const GdnScope&) = delete;
+};
+}  // namespace
+
 bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, const float* qkv, int64_t qkv_stride,
                        const float* h, int64_t h_stride, const float* gate, const float* beta, int64_t gb_stride,
                        int conv_channels, int h_k, int h_v, int n_max, int n_layers, const int32_t* n_keep, void* stream) {
+    GdnScope gdn_scope(stream);
     // the per-layer commit's kernel choice (gdn_step_norm_multi below): only its state-only kernel is batched here
     static const bool per_layer = [] {
         const char* sp = std::getenv("STRATA_GDN_SPLIT");
