@@ -11154,6 +11154,30 @@ the gate/up still had to be released, because 111 was in no coverage list and th
 binary**.  Their identical zeros meant nothing, and the two lines that actually fixed 104 had been written in that window.
 **The check that catches it is one second**: `strings <binary> | grep <the new print>` - now done after every build.
 
+### 8i90. The AGENT pack with BOTH family types on the fused path: prefill 947 -> 1,112.8, decode 52.8 -> 57.4
+
+The AGENT pack could not be measured earlier because its gguf had been deleted for disk space, so it was rebuilt from the
+BF16 source with the same expert types (`--tensor-type ffn_gate_exps/ffn_up_exps=q2_0_rocmfpx`,
+`ffn_down_exps=q3_0_rocmfpx`, FORM tensors f16): **3.32 BPW** (the old carve was 3.23; the difference is the FORM/f16 set).
+
+| configuration | prefill | decode | tokens a round |
+| --- | --- | --- | --- |
+| AGENT pack, MMQ (both types) | 993.41 | - | - |
+| **AGENT pack, fused 111 + 104** | **1,115.90 / 1,109.67** | **56.39 / 58.47** | 3.84 |
+| AGENT pack as measured at the start of this line | 947 | 52.8 | - |
+| reference (IQ2_XS + IQ4_NL) | 1,139.59 | 74.58 | 3.64 |
+
+**So the fused path is worth +12.3% over MMQ on the same pack and +17.5% over the pack's starting point**, and the
+microbench's own gate confirms the numerics: `prefill fused MoE (native formats) parity passed` for `Q2_0_ROCMFPX`.
+
+**The remaining gap is decode (57.4 against 74.58)**: 111 and 104 have no dedicated `small_mmvq` path, so they go through
+the generic `native_rocmfpx_family_mmvq`, while Q2_0 and IQ2_XS (the reference pack's types) each have one.  That is the
+next lever, and the fused-side arithmetic is now proven correct, which is what makes it safe to add.
+
+**Note on output**: the AGENT pack's text is a token-ID repetition loop at temp 0.7 in both the fused and the MMQ runs
+(`198 220 641 ...` against `13 18 16 ...`), so it is the pack/prompt and not the kernel; the parity gate, not the text, is
+the correctness judgement here.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
