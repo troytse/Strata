@@ -11201,6 +11201,31 @@ is launch and reduction overhead rather than the multiply.
 **That is the next lever and it is a real kernel**, not a flag: a family-typed variant of the dedicated shape (four rows a
 warp, `kqs` indexing, one scale pair per 32-value block).
 
+### 8i92. The rows kernel changed nothing - and the decode path splits, which explains why two optimisations moved it 2%
+
+Four rows a warp for the family types: **58.90 / 58.79 decode** against 59.00 / 58.55 before - **no change**.  So neither the
+inner dot (8i91, +2.4%) nor the launch/reduction geometry is the decode bottleneck.
+
+**And the dispatch explains why only a small part could ever have responded**: `native_mmvq` sends **111 to
+`native_q2_0_rocmfpx_mmvq`** (its own function) and **104 to `native_rocmfpx_family_mmvq`** (where both of my changes live).
+So two of the four expert GEMVs a token touches were never affected by either change.
+
+| AGENT pack | prefill | decode | ms a round |
+| --- | --- | --- | --- |
+| generic family kernel | 1,115.90 / 1,109.67 | 56.39 / 58.47 | 67 |
+| + DP4A inner dot | 1,101.66 / 1,090.37 | 59.00 / 58.55 | 65 |
+| + four rows a warp | 1,105.68 / 1,100.72 | 58.90 / 58.79 | 65 |
+| **reference pack (IQ2_XS + IQ4_NL)** | 1,139.59 | **74.58** | **48.8** |
+
+**Position**: **prefill 1,105.7 against the 1,139.59 target = -3.0%**, **decode 58.8 against 74.58 = -21%**, and the decode gap
+is now known *not* to be in the parts changed so far.  The next diagnostic is to split the per-token expert time between the
+111 wrapper and the 104 family path (the engine's own `pt.mark` phases or a per-type timing), rather than optimising either
+blindly - which is exactly what the last two rounds did.
+
+**Everything else this line established stands**: the AGENT pack's own types are on the fused prefill path (8i88, 8i89,
+8i90: 947 -> 1,112.8, +17.5%), its numerics pass the engine's parity gate for `Q2_0_ROCMFPX`, acceptance is 1.000, and the
+104/111 arithmetic is bit-exact against ggml (8i74).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
