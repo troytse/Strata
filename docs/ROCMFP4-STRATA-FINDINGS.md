@@ -11056,6 +11056,25 @@ native pack), which is zeros.
 else on the 104 route has now been eliminated by measurement rather than by argument (8i74 arithmetic, 8i76 the decode
 side, 8i77 the FPX3 localisation, 8i78 scales, 8i79 K16, 8i81 wf/WR, 8i83 both `put` sites, 8i84/85 the gate).
 
+### 8i86. Why no instrument ever fired: `experts_native` takes an early-returning branch, and the prints are in the other one
+
+Two facts line up and explain the whole "no instrument fires" puzzle:
+
+1. `prefill.cpp:1032` only routes a layer to the fused path when **MMQ does not fit**: `if (!mmq::fits(gt,1280) ||
+   !mmq::fits(dt,N)) { p.fallback = true; if (on && lay.native && fused::native_supported(gt,dt)) { p.fo[l] = 1; ... } }`.
+   The gate line **did** print, and it is emitted from inside `native_supported` - so `native_supported` was reached
+   through that very line, and the fused path **was** selected.
+2. `experts_native` has **two bodies**: a `#if STRATA_NAT_WMMA` block that does the work and **returns early**, and only
+   after it the `launch()` switch with my prints.  The WMMA block is the one gfx1151 takes.
+
+**So every instrument I added sat in code that the gfx11 build never executes**, which is why five separate prints all
+produced zero lines while the behaviour changed - and it also means 8i82's "wrong kernel" and 8i84/8i85's "gate/dispatch"
+readings were chasing an artefact of where I put the prints, not the bug.
+
+**Where to look next, precisely**: the `#if STRATA_NAT_WMMA` body of `experts_native` - that is the code that runs for this
+pack, that calls `native_w11_kernel` (or its sibling), and that must be the source of the zeros.  One print at its top (and
+one after its kernel launch) will show whether it runs and what it launches.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
