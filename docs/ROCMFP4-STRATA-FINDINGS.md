@@ -12466,6 +12466,28 @@ type and a verified requantizer round-trip - an integration task, not a repack.
 actually landed stands: `kTileRows` 64 -> 96 (expert phase -28%, prefill +9%) and `WCH` 32 -> 64 in the attention (a further
 -4.7% at 19K), for **prefill 1,272 tok/s = 85%** of the 1,500 target.
 
+### 8i146. The Q6_K -> Q4_0 dense candidate ran, and is a regression - rejected
+
+The requantizer finally produced a correct 92.6 GB GGUF (1239 tensors, 385 at Q4_0, `token_embd` untouched, every shape
+verified) and a matching pack whose index rows are field-identical to the original's. The engine loaded it and reported the
+dense at **2,328.75 MiB against 2,932.03** - the predicted 603 MiB per-token reduction.
+
+**It is slower, not faster:**
+
+| | original | Q4_0 candidate | |
+| --- | --- | --- | --- |
+| decode, 300 tokens | 58.2 CLI / 52 server | **51.2 / 49.1** | **-12%** |
+| prefill 19K | 15,390 ms (1,234 tok/s) | **16,600 ms (1,144)** | **-7.8%, over the 5% limit** |
+| expert cache resident | 24,576 | **16,924** | **-31%** |
+
+Two structural causes: **the dense projections' Q4_0 kernel path is slower than the tuned Q6_K one** (20% fewer bytes, 12%
+slower), and **the expert cache lost a third of its residency** (24,576 -> 16,924), which costs decode on its own.
+
+So the pack stays as it is, rejected under the long-context rule rather than kept as a curiosity. The candidate GGUF and its
+pack were deleted (92 GB + 1.5 GB); the original pack and GGUF were never touched. What stays is `tools/dense_requant.py` and
+the two library facts it produced: the Q4_0 `raw_shape` convention (`reversed(shape[1:]) + [row bytes]`), and that 1-D tensors
+cannot use it because the reader counts a single dim as elements.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
