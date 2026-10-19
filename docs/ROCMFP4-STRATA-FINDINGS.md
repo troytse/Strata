@@ -12168,6 +12168,42 @@ answers right.
 **Practical conclusion for the owner's "quality first" boundary**: keep Q4 as the production pack; the Q2 AGENT work stands as an
 engine demonstration (prefill ~1.14 k tok/s, decode at 94% of the memory roofline) that the quantisation cannot safely use.
 
+### 8i131. Q4 line: the ceilings measured two ways, and what that says about 70 / 1,500
+
+**Bandwidth**, measured with two access patterns on gfx1151 (bw5):
+
+| pattern | GB/s |
+| --- | --- |
+| one 6 GiB sequential read-only stream (8,192 / 32,768 blocks) | **238.2 / 239.5** |
+| the expert pattern: 480 x 2.53 MiB blobs, 8 / 32 / 128 blocks a blob | **232.1 / 237.4 / 239.3** |
+
+So the machine delivers **~240 GB/s** however the weights are laid out - a blob walk is not slower than a stream.  (The earlier
+193 GB/s was a read+write kernel; the read-only figure is the right one for a GEMV.)
+
+**The per-token bytes, from the engine's own log rather than a GGUF estimate** (`/tmp/strata-q4dev.log`): "496 native projection
+matrices, **2932.03 MiB** of weights" plus the token embedding mmap'ed separately, and the routed experts 10 of 512:
+
+| per token | |
+| --- | --- |
+| dense (the 496 native matrices) | **2.86 GiB** |
+| experts (10/512 of 62.11 GiB) | **1.21 GiB** |
+| **total** | **4.07 GiB = 4.37 GB** |
+
+**At 240 GB/s that is a 55 tok/s ceiling, and the measured 52.0 is 95% of it.**
+
+**So the goal's decode 70 needs 70 x 4.37 GB = 306 GB/s** - 28% above what the machine measures and 19% above the LPDDR5X
+theoretical 256 GB/s.  **It is not reachable with this pack**: the bytes are fixed (the pack and the routing are locked) and the
+bandwidth is measured two ways.  What *is* worth recording is that the earlier "118% of roofline" was my byte count being 12%
+high, not the machine exceeding its bandwidth.
+
+**Prefill is the side with room**: the floor is 67.2 TFLOP against the engine's measured 14.4 TFLOP/s DP4A rate = 4.67 s for 19K
+tokens = 0.246 ms a token (4,070 tok/s).  The current 1,087-1,140 is 27-28% of that, so **1,500 (37%) is a plausible target** and
+the work is in the 69% of prefill that is not the routed experts.
+
+**Also recorded**: the expert cache hit rate is the decode lever.  At 12,288 slots the log shows **72.0% / 64.9% / 74.4% hits** and
+decode falls to 20-28 tok/s; at 24,576 (all 48x512 experts) it is 100% and decode is 52.  Residency, not bandwidth, is what that
+2x was about.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
