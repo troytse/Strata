@@ -11615,6 +11615,25 @@ the same pack across kernel versions, and the +12.9% from the tables is a real k
 comparable with a model that is not looping, and "decode >= 74.58" was set from a reference window where that pack was
 producing varied text.
 
+### 8i109. With the drafting dynamics taken out, the two packs cost the same per token
+
+The standard regime's acceptance difference makes tok/s hard to read, so the same pair was measured with the lightest drafting
+the CLI allows (`--spec 2 --mtp-max-t 0 --lookup-chain 0`; the t/r still came out 3.69 and 2.52, so this is "less drafting",
+not "none"):
+
+| pack | decode | t/r | acceptance | ms a token |
+| --- | --- | --- | --- | --- |
+| AGENT (111 + 104) | 63.93 | 3.69 | 1.000 | **15.6** |
+| reference (IQ2_XS + IQ4_NL) | 65.57 | 2.52 | 0.904 | **15.2** |
+
+**So on per-token cost the two packs are 2.6% apart**, where at the start of this line the AGENT pack was 16.9 ms against
+15.0 (13%).  The decode kernel work therefore closed essentially all of the *kernel* gap; what remains in the standard
+regime's tok/s is the **drafting dynamics**, which are a property of the pack (its looping text gives acceptance 1.000 and a
+different tokens-a-round) rather than of the GEMV kernels.
+
+**Combined with 8i108 that is the honest end state of the decode side**: kernels at parity, prefill above its bar
+(1,143 against 1,139.59), and the remaining tok/s difference driven by a 3.32 BPW pack that loops at temp 0.7.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
