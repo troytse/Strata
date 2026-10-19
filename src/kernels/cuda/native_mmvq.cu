@@ -2821,10 +2821,8 @@ __device__ __forceinline__ void rocmfpx_fp3_codes8(const uint8_t* b, int& lo, in
     uint32_t l = 0, h = 0;
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
-        // magnitudes {0,1,2,4} = 1 << (m3 - 1) for m3 = 1..3, and 0 for m3 = 0: branchless, where the old form was a
-        // three-way select per code (32 of them a block).
         const uint32_t m3 = c[i] & 3u;
-        const uint32_t mag = m3 == 0u ? 0u : (1u << (m3 - 1u));
+        const uint32_t mag = m3 == 0u ? 0u : m3 == 1u ? 1u : m3 == 2u ? 2u : 4u;
         const uint32_t v = (c[i] & 4u) ? (0u - mag) : mag;
         if (i < 4) l |= (v & 0xffu) << (8 * i); else h |= (v & 0xffu) << (8 * (i - 4));
     }
