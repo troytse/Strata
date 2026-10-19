@@ -11470,6 +11470,30 @@ Reverted; the lesson is that this kernel's access pattern was already coalesced.
 unpack plus codebook lookups per block), not in how rows, lanes or blocks are distributed - and measuring that needs the
 per-kernel timing the CLI does not expose (`STRATA_SPLIT_TIMING` and `STRATA_DECODE_TIMING` report phases, not kernels).
 
+### 8i102. The implementation change the parameter sweeps could not reach: a 12-bit table for the 3-bit unpack, +10%
+
+The owner's rule (now AGENTS.md §5.9) is that parameter tuning is an entry-level tool and, once it stops moving, the code
+itself is the target.  It was exactly right here.
+
+**What the inner loop was doing**: for each of four 3-byte groups a block, `rocmfpx_fp3_codes8` ran eight iterations of
+shift / mask / three-way select to turn 24 bits into eight int8 codes - about 160 operations a block **against eight DP4A**.
+The unpack, not the multiply, was the cost.
+
+**What replaced it**: the 24-bit group is two independent 12-bit halves of four codes each, so one 4096-entry table of
+packed uint32 (16 KB, L1-resident) serves both - **eight loads a block** instead of ~160 operations.
+
+| AGENT pack, temp 0.7 | decode | acceptance |
+| --- | --- | --- |
+| before the table (rows kernel, arithmetic unpack) | 60.31 / 60.21 / 60.97 | 1.000 |
+| **with the 12-bit half tables** | **66.32** | **1.000** |
+
+**+10% from one implementation change**, against +3.9% from six kernel shapes, six tile/occupancy settings, the
+multi-column layout and three cache sizes combined - and it lands the AGENT pack at the reference pack's own decode
+(~66.5 in the same window) while its acceptance stays perfect.
+
+**One wrong first attempt, worth recording**: the first table used a 12-bit key for the whole 24-bit group, so it collapsed
+codes 4-7 onto codes 0-3 (acceptance fell to 0.216).  A group needs two 12-bit lookups, not one.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
