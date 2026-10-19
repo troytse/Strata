@@ -12771,6 +12771,25 @@ priced 10.4 s of the 15.4 s and no more.
 fused kernel** - the only per-layer work that none of the event timers cover (the fused kernel's own `fused split` starts after
 the gather).  Instrumenting that is the next concrete step.
 
+### 8i159. CORRECTION: the attention is ONE launch a layer, not 982,080 - 8i155's premise was wrong
+
+8i155 counted `19,000 q x 20 KV heads x 48 layers = 982,080 launches` and concluded the attention was launch-bound.  **That
+count is wrong**: the attention kernel is launched **once per layer** with a two-dimensional grid `dim3(nb, n_head_kv)`, so the
+prefill makes **~48 launches of it**, not 982,080.  The 982,080 is the number of *blocks*, and blocks are not launches.
+
+**This invalidates 8i155 and explains 8i157's null result**: halving the block count (two KV heads a block) could not have helped
+a cost that was never per-launch.  The two findings cancel out and the honest statement is that the ~5 s of GPU idle is
+**still unattributed**, with the launch theory withdrawn.
+
+**What the total launch count really is**: roughly one kernel per layer per step - order 10^3, not 10^6 - so at even 25 us a
+launch that is tens of milliseconds, not seconds.  The 5 s therefore sits either in per-kernel ramp/drain on a serialized
+stream or in host work between launches (the layer loop in `prefill.cpp`), and pinning it needs host-side `std::chrono` timers
+inside that loop - which is the next concrete step and has not been done.
+
+**The lesson, again**: three times in this line a number was inferred rather than measured (attention 4.7 s, HC 5 s, 982,080
+launches) and all three were wrong.  The measurements that held are the direct ones: the `fused split` expert timings, the
+GEMM's 3.2 s, the up-mix's 0.93 s, the PLE's 1.0 s, and the launch *grid* sizes.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
