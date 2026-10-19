@@ -1566,7 +1566,11 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         // with -DSTRATA_W_LB=8 is far worse still (2749-2802 ms): that cap, not ALIAS, is what spills.
         const bool occ_gu = g.gu_type == T_IQ2_XXS || g.gu_type == T_IQ2_XS || g.gu_type == T_IQ2_S ||
                             g.gu_type == T_IQ3_XXS || g.gu_type == T_IQ3_S || g.gu_type == T_IQ4_XS;
-        const bool occ_d = g.d_type == T_Q2_0 || g.d_type == T_Q8_0 || g.d_type == T_IQ4_NL;
+        // 8i87: this list is what decides whether the down is launched at all - a type missing from it makes
+        // the whole expert contribution zero, which is what 104 was doing.
+        const bool occ_d = g.d_type == T_Q2_0 || g.d_type == T_Q8_0 || g.d_type == T_IQ4_NL ||
+                            g.d_type == T_Q3_0_ROCMFPX || g.d_type == T_Q4_0_ROCMFP4 ||
+                            g.d_type == T_Q4_0_ROCMFP4_FAST;
 #endif
         if (d.w12 && (reinterpret_cast<uintptr_t>(dm) & 15) != 0) {   // gfx12's down store: two float4 per lane
             std::fprintf(stderr, "prefill fused experts (native): the down rows (%p) must be 16-byte aligned\n", (void*) dm);
