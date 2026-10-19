@@ -12262,6 +12262,20 @@ attention's int8 KV travels through fp16 WMMA fragments with a hi/lo split.
 **The lesson worth keeping**: two of my earlier estimates were wrong in opposite directions (the FFN width, and the peak rate),
 and both were only caught by measuring the hardware directly rather than trusting a number from a comment.
 
+### 8i134. Measurement noise is +-3%, and the expert kernel's gap is the stage count
+
+**Noise first, because it invalidates weak claims**: the same Q4 19K prefill measured 16,697 / 16,760 / 16,840 / 17,168 ms across
+runs - **+-3%**.  Any A/B difference below that is noise, so every arm from here on is three repetitions and a median; the
+sub-1% verdicts recorded earlier in this line (the -0.4% and -0.7% ones) should be read as flat.
+
+**Dense GEMM BK**: `STRATA_PF_BK64=1` (the default) against `=0` (the BK32 kernel): 17,167.8 vs 17,629.9 ms at 19K (+2.7% for
+BK32) and 3,106.2 vs 3,359.9 at 1K (+8.2%), so the default is right and was left alone.
+
+**The expert kernel's 31% has a structural explanation**: gate/up has K = 2560, i.e. **40 stages of 64 values with a
+`__syncthreads` in each**, while down has K = 640, i.e. **10 stages**.  Measured: gate/up **15.6 TFLOP/s**, down **19.9** - the
+stage/barrier count accounts for most of the 22% difference.  Doubling BK to 128 would halve the stage count (LDS 20 KB -> 40 KB,
+still inside the 64 KB budget) for an estimated ~1 s, and that is the next structural change to try.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
