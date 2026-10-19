@@ -26,6 +26,9 @@
 
 #ifndef STRATA_ABL_CONV
 #define STRATA_ABL_CONV 0
+#endif
+#ifndef STRATA_ABL_EXP
+#define STRATA_ABL_EXP 0
 #endif   // the ROCmFPX family's codebook and UE4M3 scale (the down experts)
 
 #include <cuda_fp16.h>
@@ -1324,7 +1327,7 @@ native_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_
 #pragma unroll
                     for (int i = 0; i < 4; ++i) {
                         const float gt = acc[i][n][c], up = acc[i][n][2 + c];
-                        h[i] = gt / (1.0f + __expf(-gt)) * up;
+                        h[i] = (STRATA_ABL_EXP ? gt : gt / (1.0f + __expf(-gt))) * up;
                         am = fmaxf(am, fabsf(h[i]));
                     }
 #pragma unroll
@@ -1736,14 +1739,14 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #pragma unroll
                         for (int j = 0; j < 4; ++j) {
                             const float gt = acc[mt][nt][2 * j], up = acc[mt][nt][2 * j + 1];
-                            hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + 4 * hi + j] = gt / (1.0f + __expf(-gt)) * up;
+                            hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + 4 * hi + j] = (STRATA_ABL_EXP ? gt : gt / (1.0f + __expf(-gt))) * up;
                         }
 #else
 #pragma unroll
                         for (int i = 0; i < 8; ++i) {
                             const float up = __shfl_xor_sync(0xffffffffu, acc[mt][nt][i], 16);
                             const float gt = acc[mt][nt][i];
-                            if (hi == 0) hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + i] = gt / (1.0f + __expf(-gt)) * up;
+                            if (hi == 0) hs[32 * wn + 16 * nt + l16][16 * wm + 8 * mt + i] = (STRATA_ABL_EXP ? gt : gt / (1.0f + __expf(-gt))) * up;
                         }
 #endif
                     }
