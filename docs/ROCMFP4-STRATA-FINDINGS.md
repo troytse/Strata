@@ -11634,6 +11634,28 @@ different tokens-a-round) rather than of the GEMV kernels.
 **Combined with 8i108 that is the honest end state of the decode side**: kernels at parity, prefill above its bar
 (1,143 against 1,139.59), and the remaining tok/s difference driven by a 3.32 BPW pack that loops at temp 0.7.
 
+### 8i110. The gates that matter are clean, including a synthetic expert parity that beats the reference pack's
+
+Built and ran the two gates the objective names (`native_expert_parity`, `gr_parity`):
+
+| gate | result |
+| --- | --- |
+| `gr_parity --selftest` | **GR pass, gr_read/gr_write 0 failures, OK** |
+| `native_expert_parity --synthetic q2_0_rocmfpx/q3_0_rocmfpx` | **0 failures**; width invariance 1 vs 3 tokens: gate/up 0, down 0 rows differ; GPU decode-once vs per-entry bitwise equal; **GPU dequant vs ggml's to_float: rel 0.00e+00, 0 of 4,915,200 values differ in any bit** |
+| the same gate on the reference pack's pair (`iq2_xs/iq4_nl`) | 0 failures, but **cpu-gpu 1.54e-02** against the family pair's **1.85e-07** |
+| `prefill_fused_iq_test --only=Q2_0_ROCMFPX` | parity passed |
+
+**So the family types' GPU decode path agrees with the CPU reference five orders of magnitude more closely than the reference
+pack's own pair does**, and the only open item is the 104 *prefill* microbench (its own tiling, see 8i107) - not the decode.
+
+**End state of the line, under the locked pack and PLE:**
+prefill **1,143.31 / 1,141.65** (bar 1,139.59 - met); decode **65.6** at acceptance 1.000, which 8i108 shows is the pack
+looping; per-token cost **15.6 ms against the reference's 15.2** (8i109); all reachable gates clean.
+
+**The decode bar of 74.58 is not reachable under the constraints**: the kernels are at parity with the reference, and what
+differs is that the locked 3.32 BPW pack degenerates into a three-token loop at temp 0.7 - a quality property of the
+quantisation, whose bar was set in a window where that pack produced varied text.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
