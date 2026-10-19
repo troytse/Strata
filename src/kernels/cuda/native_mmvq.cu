@@ -2858,7 +2858,11 @@ __global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const 
     const uint8_t* wa = (r0 + 0 < n_out) ? w + (size_t) (r0 + 0) * nb * bb : nullptr;
     const uint8_t* wb = (r0 + 1 < n_out) ? w + (size_t) (r0 + 1) * nb * bb : nullptr;
     float sa = 0.0f, sb = 0.0f;
-    for (int b = li; b < nb; b += 16) {
+    // A CONTIGUOUS range a lane (8i101): with `b = li; b += 16` consecutive lanes read addresses 224 bytes apart, so the
+    // 16 lanes of a row touch a 3.5 KB spread with no coalescing.  Slicing the row instead makes neighbouring lanes read
+    // neighbouring bytes.
+    const int b0 = li * nb / 16, b1 = (li + 1) * nb / 16;
+    for (int b = b0; b < b1; ++b) {
         const Q81Block* xb = xc + b;
         if (wa) sa += rocmfpx_block_dot_dp4a(wa + (size_t) b * bb, xb);
         if (wb) sb += rocmfpx_block_dot_dp4a(wb + (size_t) b * bb, xb);
