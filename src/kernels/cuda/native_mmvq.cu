@@ -2844,12 +2844,13 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
 
 // Two rows a warp, 16 lanes each: the down is 640 values = 20 blocks a row, so a 32-lane warp would idle 12 lanes.
 // Measured in 8i93 at acceptance 1.000 (it serves the PLE too, which is itself this type).
-template <int TY>
+template <int TY, int WARPS_PER_BLOCK = 4>
 __global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                            float* __restrict__ y, int nb, int bb, int n_out) {
-    const int lane = threadIdx.x;
+    const int lane = threadIdx.x & (WARP - 1);
+    const int warp = threadIdx.x / WARP;
     const int li = lane & 15, slot = lane >> 4;
-    const int row = blockIdx.x * 2 + slot;
+    const int row = (blockIdx.x * WARPS_PER_BLOCK + warp) * 2 + slot;
     const Q81Block* xc = x + (size_t) blockIdx.y * nb;
     float s = 0.0f;
     if (row < n_out) {
@@ -2895,7 +2896,7 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_rows_kernel<104><<<dim3((n_out + 1) / 2, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_rows_kernel<104, 4><<<dim3((n_out + 7) / 8, (unsigned) ncols), 4 * WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
