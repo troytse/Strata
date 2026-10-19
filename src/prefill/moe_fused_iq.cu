@@ -1414,7 +1414,10 @@ typedef int nw_i8 __attribute__((ext_vector_type(8)));
 // NW_ROWS is 128.  Halving it (to halve the weight-buffer LDS) is not available: the ALIAS instantiation's
 // static_assert wants kTileRows * 65 * 4 <= 2 * NW_ROWS * WLD, and 2 * 64 * 80 = 10240 < 64 * 260.  So the LDS
 // budget can only be moved from inside the tile shape, not from the row count alone.
-constexpr int NW_ROWS = 128;
+#ifndef STRATA_NW_ROWS
+#define STRATA_NW_ROWS 128
+#endif
+constexpr int NW_ROWS = STRATA_NW_ROWS;
 constexpr int NW_THREADS = 256;
 
 // one A / B fragment: gfx11 16 int8 per lane (uint4), gfx12 8 (uint2)
