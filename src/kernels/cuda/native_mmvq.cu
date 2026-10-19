@@ -3478,6 +3478,37 @@ __global__ void rocmfpx_family_nb8_kernel(const uint8_t* __restrict__ w, const Q
     if (li == 0 && row < n_out) y[(size_t) blockIdx.y * n_out + row] = s;
 }
 
+// The 2-bit expert GEMV: the same row shape as the 3-bit kernel below.  small_mmvq's geometry wants n_in/32 >= BPI (128),
+// so for an expert row (640 in, twenty blocks) it degenerates to four rows a block with twenty active threads; sixteen
+// lanes a row and four rows a lane keeps a warp busy.
+template <int TY>
+__global__ void q2fpx_rows_kernel(const Q2FpxBlock* __restrict__ w, const Q81Block* __restrict__ x,
+                                  float* __restrict__ y, int nb, int n_out) {
+    const int lane = threadIdx.x & (WARP - 1);
+    const int li = lane & 15, slot = lane >> 4;
+    const int r0 = blockIdx.x * 8 + 4 * slot;
+    const Q81Block* xc = x + (size_t) blockIdx.y * nb;
+    const Q2FpxBlock* wr[4];
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+    for (int r = 0; r < 4; ++r) wr[r] = (r0 + r < n_out) ? w + (size_t) (r0 + r) * nb : nullptr;
+    for (int b = li; b < nb; b += 16) {
+        const Q81Block* xb = xc + b;
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+            if (wr[r]) acc[r] += q2fpx_block_dot(reinterpret_cast<const uint8_t*>(wr[r] + b), xb, g_q2fpx_lut);
+    }
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+#pragma unroll
+        for (int off = 8; off > 0; off >>= 1) acc[r] += __shfl_down_sync(0xffffffffu, acc[r], off, 16);
+    if (li == 0) {
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+            if (wr[r]) y[(size_t) blockIdx.y * n_out + r0 + r] = acc[r];
+    }
+}
+
 // Eight rows a warp: 16 lanes cover the block range and each lane carries FOUR rows, so an activation block is decoded
 // once and reused four times (the register blocking the dedicated kernels do; the first version did two rows a lane).
 template <int TY>
@@ -3604,6 +3635,13 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
+    if (n_in <= 1024) {   // an expert row (640): the row kernel, the geometry small_mmvq cannot shape for
+        const int nb = n_in / 32;
+        q2fpx_rows_kernel<111><<<dim3((n_out + 7) / 8, (unsigned) ncols), WARP, 0, (cudaStream_t) stream>>>(
+            static_cast<const Q2FpxBlock*>(weights), static_cast<const Q81Block*>(x_q8_1), y, nb, n_out);
+        launch_check();
+        return;
+    }
     small_mmvq<Q2FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
