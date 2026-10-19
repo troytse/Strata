@@ -12204,6 +12204,37 @@ the work is in the 69% of prefill that is not the routed experts.
 decode falls to 20-28 tok/s; at 24,576 (all 48x512 experts) it is 100% and decode is 52.  Residency, not bandwidth, is what that
 2x was about.
 
+### 8i132. Q4 prefill: the components and the knobs that do nothing
+
+Measured at 19K tokens (16.7 s, 1,137 tok/s) and 1K (3.14 s), each arm re-run on the same build:
+
+| component | @19K | floor | note |
+| --- | --- | --- | --- |
+| process/graph startup inside the prefill timer | ~1.45 s | - | not kernel work |
+| dense fp16 GEMM (S23) | ~5.6 s | 4.7 s (141 TFLOP / 30 TFLOP/s) | at the fp16 peak |
+| experts (Q4_K gate/up 3,827 + Q4_0 down 1,500) | ~5.3 s | ~3.2 s | |
+| attention (int8-KV, fp16 WMMA) | ~4.7 s | ~1.5 s | the one with room |
+| PLE gather | ~1.0 s | - | |
+
+**Knobs measured, all flat or worse** (1K and 19K both reported):
+
+| knob | 19K | 1K | verdict |
+| --- | --- | --- | --- |
+| baseline | 16,759.6 | 3,186.4 | - |
+| **`STRATA_PF_PAD=0`** | **16,697.1 (-0.4%)** | **3,068.1 (-3.7%)** | **adopted; output token-identical** |
+| `STRATA_PF_GEMM=0` | 25,171.4 (+50%) | 4,006.6 | the fp16 GEMM is essential |
+| `STRATA_HIP_WMMA=0` (attention fallback) | 20,134.7 (+21%) | 3,445.7 | the WMMA attention is worth 3.4 s |
+| `--ple-io ram` | 16,500.4 | - | flat (PLE 1,087 vs 1,027 ms) |
+| `--ple-inflight 1024 --ple-row-cache 4194304` | 16,569.2 | - | flat (PLE 1,055 ms) |
+| `STRATA_PA_FAST=1` (SPLIT=false attention) | 16,963.0 (+0.7%) | 3,211.5 | flat |
+
+**So the PLE is not I/O bound (three io modes, same time) and the attention's own switch is not the lever.** The remaining ~2.5 s
+needed to reach 1,500 tok/s has to come from a kernel rewrite: the attention moves its int8 KV through **fp16 WMMA with a
+hi/lo split** (the kernel's own comment), so a true int8 (`iu8`) WMMA version halves both the WMMA count and the KV bytes and
+could save ~2.3 s; the dense GEMM is at the fp16 peak and would need an int8 (Q6_K -> int8 is lossless) kernel for its 2x.
+
+**Adopted so far: `STRATA_PF_PAD=0`** (1K -3.7%, 19K -0.4%, token-identical output).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
