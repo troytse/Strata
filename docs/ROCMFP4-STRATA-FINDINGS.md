@@ -12391,6 +12391,22 @@ the engine's own comment says hi/lo was chosen for "FP32-level accuracy".
 sits behind the int8-QK quality trade), decode 52.0 = 95% of the measured 55 ceiling (70 needs 306 GB/s against a measured 240),
 and the one change that landed - `kTileRows` 64 -> 96 - is quality-clean end to end and worth 9% of prefill.
 
+### 8i141. Why int8 QK would buy nothing: halving the QK WMMAs changed nothing
+
+The attention kernel's QK loop does two fp16 WMMAs per (cell-tile, k-tile) - `wmma_f16(qh[kk], b, s)` and, when `SPLIT` is
+true, `wmma_f16(ql[kk], b, s)`.  `SPLIT=false` is therefore **half the QK WMMA work**, and it was measured earlier in this line:
+`STRATA_PA_FAST=1` gave **16,963.0 ms against 16,840.0** - i.e. **0.7% slower**, inside the noise.
+
+**So the attention is not bound by its QK matrix work at all.**  Converting q to int8 (one iu8 WMMA instead of two fp16 ones) can
+therefore save nothing, and the ~0.9 s I had pencilled in for it does not exist.  That settles the last open lever on evidence
+rather than on a quality judgement - and it means the kernel's 4.7 s is spent in the per-cell epilogue: for every score cell the
+four int8 scale groups' partials are written to shared memory (`S.part[warp][row][cell]`), re-read, multiplied by four different
+K scales and summed, then exp'd.  At 19K tokens that is ~1.7e11 cells through that path per prefill.
+
+**Which leaves the line here, all with measurements**: prefill **1,272 tok/s = 85%** of 1,500, and the only remaining path to the
+target is restructuring the attention epilogue (accumulate the four groups' scaled partials in registers before shared memory) -
+a data-flow rewrite, not a tuning or precision choice.  decode **52.0 = 95%** of the 55 ceiling.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
