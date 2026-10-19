@@ -12752,6 +12752,25 @@ cover: **the expert path's routing/scatter and tile building outside the fused k
 paths, one launch-count halving) have all missed it; rocprof cannot attach to a workload with this many launches; and the
 delivered numbers stand at prefill **1,272 tok/s (85% of 1,500)** and decode **52.0 (95% of the 55 ceiling)**.
 
+### 8i158. Both profilers are closed: rocprof-compute replays, rocprofv3 cannot keep up with the dispatch rate
+
+`rocprofv3` turns out to be in the image after all (it just needs `PATH=/opt/rocm/core-10.0/bin`), and it is the tracing
+profiler rather than the replaying one - so it should have been the answer.  It is not:
+
+| tool | mode | result |
+| --- | --- | --- |
+| `rocprof-compute` | counter replay, one pass per launch | times out ("101 kernels still active"), and also with `--kernel prompt_attn_wmma_kernel` on a 1K prompt |
+| `rocprofv3 --kernel-trace --output-format csv` | pure tracing, no replay | **killed at 600 s on a 1K prompt (rc=124)** |
+
+A 1K prompt already dispatches ~20,000 kernels (1,023 q x 20 KV heads, plus every per-layer kernel), and 19K dispatches 982,080
+in the attention alone.  Neither profiler can carry that, so **attribution here has to come from instrumentation, not from a
+profiler** - which is what the `STRATA_PF_*_TIMING` hooks and the `STRATA_PA_ABL_*` ablations were for, and that is why they
+priced 10.4 s of the 15.4 s and no more.
+
+**The one untested hypothesis left** for the remaining ~5 s: the expert path's **routing and scatter/tile building outside the
+fused kernel** - the only per-layer work that none of the event timers cover (the fused kernel's own `fused split` starts after
+the gather).  Instrumenting that is the next concrete step.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
