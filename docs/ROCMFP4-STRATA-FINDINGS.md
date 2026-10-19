@@ -12124,6 +12124,27 @@ whole expert set is resident in VRAM, which is also why decode reads from device
 five tile decompositions (NW_ROWS 32/64/96/128/192) all measured flat or worse.  Getting past the last 3x on prefill is a better
 GEMM (larger tiles, deeper reuse) - a different kernel, not a fix to this one.
 
+### 8i129. The last structural fact: the non-expert half is F16, which the locked pack fixes
+
+The non-expert tensors of the AGENT pack, by type:
+
+| type | count | what |
+| --- | --- | --- |
+| F32 | 388 | norms, biases, the 1-D scaling vectors |
+| **F16** | **365** | **the attention / dense projections** |
+| Q2_0_ROCMFPX | 164 | the shared expert's gate/up |
+| Q3_0_ROCMFPX | 136 | the shared expert's down |
+| BF16 | 24 | the router |
+
+**So the ~70% of prefill time that is not the routed experts runs its matmuls in F16**, whose peak is a fraction of the int8 DP4A
+rate - and the objective locks the pack, so "run the attention in int8" is not available without re-quantising (and that would
+change quality, which the owner's boundary forbids).
+
+**That completes the enumeration.**  Decode is at 94% of a measured 193 GB/s memory roofline; prefill is at ~30% of the int8 peak
+uniformly, with the expert half at 30% (five ablations, the fp16 inner loop and NW_ROWS 32/64/96/128/192 all flat), the attention
+half in F16 by pack design, and no single path left whose efficiency could be raised without changing the pack or writing a
+different GEMM engine.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
