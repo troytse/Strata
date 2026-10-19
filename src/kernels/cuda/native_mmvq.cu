@@ -2754,13 +2754,41 @@ void q8_0_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x,
         native_mmvq_multi_kernel<F, NCOLS, WARPS, 1, false, true><<<unsigned(2 * n_out), threads, 0, s>>>(w1, x, y1, n_in, n_out, w2, y2);
 }
 
+// The 2-bit family type's pair form: gate and up share one activation, so the pair kernel reads it once.  Reuses the
+// generic multi-column kernel (which already takes a second matrix and output) with the 2-bit traits.
+template <int NCOLS>
+void q2fpx_pair_launch(const Q2FpxBlock* w1, const Q2FpxBlock* w2, const Q81Block* x, float* y1, float* y2,
+                       int n_in, int n_out, cudaStream_t s) {
+    using F = SmallTraits<Q2FpxBlock, 2>;
+    const dim3 threads(WARP, WARPS);
+    native_mmvq_multi_kernel<F, NCOLS, WARPS, 1, false, true><<<unsigned(2 * n_out), threads, 0, s>>>(w1, x, y1, n_in, n_out, w2, y2);
+}
+
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream) {
     using F = SmallTraits<Q80Block, 8>;
     // only where both calls would run native_mmvq_multi_kernel<F, ncols, WARPS, 1> (exact layout, not packed)
-    if (ggml_type != 8 || !g_multi_exact || ncols < 2 || ncols > 8 || n_out <= 0 || n_in <= 0 || n_in % 32 != 0 ||
-        n_in / F::DIV < F::BPI || !w1 || !w2 || !x_q8_1 || !y1 || !y2 || !stream)
+    if ((ggml_type != 8 && ggml_type != 111) || !g_multi_exact || ncols < 2 || ncols > 8 || n_out <= 0 || n_in <= 0 ||
+        n_in % 32 != 0 || n_in / F::DIV < F::BPI || !w1 || !w2 || !x_q8_1 || !y1 || !y2 || !stream)
         return false;
+    if (ggml_type == 111) {   // the family's 2-bit form: same geometry, its own traits
+        if (n_in / SmallTraits<Q2FpxBlock, 2>::DIV < SmallTraits<Q2FpxBlock, 2>::BPI) return false;
+        const auto* a = static_cast<const Q2FpxBlock*>(w1);
+        const auto* b = static_cast<const Q2FpxBlock*>(w2);
+        const auto* x = static_cast<const Q81Block*>(x_q8_1);
+        const auto s2 = static_cast<cudaStream_t>(stream);
+        switch (ncols) {
+            case 2: q2fpx_pair_launch<2>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            case 3: q2fpx_pair_launch<3>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            case 4: q2fpx_pair_launch<4>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            case 5: q2fpx_pair_launch<5>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            case 6: q2fpx_pair_launch<6>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            case 7: q2fpx_pair_launch<7>(a, b, x, y1, y2, n_in, n_out, s2); break;
+            default: q2fpx_pair_launch<8>(a, b, x, y1, y2, n_in, n_out, s2); break;
+        }
+        launch_check();
+        return true;
+    }
     const auto& reg = q8_packed_registry();
     if (reg.count(w1) || reg.count(w2)) return false;
     const auto* a = static_cast<const Q80Block*>(w1);
