@@ -11852,6 +11852,31 @@ the multi-column fusion (+8.5%), and the prefill convert tables (+1.3%, which to
 edited a dozen times and patch anchors no longer match), then act on what it shows - the loop body is small enough that four
 `clock64()` samples for block 0 thread 0 are enough to attribute wait / convert / mma / epilogue.
 
+### 8i119. Five ablations narrow the gate/up half's 1.7x to the WMMA/LDS pipeline itself
+
+The gate/up half of the fused prefill costs ~3,180 ms against the down half's ~1,840 ms for the same 2,560 rows of 640 wide
+weights (gate and up are two 1,280-row matrices, so the row count and the MAC count both match the down's).  Five compile-time
+ablations, each measured with `STRATA_PF_SPLIT_TIMING`, all came back **flat**:
+
+| ablation | gate/up | verdict |
+| --- | --- | --- |
+| baseline (real 2-bit table decode) | 3,179-3,180 ms | - |
+| **trivial decode** (constant `q`) | **3,182 ms** | the convert costs nothing |
+| **no SwiGLU exp** (`gt*up`) | **3,221 ms** | the transcendental costs nothing |
+| **gate only** (`wrow` always offset 0) | **3,310 ms** | the interleaved matrix read costs nothing |
+| **no `hs` LDS store** | **3,259 ms** | the epilogue's computed-index store costs nothing |
+| (from 8i116) **TILE=64**, doubling the work items | 3,244 ms | occupancy costs nothing |
+
+**So the whole 1.7x sits in what is left: the cp.async loads, the LDS staging of the weight tiles, and the WMMA issue** - the
+pipeline itself, where the two halves differ only in the tile's shape (a 2-bit/10-byte block against a 3-bit/14-byte one) and in
+how many mma steps a 640-wide B-tile takes.  That is a restructure of the mma path, not a local edit, and it is where a fresh
+session should look first: the same five ablations over a *clean* copy of `moe_fused_iq.cu`, plus a `clock64` phase timer at the
+cp_wait / LDS / mma boundaries.
+
+**Method note that saved the session**: these ablations are compile-time flags (`STRATA_ABL_CONV`, `STRATA_ABL_EXP`,
+`STRATA_ABL_GU1`, `STRATA_ABL_HS`, all defaulting to 0) built with `-DSTRATA_ABL_*=1` through `CMAKE_CXX_FLAGS`, so the normal
+binary is unaffected and each measurement is one rebuild away.  Values are wrong under ablation and the runs are timing-only.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
