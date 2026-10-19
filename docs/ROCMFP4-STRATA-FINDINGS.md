@@ -11104,6 +11104,35 @@ IQ4_NL pack (1,139.59 / 74.58, 4.5-bit down), which is untouched by any of this.
 **Engine tree note**: the 104 work is behind `STRATA_PF_FUSED_FPX3` (inert by default), the decode entry is reverted, and
 three 104 comments/entries were added to the WMMA path (dispatch, `occ_d`) that are harmless while the flag is off.
 
+### 8i88. The 104 fused down WORKS - two lines were needed, and four rounds of "refutations" were testing a stale tree
+
+**The fix is two lines**, both of which had been written in earlier rounds and neither of which had ever reached the
+build:
+
+1. `STRATA_NW_D(T_Q3_0_ROCMFPX)` in the gfx11 `STRATA_NW_D` chain (the dispatch that actually launches), and
+2. `g.d_type == T_Q3_0_ROCMFPX` in **`occ_d`** (`moe_fused_iq.cu:1569`), whose `if (occ_d)` gates the launch itself.
+
+With both in place the instrument fires and the model produces text:
+
+    pfx: experts_native entered e0=0 e1=128 n=189990 gu=17 d=104
+    pfw: enter gu=17 d=104 occ_gu=1 occ_d=1
+    pfw: launched (down 104)
+    output:  783 4322 25 5920 ...            <- normal text
+
+| configuration | prefill | decode |
+| --- | --- | --- |
+| 104 down on **MMQ** | 982 | - |
+| **104 down on the fused path (now)** | **1,108.49 / 1,098.45** | 56.28 / 56.10 |
+
+**So the fused path is worth +12% on a 3-bit down**, and the decode arithmetic was correct all along (8i74's bit-exact check
+was right; the PLE corruption of 8i71 was a *separate* defect in the decode-side entry, not in this decode).
+
+**The process failure that cost four rounds**: my `git bundle` base was not the container's real HEAD, so four commits
+(8i84-8i87's fixes) never arrived.  Every experiment in rounds 64-68 ran the *same* stale binary, so their identical
+"zeros" results were meaningless - and I treated them as refutations.  **The rule this repository already documents
+("bundle from the container's actual HEAD") is the one that was violated, and the check that would have caught it -
+`strings` on the binary for the new print - takes one second.**  Both are now done every time.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
