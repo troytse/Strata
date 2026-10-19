@@ -12334,6 +12334,21 @@ just in the CLI's noisier one.
 headroom left (attention ~1.7 s at 34% of peak, experts ~0.8 s now that the tile is 96, dense ~0.9 s at 84%) - enough, but only
 if each of the three is worked.
 
+### 8i138. The PLE second is SSD random-read bound, not a kernel problem - so it is not addressable
+
+`PleTable::gather_batch` (`src/kernels/ngram.cpp:530`) is **host-side**: a reader pulls 16 rows of 320 B per token out of the
+20.9 GB mmap'ed table and decodes them on the CPU.  The arithmetic matches the measurement exactly: 19K tokens x 16 heads x
+320 B = **95 MB read in 1,017 ms = 93 MB/s**, which is SSD random-read speed, not DRAM.
+
+That also explains why `--ple-io ram` and `--ple-inflight 1024 --ple-row-cache 4194304` were both flat: 20.9 GB does not fit in
+the ~25 GB the host can actually allocate (it would thrash), and n-gram row numbers are random, so the row cache has no
+locality to exploit.  The kernel's own comment says the same thing ("a cold 27 GB table at ~0.2-1 ms a fault is minutes with no
+progress mark").
+
+**So the PLE's ~1 s cannot be removed with this table and this machine** - and since the PLE file is locked, it is off the table
+for the 1,500 target.  The addressable headroom is now: attention ~1.7 s (34% of peak), experts ~0.8 s (tile at the LDS limit),
+dense ~0.9 s (84% of the fp16 peak) = 3.4 s against the 2.2 s still needed.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
