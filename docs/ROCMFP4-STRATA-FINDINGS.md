@@ -11751,6 +11751,27 @@ codebook, columns of a verify window sharing one weight read), and the gates tha
 (`native_expert_parity` 0 failures with GPU-vs-CPU 1.85e-07, `gr_parity` OK).  And one caution for anyone measuring here:
 **`--temperature` alone does nothing; `--seed` is what turns sampling on** (8i113).
 
+### 8i115. Three packs in the same sampling regime - and the production "Q4" is mostly Q6_K/Q8_0
+
+Same regime (`--seed 42`, temp 0.7, MTP on), interleaved, 400 tokens:
+
+| pack | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| **AGENT (111 + 104, 3.32 BPW)** | 1,137.78 | **58.79** | **0.908** |
+| reference (IQ2_XS + IQ4_NL, 3.46 BPW) | 1,148.26 | 56.95 | 0.771 |
+| **production `ROCmFP4-FAST-v2-ple16`** | 1,130.20 | **39.76** | 0.603 |
+
+**So the AGENT pack is 47.8% faster than the production pack at decode, and its acceptance is far better (0.908 against 0.603)** -
+and the earlier "Q4 = 43.4 tok/s" figure was another greedy reading (the same pack gives 39.76 with sampling on).
+
+**But the production pack is not really a 4-bit pack**: its 1,239 tensors are **Q6_K 520, F32 388, Q8_0 144, Q4_K 96,
+Q4_0_ROCMFP4_FAST only 50, Q3_0_ROCMFPX 16, BF16 24, F16 1**.  Its expert weights are 6.6- and 8-bit where the AGENT pack's are
+2.5 and 3.5, so its decode reads far more bytes per token.
+
+**That is the honest framing of the AGENT pack's win**: it is 48% faster at decode because it is much smaller per expert, not
+because its kernels beat the production ones - and that is exactly the quality-for-speed trade the owner's "quality first"
+boundary is about.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
