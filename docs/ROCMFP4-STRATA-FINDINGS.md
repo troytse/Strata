@@ -12517,6 +12517,21 @@ target**; decode **52.0 tok/s** = **95% of the measured 55 ceiling**, with 70 ne
 attributing it needs a profiler this environment does not have (no rocprof in the build container). Everything else is at 79-95%
 of a measured floor.
 
+### 8i148. Decode has no residency lever left either: the production config is 100% resident
+
+The production configuration (`--expert-cache 24576 --expert-cache-per-layer`) gives 24,576/48 = **512 slots a layer, exactly
+this model's expert count**, and the engine log for it prints "expert cache 24576 slots" and **no hit-rate line at all** - that
+line only appears when the cache is smaller than the working set (the half-size runs showed 72.0 / 64.9 / 74.4%). So the routed
+experts are all resident, every lookup hits, and decode's 52.0 tok/s is at the bandwidth ceiling by construction rather than
+missing anything.
+
+That closes the last decode question: the ceiling is 55 at 4.07 GiB a token against 240 GB/s, the measured 52 is 95% of it, and
+the only way past it is fewer bytes per token - which the Q4_0 candidate tried and lost (8i146: the dense's Q4_0 kernel path is
+slower and it also cost a third of the residency).
+
+**So the line stands as 8i147 recorded it.** The remaining work is the attention's overlap gap (4.7 s against a ~3.0 s composite
+floor), and attributing that needs rocprof, which this container does not have.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
