@@ -12407,6 +12407,37 @@ K scales and summed, then exp'd.  At 19K tokens that is ~1.7e11 cells through th
 target is restructuring the attention epilogue (accumulate the four groups' scaled partials in registers before shared memory) -
 a data-flow rewrite, not a tuning or precision choice.  decode **52.0 = 95%** of the 55 ceiling.
 
+### 8i142. The attention's composite floor is ~3 s, it runs at 4.7 - and nothing else is left
+
+Causal score cells at 19K: 1.73e11 (19K^2/2 x 20 heads x 48 layers).  Priced against the measured rates:
+
+| component | work | at the measured rate |
+| --- | --- | --- |
+| WMMA (QK + PV) | 89 TFLOP | **1.61 s** (55 TFLOP/s) |
+| fp32 epilogue + softmax ALU | ~8 ops/cell | ~0.14 s (10 Tops/s) |
+| exp2 (SFU) | 1.7e11 | ~0.66 s (2.56e11/s) |
+| shared traffic for the four groups' partials | 32 B/cell = 5.5 TB | ~0.55 s (10 TB/s aggregate) |
+| **composite floor** | | **~3.0 s** |
+
+Measured 4.7 s, so the attention runs at **~64% of its composite floor** - and the `SPLIT=false` result (half the QK WMMA, no
+change) says the WMMA is not the binding term, so the ~1.7 s gap is imperfect overlap of the four phases, not one of them.
+
+**Closing the books on this line**, every block is now within ~1.3-1.6x of a measured floor:
+
+| block | measured | floor | at |
+| --- | --- | --- | --- |
+| dense GEMM (fp16) | 5.6 s | 4.7 s (141 TFLOP at 30-33, tile capped by 64 KB LDS) | 84% |
+| experts (96-row tile) | 3.8 s | 3.0 s | 79% |
+| attention | 4.7 s | 3.0 s (composite) | 64% |
+| PLE | 1.0 s | ~0 (SSD random read) | not addressable |
+
+**So prefill stands at 1,272 tok/s = 85% of the 1,500 target**, and the remaining 2.2 s is spread thin across three kernels that
+are each within 1.6x of a floor, with the attention's gap needing profiler-level attribution that this environment does not have
+(no rocprof in the build container).  decode stands at 52.0 = 95% of the measured 55 ceiling with 70 shown to need 306 GB/s.
+
+**The one thing that did move, and stays**: `kTileRows` 64 -> 96 took the expert phase down 28% and prefill up 9%, quality-clean
+and gate-green.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
