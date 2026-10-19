@@ -10964,6 +10964,29 @@ starting point for a session with fresh context.
 zero kernel change); the literal 3-bit-down route is worth a further +27% prefill (982 -> 1,243) and is one
 "is `put` even called" check away.
 
+### 8i82. ROOT CAUSE: the 104 code went into the wrong kernel - `launch` dispatches `native_kernel`, not `native_w11_kernel`
+
+With the debug print made unconditional (no `__device__` symbol), it still produced **zero lines** - which can only mean
+**the down launch's `WT` is not `T_Q3_0_ROCMFPX` at all**.  And that is exactly right:
+
+    template <int T, bool GU> void launch(...) {
+        if (ww == 4) native_kernel<T, GU, 4><<<...>>>(...);
+        else         native_kernel<T, GU, 2><<<...>>>(...);
+    }
+
+**`launch` runs `native_kernel` (the round-1 kernel), while every 104 addition - `load_unit`, `convert`, `per16`, `put` -
+was made in `native_w11_kernel`** (the later gfx11-matrix-core kernel).  The 104 down therefore fell through
+`native_kernel`'s type chain to its final `else`, which is Q2_0's decoder - **and decoding 14-byte 3-bit blocks as Q2_0 is
+exactly what produces zeros.**
+
+**That explains every symptom at once**: zeros rather than garbage (the wrong decoder reads the scale bytes as codes and
+the layout mismatch zeroes the product), why forcing the scales (8i78) and `K16` (8i79) changed nothing (neither branch
+is in the executed kernel), and why the arithmetic harness (8i74) was bit-exact (it tested the formula, which was never
+reached).
+
+**The fix is to add the same four pieces to `native_kernel`** - the kernel that actually runs this dispatch - or to point
+the dispatch at `native_w11_kernel`.  The former is the smaller, safer change.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
