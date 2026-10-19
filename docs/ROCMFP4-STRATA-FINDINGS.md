@@ -11900,6 +11900,42 @@ touched) and ran everything:
 baseline is reproducible.  The open work is the restructure named in 8i119 (the gate/up half's WMMA/LDS pipeline) for prefill and
 the launch schedule for decode.
 
+### 8i121. Decode is PCIe-bound, not kernel-bound: 24,576 per-run expert copies of 1.66 MiB
+
+**The largest structural finding of this line.**  `AMD_LOG_LEVEL=3` over a 20-token decode (15 rounds) counts:
+
+| | total | per round | per token |
+| --- | --- | --- | --- |
+| kernel launches | 14,712 | ~980 | ~378 |
+| **hipMemcpy / hipMemset** | **52,646** | **~3,510** | **~1,355** |
+| of which **host->device** | **25,713** | ~1,714 | ~660 |
+
+**And the sizes say exactly what they are:**
+
+| calls | size | what |
+| --- | --- | --- |
+| **24,576** | **1,740,800 B (1.66 MiB)** | **the expert blob** - 96 layers x 256 experts, i.e. *every expert's weights copied across PCIe* |
+| 192 | 3,481,600 B | two blobs |
+| the rest | small | router, PLE indices, sampling |
+
+**Total host->device traffic: 47.57 GB for that run, i.e. ~3.2 GB a round and ~1.2 GB a token.**  At the machine's measured
+82.7 GB/s PCIe that is **14.5 ms a token, against a 17 ms token** - so the decode loop is almost entirely PCIe, and the GEMV
+kernels I have been optimising all line run on weights that just crossed the bus.
+
+**Why**: with `--mmap-experts` the expert weights live in the mmap'ed pack (host RAM) and are staged to the device as they are
+needed, per token.  The engine has a resident alternative - `ArenaExpertSource`, a 42.78 GB device arena - but it is **opt-in and
+unavailable on this box as configured**: `MAP_HUGETLB unavailable (needed 20,401 2 MiB pages, vm.nr_hugepages=0); using 4 KB
+pages`, after which the arena fill had not completed within a 30-minute window.
+
+**So the single biggest decode lever is not a kernel at all**: make the experts resident.  Concretely, either
+- set `vm.nr_hugepages` to ~20,401 on the host so the arena reserves with huge pages (a host sysctl, outside the container), or
+- make the 4 KB-page fallback usable (its fill is what did not finish), or
+- keep the weights device-resident some other way and read the activations against them.
+
+**That reframes the roofline table of 8i116**: decode's "1.4% of compute" was never a kernel-efficiency figure, it is what a
+PCIe-starved loop looks like.  With the experts resident the same kernels would read from HBM and the 1,089 tok/s bandwidth
+roofline becomes the relevant one again.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
