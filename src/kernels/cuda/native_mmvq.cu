@@ -3450,32 +3450,34 @@ __global__ void rocmfpx_family_nb8_kernel(const uint8_t* __restrict__ w, const Q
     if (li == 0 && row < n_out) y[(size_t) blockIdx.y * n_out + row] = s;
 }
 
-// Four rows a warp: 16 lanes cover the block range, and each lane carries TWO rows, so the q8 activation block
-// is decoded once and reused against both rows - the register blocking the dedicated kernels do and the first version
-// of this kernel did not.
+// Eight rows a warp: 16 lanes cover the block range and each lane carries FOUR rows, so an activation block is decoded
+// once and reused four times (the register blocking the dedicated kernels do; the first version did two rows a lane).
 template <int TY>
 __global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                            float* __restrict__ y, int nb, int bb, int n_out) {
     const int lane = threadIdx.x & (WARP - 1);
-    const int li = lane & 15, slot = lane >> 4;          // slot 0: rows r0, r0+1; slot 1: rows r0+2, r0+3
-    const int r0 = blockIdx.x * 4 + 2 * slot;
+    const int li = lane & 15, slot = lane >> 4;          // slot 0: rows r0..r0+3, slot 1: r0+4..r0+7
+    const int r0 = blockIdx.x * 8 + 4 * slot;
     const Q81Block* xc = x + (size_t) blockIdx.y * nb;
-    const uint8_t* wa = (r0 + 0 < n_out) ? w + (size_t) (r0 + 0) * nb * bb : nullptr;
-    const uint8_t* wb = (r0 + 1 < n_out) ? w + (size_t) (r0 + 1) * nb * bb : nullptr;
-    float sa = 0.0f, sb = 0.0f;
+    const uint8_t* wr[4];
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+    for (int r = 0; r < 4; ++r) wr[r] = (r0 + r < n_out) ? w + (size_t) (r0 + r) * nb * bb : nullptr;
     for (int b = li; b < nb; b += 16) {
         const Q81Block* xb = xc + b;
-        if (wa) sa += rocmfpx_block_dot_dp4a(wa + (size_t) b * bb, xb);
-        if (wb) sb += rocmfpx_block_dot_dp4a(wb + (size_t) b * bb, xb);
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+            if (wr[r]) acc[r] += rocmfpx_block_dot_dp4a(wr[r] + (size_t) b * bb, xb);
     }
 #pragma unroll
-    for (int off = 8; off > 0; off >>= 1) {
-        sa += __shfl_down_sync(0xffffffffu, sa, off, 16);
-        sb += __shfl_down_sync(0xffffffffu, sb, off, 16);
+    for (int r = 0; r < 4; ++r) {
+#pragma unroll
+        for (int off = 8; off > 0; off >>= 1) acc[r] += __shfl_down_sync(0xffffffffu, acc[r], off, 16);
     }
     if (li == 0) {
-        if (wa) y[(size_t) blockIdx.y * n_out + r0 + 0] = sa;
-        if (wb) y[(size_t) blockIdx.y * n_out + r0 + 1] = sb;
+#pragma unroll
+        for (int r = 0; r < 4; ++r)
+            if (wr[r]) y[(size_t) blockIdx.y * n_out + r0 + r] = acc[r];
     }
 }
 
@@ -3516,7 +3518,7 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 104:
         if (nb <= 8) rocmfpx_family_nb8_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
-        else rocmfpx_family_rows_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
+        else rocmfpx_family_rows_kernel<104><<<dim3((n_out + 7) / 8, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out);
         break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
