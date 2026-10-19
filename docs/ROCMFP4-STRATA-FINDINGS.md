@@ -11382,6 +11382,32 @@ experiment from 8i91-8i95 is reverted, and the known-good `native_mmvq.cu` is in
 **What remains, in order**: finish the Q8_0 PLE (about three hours of streaming at 1.7M rows a minute), verify it by the
 acceptance rate, then re-enable the 104 decode fast path - which is only safe once the PLE no longer shares type 104.
 
+### 8i99. The Q8_0 PLE is built and the engine runs it - and it is a net loss on speed
+
+The streaming build finished (320,001,536 rows, **50.7 GiB**), after two header bugs of mine: `n_tensors` was written as 0
+(the comment said "patched later" and it never was), and `general.architecture` has to be **`strata-ple`**, not `qwen3` - the
+engine exits silently otherwise, with no message.  Both fixed by rewriting the 160-byte header (the data was always good).
+
+Reference pack, same flags, only the PLE swapped:
+
+| PLE | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| 104 (Q3_0_ROCMFPX, 20.9 GiB) | **1,158.67** | **75.18** | 0.963 |
+| **Q8_0 (50.7 GiB)** | **1,139.56** | **56.31** | **0.748** |
+
+**Prefill: -1.65%, exactly the ~1.4% predicted** (the PLE gather reads 2.4x the bytes; at 19K tokens x 320 rows that is
+~1.0 GB against ~0.43 GB).  **Decode: -25%, and not from bandwidth** - at 400 tokens the PLE reads only ~21 MB.  It is the
+**acceptance rate: 0.963 -> 0.748**, so the drafter agrees less and the round yields fewer tokens.  In other words the Q8
+PLE is not a free quality upgrade: at 8-bit the per-layer embeddings change the model's logits enough to hurt MTP.
+
+**So the Q8 PLE's only remaining justification is the one it was built for**: with the PLE off type 104, a 104 *decode* fast
+path can no longer corrupt the embeddings - and that path is what has to recover 20%+ of decode.  **The experiment to run is
+Q8 PLE + the 104 small path together**, comparing against 75.18; alone, the Q8 PLE loses.
+
+**Artefacts**: `/tmp/qwen38-ple-q8-v2.gguf` (50.7 GiB, parses and runs), the earlier broken-header copies
+(`qwen38-ple-q8.gguf`, `-fixed.gguf`) can be deleted, and the 104 PLE remains the default at
+`/models/Qwen3.8-Flash-Next/qwen38-ple.gguf`.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
