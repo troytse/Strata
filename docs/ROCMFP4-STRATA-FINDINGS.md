@@ -11299,6 +11299,33 @@ against the experts' 640) rather than on the type, or the PLE has to keep the ge
 against 74.58 (-21%) and needs that shape-gated kernel, which is where a fresh session should start - **not** by changing the
 104 path outright, which is what cost these three rounds.
 
+### 8i96. The PLE is 104, which is why every 104 decode change broke both packs - and upgrading it fixes two things
+
+`qwen38-ple.gguf` holds exactly one tensor:
+
+    per_layer_token_embd.weight   Q3_0_ROCMFPX (104)   (160, 320001446)
+
+**So the PLE read goes through `native_mmvq(104)`.**  That is the mechanism behind both collapses this line hit (8i71 and
+8i95): putting 104 on a new decode path changes the per-layer embeddings, and the *expert*-level parity gate cannot see it.
+The last attempt (8i96's predecessor) collapsed **both** packs - the reference one (IQ2_XS + IQ4_NL, no 104 experts at all)
+to 29.72 at 0.031 acceptance - which is the signature, and it is reverted.
+
+**The owner's earlier suggestion - take the PLE to Q8/FP8 - is therefore worth more than quality alone**, and the blocker
+that stopped it earlier ("no fp16 source") no longer holds: `/models/.../BF16/` has the eight BF16 shards and
+`per_layer_token_embd.weight` is in shard 3 as **BF16, (160, 320001536)**.
+
+**So a Q8_0 PLE is being built** (streaming, one tensor, `gguf` v3 written by hand, rows of 160 bf16 -> five Q8_0 blocks),
+~54 GB, with three expected effects:
+
+| effect | expectation |
+| --- | --- |
+| quality | up from 3.5-bit to 8-bit on the per-layer embeddings |
+| cost | ~1.4% prefill and ~0.3% decode (measured earlier: the PLE phase is 165 ms = 1% of prefill at 136 GB/s) |
+| **the real prize** | **the PLE leaves the 104 path**, so a 104 *decode* fast path no longer touches the embeddings - which is exactly what has blocked the decode work (58.32 against 74.58) |
+
+**State at the end of this round, with the kernel restored**: reference 1,113.36 / **73.77** at 0.960 acceptance; AGENT pack
+**1,100.75 / 58.32** at 1.000.  Prefill is 3.4% short of the bar; decode needs the PLE moved first.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
