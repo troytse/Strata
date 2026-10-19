@@ -11772,6 +11772,32 @@ Q4_0_ROCMFP4_FAST only 50, Q3_0_ROCMFPX 16, BF16 24, F16 1**.  Its expert weight
 because its kernels beat the production ones - and that is exactly the quality-for-speed trade the owner's "quality first"
 boundary is about.
 
+### 8i116. Roofline for the locked pack, and two negative results on the way toward it
+
+**The roofline (documented so the percentage is the metric from here on):**
+
+| side | measured | bandwidth roofline | compute roofline | at |
+| --- | --- | --- | --- | --- |
+| **prefill** | 16.67 s (1,140 tok/s) | 92 ms (pack read once) | **4.67 s** (67.2 TFLOP at the measured 14.4 TFLOP/s DP4A) | **28%** |
+| **decode** | 58.8 tok/s | **1,089 tok/s** (734 MB a token) | 4,069 tok/s | **5.4% / 1.4%** |
+
+**So prefill is compute-bound at 28% of the int8 peak (3.5x headroom in principle) and decode is nowhere near either roofline** -
+at 1.4% of compute it is latency-bound: ~90 layers of small, dependent kernels at batch 1, i.e. the GPU idles between launches
+rather than being short of throughput.
+
+**Two attempts on the 111 prefill path, both negative:**
+
+1. **Occupancy**: the gate/up half has half the work items of the down (1,280/128 = 10 against 2,560/128 = 20), so it was the
+   obvious suspect - but `TILE=64` (which makes it 20) moved the split from `gate/up 3,173 ms` to `3,244 ms`, i.e. no
+   improvement.  Work-item count is not the cause.
+2. The remaining explanation is the **access pattern**: the gate/up kernel maps `wrow = (ur & 1) ? up_off : 0`, so adjacent
+   lanes alternate between the gate and up matrices, which sit `up_off` apart - the warp's loads are split across two distant
+   regions.  That is tied to the SwiGLU epilogue (`__shfl_xor_sync(..., 16)` pairs a gate lane with its up lane), so changing it
+   is a correctness-risky restructure rather than a local edit.
+
+**So the prefill's 5x per-byte asymmetry is understood in shape but not yet fixable locally**, and the honest next target on the
+roofline is the gate/up layout (a restructure) or the decode launch count (also a restructure).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
