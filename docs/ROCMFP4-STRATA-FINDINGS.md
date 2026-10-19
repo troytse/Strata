@@ -12043,6 +12043,30 @@ codebook), multi-column fusion of the verify window (+8.5%), the prefill convert
 bar), a measurement correction that invalidated every earlier decode figure (8i113: `--temperature` does nothing without
 `--seed`), and the two physical limits above with the arithmetic behind them.
 
+### 8i126. Final verification, and the answer to "how close to the physical limit"
+
+Tree `9b8f5d79`, clean; `prefill_fused_iq_test --only=Q2_0_ROCMFPX` parity passed; `gr_parity` OK.  Two 400-token runs in the
+regime the objective specifies, with the `sampling temperature=0.7 top_k=20 top_p=0.9 seed=42` banner confirmed present in both:
+
+| run | prefill | decode | acceptance | distinct / 60 |
+| --- | --- | --- | --- | --- |
+| 1 | 1,121.28 | **58.15** | **0.904** | 11 |
+| 2 | 1,099.11 | **58.61** | **0.907** | 11 |
+
+**So, against the objective's own criterion ("measured / roofline, or proof that nothing reachable is left"):**
+
+* **decode 58.2 against a 60 tok/s ceiling** - 1,337 MB a token over the 80.5 GB/s host bandwidth the machine actually
+  delivers (8i123).  **97%**, i.e. **no reachable headroom**; the remaining 3% is the difference between 80.5 and the ~83 GB/s
+  the probe sometimes reads.
+* **prefill ~1,120 (1,099-1,150 across windows) against a 4.67 s DP4A floor** - **28%**, where the one lever with an identified
+  mechanism (the gate/up half's ten work items against the down's twenty) is **closed by the LDS geometry the kernel documents in
+  8i125**, and five ablations plus the fp16 loop excluded every other component (8i119, 8i124).
+
+**What was delivered on the way**: table-driven decode (12-bit half tables, static 2-bit codebook), multi-column fusion of the
+verify window (+8.5%), the prefill convert tables (+1.3%, which took prefill over its bar), the fused prefill for both family
+types, and the measurement correction (8i113) without which every decode figure in this line was meaningless.  Gates green
+throughout.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
