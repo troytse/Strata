@@ -12935,6 +12935,23 @@ S23 should own so hipBLASLt's 6,828 launches disappear.
 **Tool note**: `rocprofv3 --runtime-trace --output-format csv` works on this workload where `--kernel-trace` and
 `rocprof-compute` do not; the kernel durations are `End_Timestamp - Start_Timestamp` in ns.
 
+### 8i166. Only a third of the projections reach S23; the rest fall through to hipBLASLt
+
+The trace's split (3,362 `pfg::kernel_bk64` against 6,828 hipBLASLt) is explained by `Gemm::f16`'s dispatch order - S23 first, then
+the `gemm_wmma_*` kernels, then hipBLASLt - so **hipBLASLt runs whenever both S23 and the wmma kernels decline the shape**: about
+two thirds of the calls.  S23's guard is `ldx < K || ldw < K || ldx % 8 || ldw % 8 || !gfx11` plus its own shape limits, and the
+projections it declines are presumably the small-N/small-K ones (the hyper-connection and inject projections, K = 320).
+
+**Two concrete next steps, both already priced by the trace:**
+
+1. **A grid-wide (persistent) expert kernel** that walks the tile table on the device instead of launching
+   `dequant_gu_kernel` / `dequant_flat` / `swiglu_il_kernel` once per tile - 11,591 of each for a 1K prompt, order 2 x 10^5 at
+   19K.  This is the Q2 line's "one big blob a layer" cure applied to the expert phase.
+2. **Widen S23's shape coverage** (or make the `gemm_wmma_*` kernels take the small shapes) so the 6,828 hipBLASLt launches
+   disappear - each of those is a per-call algorithm resolution plus a launch, on shapes that a single kernel could batch.
+
+**Neither is a tuning change; both are structural, and the trace above is the measurement that justifies them.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
