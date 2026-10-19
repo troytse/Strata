@@ -1266,32 +1266,6 @@ struct SmallTraits<Q3FpxBlock, 2> {
     }
 };
 
-// The 3-bit form's single-block dot, the same shape as the 2-bit one above: four 3-byte groups of eight codes, the two
-// UE4M3 scales a 32-value block carries, and the DP4A pairing verified against ggml's to_float and a scalar dot.
-__device__ __forceinline__ float small_q8_dot(const Q3FpxBlock* __restrict__ w,
-                                              const Q81Block* __restrict__ x, int iqs) {
-    (void) iqs;
-    const int* q8 = reinterpret_cast<const int*>(x->qs);
-    int sumi0 = 0;
-    int sumi1 = 0;
-#pragma unroll
-    for (int g = 0; g < 2; ++g) {
-        int lo, hi;
-        rocmfpx_fp3_codes8(w->qs + 3 * g, lo, hi);
-        sumi0 = STRATA_DP4A(lo, q8[2 * g], sumi0);
-        sumi0 = STRATA_DP4A(hi, q8[2 * g + 1], sumi0);
-    }
-#pragma unroll
-    for (int g = 2; g < 4; ++g) {
-        int lo, hi;
-        rocmfpx_fp3_codes8(w->qs + 3 * g, lo, hi);
-        sumi1 = STRATA_DP4A(lo, q8[2 * g], sumi1);
-        sumi1 = STRATA_DP4A(hi, q8[2 * g + 1], sumi1);
-    }
-    return __half22float2(x->ds).x * (rocmfp4_scale(w->e[0]) * (float) sumi0 +
-                                      rocmfp4_scale(w->e[1]) * (float) sumi1);
-}
-
 template<>
 struct SmallTraits<Q2FpxBlock, 2> {
     using Block = Q2FpxBlock;
