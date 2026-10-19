@@ -12880,6 +12880,26 @@ request starts with a short prompt and the system-plus-tools prefix's first chun
 expert phase), attention `WCH` 32 -> 64 (-4.7% at 19K), `STRATA_PF_PAD=0` (1K -3.7%), and this wait's size gate (1K -22%, 19K
 flat).
 
+### 8i164. Certified on the server path: 19K 1,303 tok/s, and the short-prompt gate worth 17-21%
+
+**Long context** (18.5K prose, warm process, three repetitions): 1,303.3 / 1,303.2 / 1,290.1 tok/s at steady state (median
+**1,303.2**), 14.18 s - **87% of the 1,500 target**, and identical to the pre-gate numbers, which is the "neutral at 19K" arm
+measured through the real serving path rather than the CLI.
+
+**Short prompt** (670 tokens, same server, gate off then on):
+
+| | prefill | |
+| --- | --- | --- |
+| `STRATA_PF_NO_LAYER_SYNC=0` (the old behaviour) | 2,760 / 2,718 ms | 242.7 / 248.3 tok/s |
+| default (gate on below 8192) | **2,288 / 2,144 ms** | **292.9 / 314.9 tok/s** |
+
+**-17% / -21% in the serving path**, matching the CLI's -22%, with the long-context arm untouched - so the fourth change is
+real in production and costs nothing at 19K.
+
+**The line's four changes, all verified**: `kTileRows` 64 -> 96 (expert phase -28%, prefill +9%), attention `WCH` 32 -> 64
+(19K -4.7%), `STRATA_PF_PAD=0` (1K -3.7%), per-layer wait gate (short prompts -17..22%, 19K flat).  Final: **prefill 1,303
+tok/s = 87%**, **decode 52.0 = 95% of the 55 ceiling**.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
