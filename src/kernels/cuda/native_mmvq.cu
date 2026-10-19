@@ -2813,7 +2813,18 @@ __device__ __forceinline__ float rocmfpx_block_dot_t(const uint8_t* __restrict__
 }
 
 // Eight 3-bit codes (three bytes) as two int8x4 words: LSB-first, the layout rocmfpx_fp3_unpack8 produces.
+// The 3-byte group -> eight int8 codes is a pure function of 24 bits, so it goes through a 4096-entry table (32 KB,
+// hot in L1) instead of ~20 shift/mask/select steps a group.  Built once on the host by the same arithmetic the old
+// inline version used (8i74 verified it against ggml's dequantiser), so the values are identical.
+__device__ uint2 g_fp3_codes8_tab[4096];
+
 __device__ __forceinline__ void rocmfpx_fp3_codes8(const uint8_t* b, int& lo, int& hi) {
+    const uint32_t key = ((uint32_t) b[0] | ((uint32_t) b[1] << 8) | ((uint32_t) b[2] << 16)) & 0xFFFu;
+    const uint2 v = g_fp3_codes8_tab[key];
+    lo = (int) v.x; hi = (int) v.y;
+}
+
+__device__ __forceinline__ void rocmfpx_fp3_codes8_arith(const uint8_t* b, int& lo, int& hi) {
     const uint32_t c0 = b[0], c1 = b[1], c2 = b[2];
     const uint32_t c[8] = { c0 & 7u, (c0 >> 3) & 7u, ((c0 >> 6) & 3u) | ((c1 & 1u) << 2),
                             (c1 >> 1) & 7u, (c1 >> 4) & 7u, ((c1 >> 7) & 1u) | ((c2 & 3u) << 1),
@@ -3008,8 +3019,36 @@ struct MmvqTiming {
 };
 }  // namespace
 
+// One-time fill of the 3-byte group table (see g_fp3_codes8_tab).
+static void fp3_table_init() {
+    static bool done = [] {
+        uint2 host[4096];
+        for (int k = 0; k < 4096; ++k) {
+            const uint8_t b[3] = {(uint8_t) (k & 0xff), (uint8_t) ((k >> 8) & 0xff), (uint8_t) ((k >> 16) & 0x0f)};
+            int lo = 0, hi = 0;
+            // the same arithmetic the inline version used, on the host
+            const uint32_t c0 = b[0], c1 = b[1], c2 = b[2];
+            const uint32_t c[8] = { c0 & 7u, (c0 >> 3) & 7u, ((c0 >> 6) & 3u) | ((c1 & 1u) << 2),
+                                    (c1 >> 1) & 7u, (c1 >> 4) & 7u, ((c1 >> 7) & 1u) | ((c2 & 3u) << 1),
+                                    (c2 >> 2) & 7u, (c2 >> 5) & 7u };
+            uint32_t l = 0, h = 0;
+            for (int i = 0; i < 8; ++i) {
+                const uint32_t m3 = c[i] & 3u;
+                const uint32_t mag = m3 == 0u ? 0u : (1u << (m3 - 1u));
+                const uint32_t v = (c[i] & 4u) ? (0u - mag) : mag;
+                if (i < 4) l |= (v & 0xffu) << (8 * i); else h |= (v & 0xffu) << (8 * (i - 4));
+            }
+            host[k] = make_uint2(l, h);
+        }
+        cudaMemcpyToSymbol(g_fp3_codes8_tab, host, sizeof host);
+        return true;
+    }();
+    (void) done;
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
+    if (ggml_type == 104) fp3_table_init();
     MmvqTiming& tm = MmvqTiming::inst();
     cudaEvent_t e0 = nullptr, e1 = nullptr;
     const int slot = tm.on ? tm.slot(ggml_type, n_in) : -1;
