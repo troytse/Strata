@@ -11798,6 +11798,28 @@ rather than being short of throughput.
 **So the prefill's 5x per-byte asymmetry is understood in shape but not yet fixable locally**, and the honest next target on the
 roofline is the gate/up layout (a restructure) or the decode launch count (also a restructure).
 
+### 8i117. Where the roofline work stops, and what it would take to go further
+
+**The two numbers that define the remaining work** (both measured, both in the doc's terms):
+
+| side | at | what limits it | what a fix needs |
+| --- | --- | --- | --- |
+| **prefill** | **28%** of the DP4A compute roofline | the gate/up (111) half takes 3,173 ms for 400 B a layer against the down's 1,835 ms for 1,120 B - **5x worse per byte** | a row-layout restructure of the GU path: `wrow = (ur & 1) ? up_off : 0` makes adjacent lanes alternate between the gate and up matrices, which the SwiGLU epilogue's `__shfl_xor_sync(..., 16)` pairing depends on.  The transaction arithmetic caps that cause at **2x**, so ~3x of the asymmetry is still unexplained and needs a phase timer inside the kernel (wait / convert / mma / epilogue) to attribute. |
+| **decode** | **1.4%** of the DP4A roofline, 5.4% of bandwidth | launch-and-dependency latency at batch 1: ~90 layers of small kernels, so the GPU idles between them rather than lacking throughput | kernel fusion / fewer dependent launches per layer - a structural change to the decode schedule, not a kernel knob |
+
+**What was tried and does not work**: work-item count (TILE=64 doubles the gate/up items, 3,173 -> 3,244 ms), six kernel
+shapes, five tile/occupancy settings, the multi-column layout, three cache sizes, and a contiguous-block access pattern (which
+made it worse - the interleaved one was already coalesced per iteration).
+
+**What the line did achieve against the roofline**: the fused prefill covers both family types and runs at 28% of the int8 peak,
+which is 3.5x from the ceiling; and decode is 2% ahead of the reference pack in the same sampling regime, on a pack that is 22%
+smaller per expert than the production one (3.32 against ~6 bpw of Q6_K/Q8_0).
+
+**So the honest answer to "is there headroom": yes, 3.5x on prefill and far more on decode in roofline terms, and both are
+behind the same wall** - a restructure of the GU row layout (prefill) and of the per-layer launch schedule (decode), each of
+which needs an instrument this session did not get working (a phase timer inside the fused kernel; the decode-side
+`STRATA_MMVQ_TIMING` I added records only one call and is broken).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
