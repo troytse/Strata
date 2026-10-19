@@ -3635,6 +3635,11 @@ __global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block*
 
 // STRATA_Q2FPX_GENERIC=1 routes type 111 back through the family kernel, so the two can be compared on
 // the same run without rebuilding.
+// defined further down (after the 3-bit kernels); declared here because the 2-bit entry point comes first
+template <int TY, int NCOLS>
+__global__ void q2fpx_rows_mc_kernel(const Q2FpxBlock* __restrict__ w, const Q81Block* __restrict__ x,
+                                     float* __restrict__ y, int nb, int n_out);
+
 void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
                               int n_in, int n_out, int ncols, void* stream) {
     // An expert row (n_in 640) over a verify window: the columns share the weight block, so one block reads it once.
