@@ -111,10 +111,14 @@ def main() -> int:
         q = quantize(np.asarray(raw, dtype=np.float32).reshape(-1), target)
         # raw_shape's last dimension is the ROW's BYTE count for the destination type (mtp_pack's pattern):
         # elements // block * block_bytes.  Passing the element count makes the writer reject or mis-shape it.
+        # gguf-py reconstructs t.shape as reversed(header dims) and add_tensor_info expands the LAST
+        # dim from bytes to elements, so the row goes FIRST and its byte count LAST: [ne1, ne0//blk*bytes]
+        # gives t.shape == (ne0, ne1) - verified on (2560,64), (2560,10240) and (2560,248320).
         blk_elems, blk_bytes = GGML_QUANT_SIZES[target]
-        ne = [int(x) for x in t.shape]
-        ne[-1] = ne[-1] // blk_elems * blk_bytes
-        w.add_tensor(t.name, q, raw_shape=ne, raw_dtype=target)
+        shp = [int(x) for x in t.shape]
+        # innermost dim first in ggml order and it carries the byte count: reversed(shp[1:]) + [row bytes]
+        rs = list(reversed(shp[1:])) + [shp[0] // blk_elems * blk_bytes]
+        w.add_tensor(t.name, q, raw_shape=rs, raw_dtype=target)
         moved += 1
 
     if missing:
