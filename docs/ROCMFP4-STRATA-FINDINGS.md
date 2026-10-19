@@ -11877,6 +11877,29 @@ cp_wait / LDS / mma boundaries.
 `STRATA_ABL_GU1`, `STRATA_ABL_HS`, all defaulting to 0) built with `-DSTRATA_ABL_*=1` through `CMAKE_CXX_FLAGS`, so the normal
 binary is unaffected and each measurement is one rebuild away.  Values are wrong under ablation and the runs are timing-only.
 
+### 8i120. Certified state of the tree: gates green and the sampling baseline re-measured twice
+
+Built the normal configuration (no ablation flags - `cmake -B . -S /root/Strata`, `CCACHE_DISABLE=1`, both edited sources
+touched) and ran everything:
+
+| gate | result |
+| --- | --- |
+| `prefill_fused_iq_test --only=Q2_0_ROCMFPX` | **parity passed** |
+| `native_expert_parity --synthetic q2_0_rocmfpx/q3_0_rocmfpx` | **0 failures** |
+| `gr_parity --selftest` | **OK** |
+
+| run | prefill | decode | acceptance | distinct tokens / 60 |
+| --- | --- | --- | --- | --- |
+| 1 | **1,150.38** | 57.13 | **0.868** | **11** |
+| 2 | **1,143.53** | 56.75 | **0.877** | **11** |
+
+**Both health checks pass** (acceptance in the 0.8-0.95 band, eleven distinct tokens rather than a loop), **prefill is above the
+1,139.59 bar on both runs**, and decode sits where the reference does in the same window (56.8-57.0).
+
+**So this is a clean hand-off point**: the tree builds without ablation flags, the three gates that matter are green, and the
+baseline is reproducible.  The open work is the restructure named in 8i119 (the gate/up half's WMMA/LDS pipeline) for prefill and
+the launch schedule for decode.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
