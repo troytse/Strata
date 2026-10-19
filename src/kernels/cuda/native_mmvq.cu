@@ -2867,6 +2867,34 @@ __device__ __forceinline__ float rocmfpx_block_dot_dp4a(const uint8_t* __restric
     }
 }
 
+// The family types' dedicated geometry: one warp takes four output rows and keeps four accumulators, so the launch count
+// and the number of warp reductions fall by four.  Same arithmetic as rocmfpx_block_dot_dp4a, so the numerics are the
+// ones verified in 8i74/8i91.
+template <int TY, int ROWS>
+__global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
+                                           float* __restrict__ y, int nb, int bb, int n_out) {
+    const int lane = threadIdx.x;
+    const int row0 = blockIdx.x * ROWS;
+    const Q81Block* xc = x + (size_t) blockIdx.y * nb;
+    float acc[ROWS];
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) {
+        const int row = row0 + r;
+        acc[r] = 0.0f;
+        if (row < n_out) {
+            const uint8_t* wr = w + (size_t) row * nb * bb;
+            float s = 0.0f;
+            for (int b = lane; b < nb; b += WARP) s += rocmfpx_block_dot_dp4a<TY>(wr + (size_t) b * bb, xc + b);
+            acc[r] = s;
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < ROWS; ++r) {
+        const float s = warp_sum(acc[r]);
+        if (lane == 0 && row0 + r < n_out) y[(size_t) blockIdx.y * n_out + row0 + r] = s;
+    }
+}
+
 template<int TY>
 __global__ void rocmfpx_family_kernel_t(const uint8_t* __restrict__ w, const Q81Block* __restrict__ x,
                                         float* __restrict__ y, int nb, int bb, int n_out) {
@@ -2904,12 +2932,12 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_kernel_t<104><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_rows_kernel<104, 4><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 110: rocmfpx_family_kernel_t<110><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 111: rocmfpx_family_kernel_t<111><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 111: rocmfpx_family_rows_kernel<111, 4><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     default:
         rocmfpx_family_kernel<<<grid, WARP, 0, st>>>(wp, xq, y, type, nb, bb, n_out); break;
     }
