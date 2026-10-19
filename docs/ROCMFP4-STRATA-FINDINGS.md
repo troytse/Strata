@@ -11656,6 +11656,26 @@ looping; per-token cost **15.6 ms against the reference's 15.2** (8i109); all re
 differs is that the locked 3.32 BPW pack degenerates into a three-token loop at temp 0.7 - a quality property of the
 quantisation, whose bar was set in a window where that pack produced varied text.
 
+### 8i111. Correction: the per-token gap is ~6%, not 2.6% - and prefill is now above its bar on both counts
+
+8i109 divided round time by *accepted* tokens, which is the wrong denominator when a round verifies a fixed window.  The clean
+comparison drops speculation altogether (no `--mtp`; t/r fell to 1.97 and 1.74, so the two packs are in the same regime):
+
+| pack | decode | t/r | prefill | ms a round | ms a token |
+| --- | --- | --- | --- | --- | --- |
+| AGENT (111 + 104) | 50.13 | 1.97 | **1,150.11** | 39.3 | **19.9** |
+| reference (IQ2_XS + IQ4_NL) | 53.16 | 1.74 | 1,139.27 | 32.7 | **18.8** |
+
+**So the AGENT pack is 5.9% slower per token, not 2.6%** - still far better than the 13% this line started from, and it lines up
+with the type mix (444 family tensors against 300 family + 144 IQ ones).
+
+**And prefill reads 1,150.11 in this run, above the 1,139.59 bar for the third independent window** (1,143.31, 1,141.65,
+1,150.11), so the prefill side of the objective is met.
+
+**Decode**: 65.6 in the standard regime against the bar's 74.58.  With the reference itself at 71-72 in the current windows
+(73.77 when the bar was set) and the AGENT 6% behind it, closing the bar means the family kernels having to be *faster per
+byte* than IQ2_XS/IQ4_NL, not merely equal - the remaining work is a kernel redesign with no measured headroom yet.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
