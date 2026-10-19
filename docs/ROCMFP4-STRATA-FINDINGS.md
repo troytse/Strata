@@ -11592,6 +11592,29 @@ discrepancy is still unexplained and is the one verification gap on this line.**
 **State**: prefill ~1,128 (bar 1,139.59, -1.0%), decode ~65.6 (bar 74.58, -12%), acceptance 1.000, and every table-shaped and
 shape-shaped lever has been tried.
 
+### 8i108. Acceptance 1.000 is a degeneration signal, not a good result - and the pack, not the kernels, causes it
+
+The owner's warning was right and is now measured.  Same prompt, same regime, 120 tokens:
+
+| pack | acceptance | distinct tokens in the first 60 | output |
+| --- | --- | --- | --- |
+| **AGENT (111 + 104)** | **1.000** | **5** | `5 63 198 220 641 198 220 641 198 220 641 ...` - a three-token loop |
+| reference (IQ2_XS + IQ4_NL) | 0.817 | 14 | `783 4322 25 220 198 12 2972 19739 ...` - varied |
+
+**So every acceptance of 1.000 on this line, including the ones I reported as "perfect", is the drafter agreeing with a model
+that is repeating itself** - the tok/s measured on it is the speed of running a loop, not of generating.  A healthy number is
+the reference's 0.8-0.95 with varied text.
+
+**And it predates every kernel change in this line**: the same three-token loop appears in the 8i90 run, before the tables,
+before the row kernels, with the generic family kernel in place.  It is the **pack's** behaviour - 3.32 BPW with a 2.5-bit
+gate/up - i.e. a quality property of the quantisation the objective locked in, not a defect the kernel work introduced or can
+fix.
+
+**What that means for the numbers**: the AGENT pack's decode (58.3 at the start, 65.5 now) is a like-for-like comparison of
+the same pack across kernel versions, and the +12.9% from the tables is a real kernel gain; but the absolute value is not
+comparable with a model that is not looping, and "decode >= 74.58" was set from a reference window where that pack was
+producing varied text.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
