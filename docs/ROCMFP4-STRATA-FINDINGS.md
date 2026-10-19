@@ -12973,6 +12973,27 @@ diagnostics, all off by default): `native_expert_parity --synthetic` **0 failure
 Neither is tuning; both are structural, and both are priced by the trace in 8i165.  Together they are the remaining 13% of the
 prefill target.  The decode target (70) stays out of reach: 306 GB/s against 240 measured.
 
+### 8i168. The S23 bf16 kernel: built, correct, no measurable gain - reverted
+
+Implemented 8i167's first item: a bf16 twin of the S23 wide-shape kernel (`kernel_bk64_bf16` - the same BN 256 / BM 128 / BK 64
+body with `hb16` fragments and `wmma_f32_16x16x16_bf16_w32`), an `strata_pf_gemm_bf16` entry taking only the wide shapes, and a
+`Gemm::bf16` that tries it before hipBLASLt.
+
+It built, `native_expert_parity --synthetic` passed with **0 failures**, and the output token ids were **identical**.  The gain
+was not there:
+
+| | before | bf16 S23 |
+| --- | --- | --- |
+| 1K | 2,455-2,646 ms | 2,407.7 ms |
+| 19K | 15,295-15,593 ms | **15,623.0 ms (+1.5%)** |
+
+**So the BF16 projections' 13,172 launches are not what costs the prefill.**  Reverted (three files at HEAD, engine rebuilt,
+md5 `3d3cbd58a0f7fbfe71b2cd566c80d94b`) - a duplicated 30 KB kernel with no measured gain is not worth carrying.
+
+That leaves the expert path's per-tile launches (`dequant_gu` / `dequant_flat` / `swiglu_il`, 11,591 each at 1K) as the last
+unexplored structural item, and the trace says the GPU is already running back to back, so the launch cost is *inside* the
+2.87 s of kernel time rather than beside it: whether merging those launches buys anything is an open question, not a promise.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
