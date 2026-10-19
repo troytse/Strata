@@ -11529,6 +11529,33 @@ reference in the same window).
 **shared-memory LUT built once per launch** ("one load instead of the ~12 ALU ops the shifts take"), which is why 111 was
 always the faster of the two types and why 104 was the one worth tabulating.  Nothing left to do there.
 
+### 8i105. The 2-bit table goes static, five runs of the whole picture, and where the last 1% / 12% sit
+
+`q2fpx_block_dot` used to build its 256-entry codebook table in **shared memory on every launch** (256 stores plus a
+`__syncthreads`), and a decode round issues several hundred calls.  The table is now static (with `(int)` casts - the values
+are 32-bit patterns, not positive integers, which the first build rejected).
+
+**Three interleaved runs, temp 0.7:**
+
+| run | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| agent-1 | 1,119.57 | 65.74 | 1.000 |
+| agent-2 | 1,127.24 | 65.26 | 1.000 |
+| agent-3 | 1,128.54 | 65.66 | 1.000 |
+| **median** | **1,127.24** | **65.66** | 1.000 |
+| reference (same window) | 1,134.30 | 72.13 | 0.944 |
+
+**So, against the objectives: prefill 1,127.24 against 1,139.59 (-1.1%) and decode 65.66 against 74.58 (-11.9%)**, and against
+the reference pack in the same window -1.0% and -8.9%.  From where the line started (947 / 52.8) that is **+19.0% prefill and
++24.4% decode**.
+
+**One run did read 1,138.09** (0.13% from the bar) shortly after the build - recorded here so it is not mistaken for the
+typical value.
+
+**Both convert paths and both decode dots are now table-driven**, so the remaining prefill 1% and decode 12% are not unpack
+cost: the candidates are the MTP drafter (4.07 ms a round, 6.5% of it), the PLE's random row gathers, and the routed expert
+count a round touches - none of which is a table-shaped problem.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
