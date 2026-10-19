@@ -12605,6 +12605,25 @@ the hyper-connection paths, the norms and the router's top-k.  The next instrume
 they read 1.3 ms for 3.2 s of work), and with one event pair reused per path only the last call is measurable - the accumulate
 has to happen per call, which serialises the stream and is why the flag is diagnostic-only.
 
+### 8i152. The HC up-mix two-tile change: no gain and a correctness question, reverted
+
+Hypothesis from 8i151's successor: the up-mix kernel launches 94,720 blocks a layer (640 column tiles x 148 token tiles) at
+5.24 MFLOP each - 12x under its FLOP floor - so one block processing two token tiles with the same weight LDS should halve the
+block count.
+
+Implemented (staging hoisted out of a `for (tt < 2)` loop, `t0 = blockIdx.y * 2*UM_T + tt*UM_T + 16*wave`, `grid.y` halved) and
+measured: **19K 15,227.5 / 15,890.8 ms against a 15,227-15,650 baseline - inside the noise, no gain.**  The 1K arm read
+3,295.7 against 3,136, and the output token ids **differed from the pre-change run**, which points at the tile indexing rather
+than at any speed effect.
+
+**Reverted** (`kernels.cu` back to HEAD and rebuilt).  The block-count hypothesis is therefore not confirmed: either the
+scheduling overhead is not where the HC time goes, or the two-tile indexing needs a correctness proof before its timing means
+anything.
+
+What the exercise did establish is the attribution: **HC is ~5 s of a 19K prefill** (turning its fast paths off costs +35%,
+15.2 -> 20.5 s), it already runs a fused WMMA kernel, and its blocks are small for an LDS reason (16 columns x 4 streams x
+K=320 x 2 B = 40 KB; 32 columns would need 80 KB against the 64 KB limit).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
