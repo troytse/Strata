@@ -12790,6 +12790,23 @@ inside that loop - which is the next concrete step and has not been done.
 launches) and all three were wrong.  The measurements that held are the direct ones: the `fused split` expert timings, the
 GEMM's 3.2 s, the up-mix's 0.93 s, the PLE's 1.0 s, and the launch *grid* sizes.
 
+### 8i160. Certified on the current binary: steady-state prefill 1,299.9 tok/s (87% of the target)
+
+Three warm-process repetitions of the 18.5K prose prompt on the engine as it stands (md5 `c88f9f6ae8c40d0b94794c117f73a4d9`):
+
+| rep | first request | second (steady state) |
+| --- | --- | --- |
+| 1 | 1,240.5 | **1,301.9** |
+| 2 | 1,287.3 | 1,299.9 |
+| 3 | 1,301.3 | 1,296.3 |
+| median | 1,287.3 | **1,299.9 tok/s** |
+
+**14.2 s for 18.5K tokens, i.e. 1,300 tok/s against the 1,500 target = 87%** (up from the 1,272 recorded in 8i137 - the same
+binary family, so the difference is run-to-run machine state rather than a new change; the conservative figure to quote is
+1,272-1,300).
+
+Decode unchanged at 52.0 tok/s = 95% of the 55 ceiling, with 70 requiring 306 GB/s against 240 measured.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
