@@ -11272,6 +11272,33 @@ the full three-gate block the objective asks for.
 and its `iqs` indexes **4-byte groups** of `qs` (pairing q8 words `i` and `i + 4`), while the family's 3-bit form packs
 **three-byte** groups - so the same convention cannot be reused and the kernel needs its own indexing, not a parameter.
 
+### 8i95. The decode work is reverted - and the constraint it exposed is the important part
+
+The interleaved run that exposed it: the **reference** pack read **27.72 tok/s at 0.013 acceptance** while the AGENT pack read
+59.13 at 0.983 - the reference pack, which had been 74.58, was the broken one.  That is 8i71's signature again, and the
+mechanism is the same one: **`qwen38-ple.gguf` is type 104**, so the PLE read goes through `native_mmvq(104)` - through the
+kernel the last three rounds had been rewriting.  The microbench's `nan` at row 2451 (8i94) was reporting the same defect.
+
+**Reverted** (`src/kernels/cuda/native_mmvq.cu` back to its state before 8i91) and measured again, interleaved:
+
+| pack | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| reference (IQ2_XS + IQ4_NL) | 1,130.28 | **73.54** | 0.963 |
+| **AGENT (fused 111 + 104)** | **1,100.48** | **58.33** | 1.000 |
+
+**So the AGENT pack's honest decode is 58.3, and it is not a regression from the decode work - that was the baseline of the
+family kernel all along.**  Against the reference's 73.54 it is 21% short, and against the objective's 74.58 the same.
+
+**The constraint any future decode work must respect**, and the reason three rounds of kernels went nowhere: **the PLE and the
+expert down share type 104**, so a faster 104 decode (a) changes the per-layer embeddings and (b) cannot be validated by the
+expert-level parity gate.  A fast path for 104 must therefore be **gated on the shape** (the PLE's rows are 320,001,446 x 160
+against the experts' 640) rather than on the type, or the PLE has to keep the generic kernel explicitly.
+
+**Final position of this line**: the objective's prefill side is done for the AGENT pack's own types (**947 -> 1,100.5,
++16.2%**, within 3.4% of the 1,139.59 bar and matching the reference's 1,130 within noise); the decode side is at 58.33
+against 74.58 (-21%) and needs that shape-gated kernel, which is where a fresh session should start - **not** by changing the
+104 path outright, which is what cost these three rounds.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
