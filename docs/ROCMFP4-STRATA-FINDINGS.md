@@ -12624,6 +12624,36 @@ What the exercise did establish is the attribution: **HC is ~5 s of a 19K prefil
 15.2 -> 20.5 s), it already runs a fused WMMA kernel, and its blocks are small for an LDS reason (16 columns x 4 streams x
 K=320 x 2 B = 40 KB; 32 columns would need 80 KB against the 64 KB limit).
 
+### 8i153. The fused up-mix measured at 0.93 s, so the +35% from turning HC off was the unfused path's cost
+
+```
+prefill hc timing: up-mix 930.7 ms (96 calls = 2 a layer x 48)
+```
+
+**The hyper-connection's fused up-mix is 0.93 s, not the ~5 s that "turning the HC fast paths off costs +35%" implied** - that
+5.3 s is what the *unfused* path costs (it materialises the T x 10240 FP32 `gated` tensor, 671 MB a 16K chunk, and reads it
+back), not what the fused kernel costs.  The fast path is doing its job; there is nothing to win there.
+
+**Attribution at 19K, corrected once more:**
+
+| component | time | source |
+| --- | --- | --- |
+| experts | 3.8 s | `fused split` |
+| dense GEMM (includes the HC down/inject projections, which go through `bf16_proj` -> `Gemm::f16`) | 3.2 s | GPU events |
+| **HC up-mix (fused)** | **0.93 s** | GPU events |
+| PLE | 1.0 s | `--stats` |
+| process startup | 1.45 s | 65-token extrapolation |
+| **accounted** | **10.4 s** | of 15.36 s |
+| **unattributed** | **~5.0 s** | the layer's remaining kernels |
+
+The remaining 5 s is spread across the layer's non-GEMM kernels: the GDN commit/scan, the norms, the router's top-k and the KV
+append.  The instrumentation to split those exists now (`STRATA_PF_GEMM_TIMING`, `STRATA_PF_HC_TIMING`, and the attention's
+`STRATA_PA_ABL_*`), so the next pass can price each without re-deriving the technique.
+
+**Three of this line's inferred numbers turned out wrong when measured** (the "attention 4.7 s", the "HC 5 s", and the
+FLOP-based percentages).  What held up was everything measured directly: the experts' split, the GEMM's 3.2 s, the up-mix's
+0.93 s, the PLE's 1.0 s and the tile change's -28%.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 

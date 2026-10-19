@@ -1872,6 +1872,36 @@ void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float*
                                                                           mixed_h, mixed16_lo);
     check("gr_mix_r");
 }
+namespace {
+// STRATA_PF_HC_TIMING=1: GPU-event timing of the fused up-mix, printed at exit (same shape as GemmTiming).
+struct HcTiming {
+    bool on = false;
+    cudaEvent_t a{}, b{};
+    long calls = 0;
+    double total = 0.0;
+    HcTiming() {
+        const char* v = std::getenv("STRATA_PF_HC_TIMING");
+        on = v != nullptr && v[0] != '0' && v[0] != '\0';
+        if (!on) return;
+        cudaEventCreate(&a); cudaEventCreate(&b);
+        std::atexit([] {
+            auto& g = inst();
+            std::fprintf(stderr, "prefill hc timing: up-mix %.1f ms (%ld calls)\n", g.total, g.calls);
+        });
+    }
+    static HcTiming& inst() { static HcTiming g; return g; }
+    void begin(void* st) { if (on) { cudaEventRecord(a, reinterpret_cast<cudaStream_t>(st)); ++calls; } }
+    void end(void* st) {
+        if (!on) return;
+        cudaEventRecord(b, reinterpret_cast<cudaStream_t>(st));
+        cudaEventSynchronize(b);
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, a, b);
+        total += (double) ms;
+    }
+};
+}  // namespace
+
 bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream) {
 #if defined(__HIPCC__)
@@ -1882,8 +1912,11 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
         return strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName);
     }();
     if (!gfx11 || T <= 0) return false;
+    auto& ht = HcTiming::inst();
+    ht.begin(stream);
     gr_upmix_kernel<<<dim3(N / UM_D, (unsigned) ((T + UM_T - 1) / UM_T)), 256, 0, (cudaStream_t) stream>>>(
         lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+    ht.end(stream);
     check("gr_upmix");
     return true;
 #else
