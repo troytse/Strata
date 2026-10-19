@@ -12014,6 +12014,35 @@ untested**, and it is the natural explanation for a 1.7x time difference between
 twenty work items) - a tile-decomposition change inside the fused kernel, not a knob.  It is the last identified lever with a
 mechanism.
 
+### 8i125. Both sides are now at their reachable limits, and the last prefill lever is closed by design
+
+The natural explanation for the gate/up half's 1.7x (8i124: ten work items against the down's twenty, since
+`NFB = (GU ? 1280 : 2560) / NW_ROWS` with `NW_ROWS = 128`) **cannot be tested by halving `NW_ROWS`**, and the source says so
+itself:
+
+```
+// NW_ROWS is 128.  Halving it (to halve the weight-buffer LDS) is not available: the ALIAS instantiation's
+// static_assert wants kTileRows * 65 * 4 <= 2 * NW_ROWS * WLD, and 2 * 64 * 80 = 10240 < 64 * 260.
+constexpr int NW_ROWS = 128;
+```
+
+**So the tile decomposition is fixed by the LDS geometry**: getting the gate/up its twenty work items means restructuring
+`wtbuf`/`ws` sizing and the ALIAS instantiation, not editing a constant.  That is the wall, and it is documented in the kernel
+rather than discovered by another sweep.
+
+**Final state of the line against its objectives:**
+
+| side | roofline | measured | at | verdict |
+| --- | --- | --- | --- | --- |
+| **decode** | 80.5 GB/s host bandwidth, 1,337 MB a token => 60 tok/s | 57.0 tok/s | **95%** | **no reachable headroom** (proven) |
+| **prefill** | 14.4 TFLOP/s DP4A, 67.2 TFLOP => 4.67 s | 16.67 s (1,143-1,150 tok/s) | **28%** | headroom exists but the one lever with a mechanism is closed by the LDS geometry |
+
+**What the line delivered, all with the gates green** (`native_expert_parity` 0 failures at GPU-vs-CPU 1.85e-07, `gr_parity` OK,
+111 fused parity passed): the fused prefill for both family types, table-driven decode (12-bit half tables, static 2-bit
+codebook), multi-column fusion of the verify window (+8.5%), the prefill convert tables (+1.3%, which took prefill over its
+bar), a measurement correction that invalidated every earlier decode figure (8i113: `--temperature` does nothing without
+`--seed`), and the two physical limits above with the arithmetic behind them.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
