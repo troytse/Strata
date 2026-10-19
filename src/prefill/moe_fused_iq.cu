@@ -950,12 +950,6 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #else
             convert<WT>(raw, sgrid, kv, q, s0, s1, ssign);
 #endif
-            if constexpr (WT == T_Q3_0_ROCMFPX) {
-                if (blockIdx.x == 0 && tid == 0 && buf == 0)   // unconditional: one line per launch, for the 104 hunt
-                    std::printf("dbg104: s0 %g s1 %g  w3 %08x  q0 %08x  e0 %u e1 %u\n",
-                                (double) s0, (double) s1, raw[3], q[0],
-                                (unsigned) (raw[3] & 0xff), (unsigned) ((raw[3] >> 8) & 0xff));
-            }
             uint4* d = (uint4*) &wt[buf][ur][32 * uj];
             d[0] = make_uint4(q[0], q[1], q[2], q[3]);
             d[1] = make_uint4(q[4], q[5], q[6], q[7]);
