@@ -1348,7 +1348,10 @@ struct SmallTraits<IQ4NLBlock, 4> {
 // ncols = 1 layout and keeps every column bitwise equal to a single-column call. The UPSTREAM layout is
 // llama.cpp's generic multi-column table (ncols 2-4: 4 warps; 5-8: 2 warps; always 2 rows per block): faster,
 // equal to ncols = 1 only to float rounding (the cross-warp reduction groups partial sums differently).
-bool g_multi_exact = true;   // until the upstream layout is timed on an idle GPU (plan rule: default only what is measured)
+bool g_multi_exact = [] {   // 8i101: the upstream multi-column layout (measured here, see the doc)
+    const char* v = std::getenv("STRATA_MMVQ_MULTI_EXACT");
+    return v == nullptr || v[0] == '1';   // default stays exact until the measurement says otherwise
+}();
 
 // S26 STRATA_TSUM=1 (TS): warp 0's NCOLS x ROWS sums as one transposed butterfly (s26_tsum.cuh), bitwise the same
 static bool s26_tsum_on() {
