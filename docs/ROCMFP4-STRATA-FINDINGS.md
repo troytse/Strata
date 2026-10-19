@@ -12703,6 +12703,25 @@ several KV heads (or several q positions) divides the launch count directly.  At
 and, if the model holds, the prefill loses ~3.7 s of its 15.4 - i.e. **~2,180 tok/s against the 1,500 target**, with the
 arithmetic unchanged (the same per-cell work, just fewer blocks) so the quality gate should be a formality.
 
+### 8i156. The two-KV-head attention change: three patch attempts, all reverted - the nesting makes it fiddly
+
+8i155 points at halving the attention's launch count by having one block own two KV heads (blockIdx.y *is* the KV head, so the
+arithmetic and the output should not change).  Three attempts, all reverted before any measurement:
+
+1. the anchor `const int qi = blockIdx.x, kvh = blockIdx.y;` also exists in the older `prompt_attn_kernel`, so the first patch
+   wrapped the **wrong kernel** (571 lines changed - caught by reading the diff);
+2. the second hit the right kernel but broke the launcher (`QsaAttnPools` unknown) because the loop's closing brace landed
+   **after** the kernel's own `#if STRATA_PA_WMMA ... #else ... #endif`;
+3. the third put the brace at the first `#else` after the body, which is an **inner arch guard at line 1314**, not the kernel's,
+   so the loop closed ~100 lines early.
+
+**The clean way is a device function**: move the per-KV-head body into a `__device__` helper taking `kvh` and let the kernel be
+a two-iteration loop over it - a ~200-line refactor with no arithmetic change, needing its own pass rather than a line-based
+patch.
+
+**State**: `kernels/qsa_prompt_attn.cu` back at HEAD, engine rebuilt clean (md5 `c88f9f6ae8c40d0b94794c117f73a4d9`, 0 errors),
+delivered numbers unchanged (prefill 1,272 tok/s, decode 52.0).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
