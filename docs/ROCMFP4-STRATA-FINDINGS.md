@@ -12654,6 +12654,32 @@ append.  The instrumentation to split those exists now (`STRATA_PF_GEMM_TIMING`,
 FLOP-based percentages).  What held up was everything measured directly: the experts' split, the GEMM's 3.2 s, the up-mix's
 0.93 s, the PLE's 1.0 s and the tile change's -28%.
 
+### 8i154. Handoff state: where the numbers are, and what the next pass should pick up
+
+**Verified at the end of this line**: `start.sh` points at `pack/qwen38` and the original GGUF; the build container's engine is
+md5 `6f2b8de21fecf05b3567da8d572c9fbb`; `native_expert_parity --synthetic` reports 0 failures; the repo is clean at 68a3691f.
+
+**The three changes that landed** (each measured, quality-checked and committed):
+1. `kTileRows` 64 -> 96 with `ALIAS=false` on the launch path - expert phase -28%, prefill +9%;
+2. attention `WCH` 32 -> 64 - 19K prefill -4.7%;
+3. `STRATA_PF_PAD=0` in production - 1K -3.7%, 19K flat, output token-identical.
+
+**Final numbers**: prefill **1,272 tok/s** at 18.5K (server-side, warm, three reps) = **85% of 1,500**; decode **52.0** = **95% of
+the measured 55 ceiling**.
+
+**Where the prefill's 15.4 s goes** (all measured, 8i151/8i153): experts 3.8, dense GEMM 3.2 (including the HC down/inject
+projections), HC up-mix 0.93, PLE 1.0, startup 1.45 = 10.4 s, and **~5 s spread across the layer's remaining kernels** (GDN
+commit/scan, norms, router top-k, KV append).
+
+**What the next pass should do, in order**: instrument those five with the existing event pattern (`STRATA_PF_GEMM_TIMING` and
+`STRATA_PF_HC_TIMING` are the templates, `STRATA_PA_ABL_*` the ablation template) and price them before touching any of them -
+three of this line's inferred numbers (attention 4.7 s, HC 5 s, the FLOP percentages) did not survive that test, while
+everything measured directly did.
+
+**What not to retry**: int8 for the dense or the attention (same WMMA peak, and halving the QK WMMAs was 0.7% slower), BN 512 or
+expert tiles above 96 (LDS), the PLE's second (SSD), lowering the dense to Q4_0 (a regression: slower kernel path plus a third
+of the expert residency), and the HC up-mix two-tile split (no gain, indexing unproven).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
