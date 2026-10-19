@@ -1647,6 +1647,9 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
     const int64_t tiles = (n + kTileRows - 1) / kTileRows + (b.e1 - b.e0);
     const unsigned g_gu = (unsigned) std::min<int64_t>(tiles * (1280 / weight_rows(ww)), (int64_t) d.sms * d.occ);
     const unsigned g_d = (unsigned) std::min<int64_t>(tiles * (2560 / weight_rows(ww)), (int64_t) d.sms * d.occ);
+    std::fprintf(stderr, "fused dispatch: gu %d (covered %d)  d %d (covered %d)  supported %d  fp3 %d\n",
+                 g.gu_type, (int) gu_covered(g.gu_type), g.d_type, (int) d_covered(g.d_type),
+                 (int) native_supported(g.gu_type, g.d_type), (int) fpx3_on());
     switch (g.gu_type) {
         case T_IQ2_XXS: launch<T_IQ2_XXS, true>(ww, g_gu, b, g, tb, xa, src, ha, nullptr, s); break;
         case T_IQ2_XS: launch<T_IQ2_XS, true>(ww, g_gu, b, g, tb, xa, src, ha, nullptr, s); break;
