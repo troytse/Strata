@@ -2876,16 +2876,16 @@ __global__ void rocmfpx_family_rows_kernel(const uint8_t* __restrict__ w, const 
     // Two rows a warp, 16 lanes each.  The down is 640 values = 20 blocks a row, so a 32-lane warp would idle 12 lanes;
     // 16 lanes a row keeps every lane busy and the reduction is a 16-wide shfl.
     const int lane = threadIdx.x;
-    const int li = lane & 15, slot = lane >> 4;
-    const int row = blockIdx.x * 2 + slot;
+    const int li = lane & 7, slot = lane >> 3;      // 8 lanes a row, four rows a warp (see below)
+    const int row = blockIdx.x * 4 + slot;
     const Q81Block* xc = x + (size_t) blockIdx.y * nb;
     float s = 0.0f;
     if (row < n_out) {
         const uint8_t* wr = w + (size_t) row * nb * bb;
-        for (int b = li; b < nb; b += 16) s += rocmfpx_block_dot_dp4a<TY>(wr + (size_t) b * bb, xc + b);
+        for (int b = li; b < nb; b += 8) s += rocmfpx_block_dot_dp4a<TY>(wr + (size_t) b * bb, xc + b);
     }
 #pragma unroll
-    for (int off = 8; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off, 16);
+    for (int off = 4; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off, 8);
     if (li == 0 && row < n_out) y[(size_t) blockIdx.y * n_out + row] = s;
 }
 
@@ -2926,12 +2926,12 @@ void native_rocmfpx_family_mmvq(int type, const void* weights, const void* x_q8_
     switch (type) {
     case 102: rocmfpx_family_kernel_t<102><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 103: rocmfpx_family_kernel_t<103><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 104: rocmfpx_family_rows_kernel<104><<<dim3((n_out + 1) / 2, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 104: rocmfpx_family_rows_kernel<104><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 107: rocmfpx_family_kernel_t<107><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 108: rocmfpx_family_kernel_t<108><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 109: rocmfpx_family_kernel_t<109><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     case 110: rocmfpx_family_kernel_t<110><<<grid, WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
-    case 111: rocmfpx_family_rows_kernel<111><<<dim3((n_out + 1) / 2, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
+    case 111: rocmfpx_family_rows_kernel<111><<<dim3((n_out + 3) / 4, (unsigned) ncols), WARP, 0, st>>>(wp, xq, y, nb, bb, n_out); break;
     default:
         rocmfpx_family_kernel<<<grid, WARP, 0, st>>>(wp, xq, y, type, nb, bb, n_out); break;
     }
