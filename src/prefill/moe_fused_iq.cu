@@ -116,7 +116,10 @@ constexpr int T_IQ2_XXS = GGML_TYPE_IQ2_XXS, T_IQ2_XS = GGML_TYPE_IQ2_XS, T_IQ2_
               // & 7).  A code's magnitude is mag[code & 3] = {0, 1, 2, 4} and bit 2 is the sign
               // (rocmfpx_decode_fp3_code), so the decoded values are int8 already; e[] holds two UE4M3 scales,
               // one per 16 values.  It is a 32-value block, so it addresses like IQ4_NL (d_pair).
-              T_Q3_0_ROCMFPX = GGML_TYPE_Q3_0_ROCMFPX;
+              T_Q3_0_ROCMFPX = GGML_TYPE_Q3_0_ROCMFPX,
+              // Q2_0_ROCMFPX (ggml 111): block_rocmfp2 { uint8_t qs[8]; uint8_t e[2]; } = 10 bytes, 32 values,
+              // 2-bit codes LSB-first over {-4, -1, 1, 4}, two UE4M3 scales (one per 16 values).
+              T_Q2_0_ROCMFPX = GGML_TYPE_Q2_0_ROCMFPX;
 static_assert(sizeof(block_iq2_xxs) == 66 && sizeof(block_iq2_xs) == 74 && sizeof(block_iq2_s) == 82 &&
               sizeof(block_iq3_xxs) == 98 && sizeof(block_iq3_s) == 110 && sizeof(block_iq4_xs) == 136 &&
               sizeof(block_iq4_nl) == 18 && sizeof(block_q2_0) == 18 && sizeof(block_q4_K) == 144 &&
@@ -127,22 +130,23 @@ static_assert(sizeof(block_iq2_xxs) == 66 && sizeof(block_iq2_xs) == 74 && sizeo
 __host__ __device__ constexpr int block_bytes(int t) {
     return t == T_IQ2_XXS ? 66 : t == T_IQ2_XS ? 74 : t == T_IQ2_S ? 82 : t == T_IQ3_XXS ? 98 : t == T_IQ3_S ? 110
          : t == T_IQ4_XS ? 136 : t == T_Q4_K ? 144 : t == T_Q5_K ? 176 : t == T_Q5_1 ? 24 : t == T_Q8_0 ? 34
-         : t == T_Q4_0_ROCMFP4_FAST ? 17 : t == T_Q3_0_ROCMFPX ? 14 : 18;
+         : t == T_Q4_0_ROCMFP4_FAST ? 17 : t == T_Q3_0_ROCMFPX ? 14 : t == T_Q2_0_ROCMFPX ? 10 : 18;
 }
 // the formats with a minimum (w = d q + m), and the raw words a sub-block's load stage holds
 __host__ __device__ constexpr bool has_min(int t) { return t == T_Q4_K || t == T_Q5_K || t == T_Q5_1; }
 __host__ __device__ constexpr int raw_words(int t) {
     return t == T_Q4_K ? 10 : t == T_Q5_K ? 18 : t == T_Q5_1 ? 6 : t == T_Q8_0 ? 9
-         : t == T_Q3_0_ROCMFPX ? 4 : 5;
+         : t == T_Q3_0_ROCMFPX ? 4 : t == T_Q2_0_ROCMFPX ? 3 : 5;
 }
 // the formats whose down rows carry a sub-block per thread pair (2 s + uj), like IQ4_NL's 32-value blocks
 __host__ __device__ constexpr bool d_pair(int t) {
     return t == T_IQ4_NL || t == T_Q5_1 || t == T_Q8_0 || t == T_Q4_0_ROCMFP4 || t == T_Q4_0_ROCMFP4_FAST ||
-           t == T_Q3_0_ROCMFPX;
+           t == T_Q3_0_ROCMFPX || t == T_Q2_0_ROCMFPX;
 }
 // the formats with a scale per 16 values (the two halves of a 32-value sub-block each get their own):
 // IQ2_XS / IQ2_S encode that as a 4-bit field, Q3_0_ROCMFPX as two UE4M3 bytes.
-__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S || t == T_Q3_0_ROCMFPX; }
+__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S ||
+                                                    t == T_Q3_0_ROCMFPX || t == T_Q2_0_ROCMFPX; }
 __host__ __device__ constexpr int grid_bytes(int t) {
     return t == T_IQ2_XXS ? 256 * 8 : t == T_IQ2_XS ? 512 * 8 : t == T_IQ2_S ? 1024 * 8 : t == T_IQ3_XXS ? 256 * 4
          : t == T_IQ3_S ? 512 * 4 : 0;
@@ -364,6 +368,8 @@ template <int T, int NW> __device__ __forceinline__ void load_unit(const uint8_t
     } else if constexpr (T == T_Q3_0_ROCMFPX) {
         // qs[12] = four 3-byte groups, then the two UE4M3 scale bytes (a 2-byte load: 14 is not a multiple of 4).
         w[0] = ld32(bp); w[1] = ld32(bp + 4); w[2] = ld32(bp + 8); w[3] = ld16(bp + 12);
+    } else if constexpr (T == T_Q2_0_ROCMFPX) {
+        w[0] = ld32(bp); w[1] = ld32(bp + 4); w[2] = ld16(bp + 8);   // qs[8] then the two UE4M3 scales
     } else if constexpr (T == T_Q4_K || T == T_Q5_K) {
         // qs: 32 bytes of the sub-block pair (ib / 2), the nibble chosen in convert; w[8] = d | dmin << 16; w[9]: the
         // scale/min bytes (get_scale_min_k4's: ib < 4: sc[ib], sc[ib + 4]; else sc[ib + 4], sc[ib - 4], sc[ib]), ib << 24
@@ -520,6 +526,19 @@ __device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* 
         }
         s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[4] & 0xff));
         s1 = T == T_Q4_0_ROCMFP4_FAST ? s0 : strata::kernels::rocmfp4_scale((uint8_t) ((w[4] >> 8) & 0xff));
+    } else if constexpr (T == T_Q2_0_ROCMFPX) {
+        // 32 two-bit codes over {-4, -1, 1, 4}, two UE4M3 scales of 16 values each.
+        const int lut = 0x0401FFFC;   // little-endian bytes: -4, -1, 1, 4
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t c = w[k >> 2] >> (8 * (k & 3));
+            uint32_t r = 0;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) r |= (uint32_t) ((lut >> (8 * ((c >> (2 * i)) & 3u))) & 0xff) << (8 * i);
+            q[k] = r;
+        }
+        s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[2] & 0xff));
+        s1 = strata::kernels::rocmfp4_scale((uint8_t) ((w[2] >> 8) & 0xff));
     } else if constexpr (T == T_Q3_0_ROCMFPX) {
         // 3-bit codes, magnitudes {0, 1, 2, 4} with bit 2 as the sign, two UE4M3 scales of 16 values each.
         uint8_t b[12];
@@ -1419,6 +1438,7 @@ bool fpx3_on() {
     return on;
 }
 bool gu_covered(int t) {
+    if (t == T_Q2_0_ROCMFPX) return fpx3_on();   // 8i89: the family's 2-bit gate/up
     return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS || t == T_IQ3_S || t == T_IQ4_XS
 #if defined(__HIPCC__)
            || ((t == T_Q4_K || t == T_Q5_K) && kq_on())   // the gfx11 kernels only
@@ -1556,7 +1576,7 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         // this kernel's LDS from 41472 B to 24832 so a second block fits the WGP's 64 KB, but the extra barrier
         // costs more than the occupancy returns (gate/up 2572 ms against 2481 ms at 8192 tokens).  And pairing it
         // with -DSTRATA_W_LB=8 is far worse still (2749-2802 ms): that cap, not ALIAS, is what spills.
-        const bool occ_gu = g.gu_type == T_IQ2_XXS || g.gu_type == T_IQ2_XS || g.gu_type == T_IQ2_S ||
+        const bool occ_gu = g.gu_type == T_Q2_0_ROCMFPX || g.gu_type == T_IQ2_XXS || g.gu_type == T_IQ2_XS || g.gu_type == T_IQ2_S ||
                             g.gu_type == T_IQ3_XXS || g.gu_type == T_IQ3_S || g.gu_type == T_IQ4_XS;
         // 8i87: this list is what decides whether the down is launched at all - a type missing from it makes
         // the whole expert contribution zero, which is what 104 was doing.
@@ -1589,6 +1609,7 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         std::fprintf(stderr, "pfw: enter gu=%d d=%d occ_gu=%d occ_d=%d n=%lld\n",
                      g.gu_type, g.d_type, (int) occ_gu, (int) occ_d, (long long) n);
         switch (g.gu_type) {
+            case T_Q2_0_ROCMFPX: STRATA_NW_GU(T_Q2_0_ROCMFPX); break;
             case T_IQ2_XXS: STRATA_NW_GU(T_IQ2_XXS); break;
             case T_IQ2_XS: STRATA_NW_GU(T_IQ2_XS); break;
             case T_IQ2_S: STRATA_NW_GU(T_IQ2_S); break;
