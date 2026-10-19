@@ -1128,6 +1128,20 @@ bool launch70(const float*, const QsaAttnPools&, const int32_t*, const int32_t*,
 #endif  // !__HIPCC__ && STRATA_EXPERIMENTAL_SM60
 
 #if defined(__HIPCC__)
+// ---- timing-only ablations of the S6 kernel (results are WRONG; they price each phase at the same traffic) ----
+#ifndef STRATA_PA_ABL_QK
+#define STRATA_PA_ABL_QK 0        // skip the q.k WMMAs (S.part gets a constant)
+#endif
+#ifndef STRATA_PA_ABL_SOFTMAX
+#define STRATA_PA_ABL_SOFTMAX 0   // skip the exp2/max/sum chain
+#endif
+#ifndef STRATA_PA_ABL_PV
+#define STRATA_PA_ABL_PV 0        // skip the p.v WMMAs
+#endif
+#ifndef STRATA_PA_ABL_KV
+#define STRATA_PA_ABL_KV 0        // force every cell non-resident: skips the KV reads and the V staging
+#endif
+
 // ---- S6: the int8-KV prompt attention on RDNA4 matrix cores (opt-in: STRATA_HIP_WMMA=1, gfx12 only). The design of
 // the v2 kernel above with gfx12's v_wmma_f32_16x16x16_f16 (wave32) in place of m16n8k16: wave w owns dims
 // [64w, 64w+64) (int8 scale group w) for q.k and p.v; q and p are split into FP16 hi + lo parts, the int8 codes enter
@@ -1264,6 +1278,9 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
             const long long page = (long long) __ldg(p.page_table + cell / page_size);
             if (page >= 0) myrow = (page * n_kv_heads + kvh) * page_size + (cell % page_size);
         }
+#if STRATA_PA_ABL_KV
+        myrow = -1;
+#endif
         // stage this wave's V slice of the chunk (64 bytes of each row) and the V scale; the K fragments come straight
         // from global memory (8 consecutive codes per lane)
         {
@@ -1299,9 +1316,13 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
                     kx[0] = v.x; kx[1] = v.y;
 #endif
                 }
+#if STRATA_PA_ABL_QK
+                (void) kx; s = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+#else
                 const wh8 b = i8_to_h(kx);
                 s = wmma_f16(qh[kk], b, s);
                 if constexpr (SPLIT) s = wmma_f16(ql[kk], b, s);
+#endif
             }
 #pragma unroll
             for (int i = 0; i < 8; ++i) S.part[warp][PA_ROW(i, half)][nt * 16 + col] = s[i] * ksc;
@@ -1326,7 +1347,11 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
             float sum = 0.0f;
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
+#if STRATA_PA_ABL_SOFTMAX
+                const float e = 1.0f;
+#else
                 const float e = x[j] == -INFINITY ? 0.0f : exp2f(x[j] - m_new);
+#endif
                 S.p[r][sub * 4 + j] = e;
                 sum += e;
             }
@@ -1366,8 +1391,12 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
                     wh8 b;
 #pragma unroll
                     for (int i = 0; i < PA_KL; ++i) b[i] = (_Float16) (int) (int8_t) S.v[warp][cb + i][d];
+#if STRATA_PA_ABL_PV
+                    (void) ah; (void) al; (void) b;
+#else
                     tmp[j] = wmma_f16(ah, b, tmp[j]);
                     if constexpr (SPLIT) tmp[j] = wmma_f16(al, b, tmp[j]);
+#endif
                 }
             }
             float a[8];

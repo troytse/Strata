@@ -12547,6 +12547,33 @@ So attributing the attention's 1.7 s gap (4.7 s against a ~3.0 s composite floor
 kernel once over a representative workload**, which is a separate piece of work rather than a flag. Recorded here so the next
 attempt does not rediscover the launch-count wall.
 
+### 8i150. CORRECTION: the attention kernel is not a prefill bottleneck - my quadratic attribution was wrong
+
+Four timing-only ablations in the S6 attention kernel (`STRATA_PA_ABL_QK`, `_SOFTMAX`, `_PV`, `_KV`, results wrong by
+construction), each against the same 19K run:
+
+| ablation | 19K prefill | delta |
+| --- | --- | --- |
+| base | 15,346.4 ms | - |
+| no q.k WMMAs | 15,619.4 | +1.8% |
+| no exp2/softmax chain | 15,380.4 | +0.2% |
+| no p.v WMMAs | 15,733.2 | +2.5% |
+| **no KV loads at all** (`myrow = -1`) | **16,047.5** | **+4.6%** |
+
+**Removing every phase of the attention kernel makes the prefill no faster** - so the "attention ~4.7 s, 27% of prefill" that
+8i132/8i142 built on was **an artifact of a three-point quadratic fit**, not a measured component.  It has to be struck from
+the record.
+
+**What is actually measured at 19K (15.3 s)**: experts **~3.8 s** (the engine's `fused split` timing), PLE **~1.0 s**
+(`--stats`), process startup **~1.45 s** (the 65-token extrapolation) = 6.25 s accounted, and **~9 s unattributed**.
+
+`STRATA_PF_GEMM=0` costs +50%, so the dense GEMM is the likely owner of most of that 9 s, not the attention.  The next
+instrumentation has to be on the dense path (`wmma_gemm.cu`'s `pfg::kernel_bk64`), not on `qsa_prompt_attn.cu`.
+
+**The lesson**: a fitted component is a hypothesis, and an ablation is a measurement.  Two of this line's component splits came
+from fits (the "quadratic attention term" and the FLOP-based percentages) and both were wrong in the same direction - they
+invented a bottleneck that the hardware does not have.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
