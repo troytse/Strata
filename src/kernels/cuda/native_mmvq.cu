@@ -1217,7 +1217,6 @@ struct SmallTraits<RocmFp4FastBlock, 4> {
     }
 };
 
-template<>
 // Q3_0_ROCMFPX (ggml 104): block_rocmfp3 { uint8_t qs[12]; uint8_t e[2]; } = 32 values in 14 bytes - eight 3-byte
 // groups of eight 3-bit codes (magnitudes {0,1,2,4}, bit 2 the sign), two UE4M3 scales of 16 values.
 struct Q3FpxBlock { uint8_t qs[12]; uint8_t e[2]; };
