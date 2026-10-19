@@ -12067,6 +12067,37 @@ verify window (+8.5%), the prefill convert tables (+1.3%, which took prefill ove
 types, and the measurement correction (8i113) without which every decode figure in this line was meaningless.  Gates green
 throughout.
 
+### 8i127. The device bandwidth measured, the byte count corrected: decode is at 94% of the real roofline
+
+**8i123 used the wrong bandwidth (the 80.5 GB/s PCIe *copy* rate) and the wrong byte count (experts only, forgetting the dense
+projections).**  A microbenchmark settles the first:
+
+```
+device kernel: 222.77 ms, 5 passes of 4 GiB -> 192.8 GB/s (read+write)
+```
+
+**193 GB/s of device-memory bandwidth** (and that counts read *and* write, so the read-only rate is higher).
+
+**And the byte count has a second half the engine prints at load**: "496 native projection matrices, 1698.59 MiB of weights" -
+those dense weights are read every token too:
+
+| per token | |
+| --- | --- |
+| dense projection weights | **1.78 GB** |
+| expert slots (768 x 1.74 MB) | **1.34 GB** |
+| **total** | **3.12 GB** |
+
+At 193 GB/s that is a **62.0 tok/s ceiling, and the measured 58.2 is 94% of it.**
+
+**So decode really is at the memory roofline** - the earlier 97% and 95% were right by accident, from two errors that nearly
+cancelled.  And `--expert-cache 24576` is a `cudaMalloc`'d **device** cache (the 24,576 startup copies are its fill), so the
+experts are served from VRAM, not streamed over PCIe; the arena that cannot reserve is a separate host-side path.
+
+**This closes decode with a measured number**: 3.12 GB a token, 193 GB/s, 62 tok/s ceiling, 94% reached.  The remaining 6% is
+the read-only/read-write difference of the microbenchmark.
+
+**And it reopened prefill's framing correctly**: prefill is compute-bound (28% of DP4A), not memory-bound, as 8i123 established.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
