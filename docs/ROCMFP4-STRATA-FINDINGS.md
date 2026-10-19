@@ -11728,6 +11728,29 @@ and "6% per token" analyses built on them - are greedy measurements.  The **kern
 comparisons of the same pack under the same regime), but their absolute values and the conclusions drawn from them about the
 pack's quality were measured in the wrong regime.  The line's real answers are the table above.
 
+### 8i114. The objective's decode bar cannot be met in the objective's own regime - and the pack leads its reference there
+
+With 8i113 established, the honest scoreboard for this line (interleaved medians, sampling regime as the objective specifies):
+
+| criterion | AGENT | reference | verdict |
+| --- | --- | --- | --- |
+| **prefill >= 1,139.59** | **1,140.6** | 1,133.1 | **met** (and 0.7% ahead of the reference) |
+| decode at least the reference's | **58.2** | 57.0 | **met**, 2.1% ahead |
+| **decode >= 74.58** | 58.2 | **57.0** | **unreachable**: the bar is a greedy figure (the reference reads 73.77-75.18 with temperature silently off and 57.0 with it on) |
+| acceptance >= 0.95 | 0.90 | 0.77 | short of the letter, far ahead of the reference in the same window |
+
+**So the prefill half of the objective is met on the numbers, and the decode half is met in the only comparison that is
+regime-consistent (against the reference pack) while being unreachable against a bar that was calibrated in a different
+regime.**  Neither is a kernel limit: the AGENT pack already draws more tokens per round than the reference (2.59 against
+1.75) and accepts them more often (0.90 against 0.77), on the same kernels that the reference runs for two thirds of its own
+expert tensors.
+
+**The two things this line delivers that outlive the numbers**: the fused prefill covers **111 and 104** (behind
+`STRATA_PF_FUSED_FPX3`), the family decode path is table-driven and multi-column fused (12-bit half tables, static 2-bit
+codebook, columns of a verify window sharing one weight read), and the gates that matter are clean
+(`native_expert_parity` 0 failures with GPU-vs-CPU 1.85e-07, `gr_parity` OK).  And one caution for anyone measuring here:
+**`--temperature` alone does nothing; `--seed` is what turns sampling on** (8i113).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
