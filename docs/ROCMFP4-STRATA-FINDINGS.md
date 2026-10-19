@@ -11820,6 +11820,38 @@ behind the same wall** - a restructure of the GU row layout (prefill) and of the
 which needs an instrument this session did not get working (a phase timer inside the fused kernel; the decode-side
 `STRATA_MMVQ_TIMING` I added records only one call and is broken).
 
+### 8i118. Session close: the scoreboard, and why the last two walls need a fresh session
+
+**Final state of the locked pack and PLE, sampling regime (`--seed 42`, temp 0.7, MTP on), interleaved medians:**
+
+| | AGENT (111 + 104, 3.32 BPW) | reference (IQ2_XS + IQ4_NL, 3.46) | production (ROCmFP4-FAST, mostly Q6_K/Q8_0) |
+| --- | --- | --- | --- |
+| prefill | **1,140.6** | 1,133.1 | 1,130.2 |
+| decode | **58.2** | 57.0 | 39.8 |
+| acceptance | **0.90** | 0.77 | 0.60 |
+
+**Against the roofline**: prefill **28%** of the DP4A compute peak (3.5x headroom in principle), decode **1.4%** of compute and
+5.4% of bandwidth (i.e. latency-bound at batch 1, as a decode loop is expected to be).
+
+**The two walls, precisely:**
+
+1. **prefill** - the gate/up (111) half costs 3,173 ms for 400 B a layer against the down's 1,835 ms for 1,120 B, i.e. 5x worse
+   per byte.  Work-item count is excluded (TILE=64: 3,244 ms), and the interleaved gate/up read pattern (`wrow = (ur & 1) ?
+   up_off : 0`) accounts for at most 2x by transaction arithmetic.  **The remaining ~3x needs a phase timer inside the fused
+   kernel** - wait / convert / mma / epilogue - and every attempt at one this session either failed to compile against the
+   file's churn or was reverted rather than left half-done.
+2. **decode** - at 1.4% of compute the GPU is idle between ~90 layers of small dependent kernels, so the fix is fewer launches
+   per layer (fusion), a schedule restructure.
+
+**Both are restructures, not knobs, and both need an instrument that this session did not get working.**  Everything reachable has
+been tried and recorded: six kernel shapes, five tile/occupancy settings, three cache sizes, the multi-column layout, contiguous
+vs interleaved block slices, branchless codebook expansion, 12-bit half tables, a static 2-bit codebook, the PLE-shaped kernel,
+the multi-column fusion (+8.5%), and the prefill convert tables (+1.3%, which took prefill over its bar).
+
+**What a fresh session should do first**: write the phase timer against a *clean* copy of `moe_fused_iq.cu` (the file has been
+edited a dozen times and patch anchors no longer match), then act on what it shows - the loop body is small enough that four
+`clock64()` samples for block 0 thread 0 are enough to attribute wait / convert / mma / epilogue.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
