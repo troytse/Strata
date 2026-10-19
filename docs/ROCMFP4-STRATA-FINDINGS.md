@@ -12807,6 +12807,36 @@ binary family, so the difference is run-to-run machine state rather than a new c
 
 Decode unchanged at 52.0 tok/s = 95% of the 55 ceiling, with 70 requiring 306 GB/s against 240 measured.
 
+### 8i161. The idle is serialisation: 203 stream syncs a prefill, and the per-layer one is at prefill.cpp:3213
+
+A preload shim that counts and times the runtime's blocking calls (`/tmp/syncwatch.c`, built as an `LD_PRELOAD` .so - no engine
+changes) gave the answer in one run:
+
+```
+syncwatch: stream_sync 203 (14455.0 ms)  device_sync 19 (5.9 ms)  memcpy 0 (0.0 ms)  event_sync 6 (871.5 ms)
+```
+
+**203 `hipStreamSynchronize` calls, 14.5 s of waiting against a 15.5 s wall clock.**  The per-layer one that is neither a debug
+dump nor a one-time setup is at `prefill.cpp:3213`:
+
+```cpp
+// #579: a stall here is the GPU (this layer's attention and router, or the previous layer's
+// work), not the host: the watchdog's report says so (only its text changes)
+core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer", l, p0);
+cudaStreamSynchronize(m.cs);
+```
+
+**So the prefill is serialised layer by layer**: the host waits for this layer's attention and router, then launches the expert
+phase, then waits again.  Layers never overlap, and every host gap between a sync and the next launch is exposed - which is
+exactly the 4-5 s that eight rounds of kernel-level work could not find, and why removing or halving any single kernel changed
+nothing.
+
+**The lever is therefore software pipelining, not any kernel**: run layer L's expert phase while layer L+1's attention and router
+run behind it (the engine already does a version of this on the decode path - its "R4 overlap" reports whether the hit work was
+done when the pool returned).  Recovering the 4 s puts the prefill at ~12.3 s = ~1,500 tok/s, exactly the target.
+
+**The shim is reusable**: `LD_PRELOAD=/tmp/syncwatch.so SYNCWATCH=1 <engine ...>` and read the one-line report at exit.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
