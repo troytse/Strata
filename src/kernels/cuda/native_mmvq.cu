@@ -3635,10 +3635,42 @@ __global__ void q2fpx_mmvq_kernel(const uint8_t* __restrict__ w, const Q81Block*
 
 // STRATA_Q2FPX_GENERIC=1 routes type 111 back through the family kernel, so the two can be compared on
 // the same run without rebuilding.
-// defined further down (after the 3-bit kernels); declared here because the 2-bit entry point comes first
+// The 2-bit expert GEMV over a verify window: the columns share the weight block, so one block reads it once and does
+// NCOLS dots (the same fusion that earned +8.5% on the 3-bit side).
 template <int TY, int NCOLS>
 __global__ void q2fpx_rows_mc_kernel(const Q2FpxBlock* __restrict__ w, const Q81Block* __restrict__ x,
-                                     float* __restrict__ y, int nb, int n_out);
+                                     float* __restrict__ y, int nb, int n_out) {
+    const int lane = threadIdx.x & (WARP - 1);
+    const int li = lane & 15, slot = lane >> 4;
+    const int r0 = blockIdx.x * 4 + 2 * slot;
+    const Q2FpxBlock* wr[2];
+    wr[0] = (r0 + 0 < n_out) ? w + (size_t) (r0 + 0) * nb : nullptr;
+    wr[1] = (r0 + 1 < n_out) ? w + (size_t) (r0 + 1) * nb : nullptr;
+    float acc[2][NCOLS] = {};
+    for (int b = li; b < nb; b += 16) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            if (!wr[r]) continue;
+            const uint8_t* blk = reinterpret_cast<const uint8_t*>(wr[r] + b);
+#pragma unroll
+            for (int c = 0; c < NCOLS; ++c) acc[r][c] += q2fpx_block_dot(blk, x + (size_t) c * nb + b, g_q2fpx_lut);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < 2; ++r)
+#pragma unroll
+        for (int c = 0; c < NCOLS; ++c)
+#pragma unroll
+            for (int off = 8; off > 0; off >>= 1) acc[r][c] += __shfl_down_sync(0xffffffffu, acc[r][c], off, 16);
+    if (li == 0) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r)
+            if (wr[r]) {
+#pragma unroll
+                for (int c = 0; c < NCOLS; ++c) y[(size_t) c * n_out + r0 + r] = acc[r][c];
+            }
+    }
+}
 
 void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
                               int n_in, int n_out, int ncols, void* stream) {
