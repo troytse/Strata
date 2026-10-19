@@ -10987,6 +10987,30 @@ reached).
 **The fix is to add the same four pieces to `native_kernel`** - the kernel that actually runs this dispatch - or to point
 the dispatch at `native_w11_kernel`.  The former is the smaller, safer change.
 
+### 8i83. Correction of 8i82: neither kernel's `put` runs for 104 - the launch path itself is the unknown
+
+If there is one rule this line keeps re-learning, it is "check the instrument before trusting the conclusion".  **8i82 is
+wrong and this section retracts it.**
+
+**What 8i82 claimed**: that `launch<T, GU>` runs `native_kernel` while the 104 code went into `native_w11_kernel`, so the
+104 down fell through to Q2_0's decoder.  **What the next two experiments showed:**
+
+1. `convert<WT>` is **one** namespace-scope template (line 399) called from **both** kernels (663 and 951), so the 104
+   decode is shared and does execute wherever the type is dispatched - the claim that the wrong kernel had the code is
+   false.
+2. With the print moved into **`native_kernel`'s** `put` (the kernel `launch` dispatches) and made unconditional, it
+   **still produced zero lines** - so that `put` is not called with `WT = 104` either.
+
+**So the 104 down is not travelling through either kernel's decode path at all**, which means the unknown is upstream: the
+**dispatch** (`experts_native`'s gate, `native_supported`, or the launch selection) decides something other than what I have
+been assuming.  The instrument for the next step is therefore not inside the kernel but at the dispatch: print
+`g.gu_type`, `g.d_type`, `gu_covered`, `d_covered`, `native_supported` and which `launch<...>` case is taken, for the
+first call only.
+
+**And the state of the 104 route**: after 8i66-8i83 the arithmetic is proven exact (8i74), the decode-side defect is
+separate and reverted (8i76), the corruption follows the FPX3 gate (8i77), and the scales (8i78), `K16` (8i79), `wf`/`WR`
+(8i81) and both `put` sites (here) are eliminated as causes.  **What is left is the dispatch, and that is one print.**
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
