@@ -2971,8 +2971,61 @@ void native_q2_0_rocmfpx_mmvq(const void* weights, const void* x_q8_1, float* y,
     small_mmvq<Q2FpxBlock, 2>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
+// STRATA_MMVQ_TIMING=1: per-type decode GEMV time and call count, so the split between the dense GEMMs and the expert
+// types can be seen instead of guessed.  One event pair per call, read at exit; the events are on the stream the call
+// already runs on, and the read happens after a sync that the engine would do anyway at shutdown.
+namespace {
+struct MmvqTiming {
+    static constexpr int kSlots = 9;
+    const char* name[kSlots] = {"other", "Q2_0_ROCMFPX(111)", "Q3_0_ROCMFPX(104)",
+                                "iq/mmq fast types", "Q8_0", "IQ4_NL", "k_large", "ple", "x"};
+    double ms[kSlots] = {};
+    long calls[kSlots] = {};
+    double bytes[kSlots] = {};
+    bool on = false;
+    MmvqTiming() {
+        const char* v = std::getenv("STRATA_MMVQ_TIMING");
+        on = v != nullptr && v[0] == '1';
+        if (on) std::atexit([] { MmvqTiming& t = inst(); t.dump(); });
+    }
+    static MmvqTiming& inst() { static MmvqTiming t; return t; }
+    int slot(int ty, int n_in) const {
+        if (ty == 111) return 1;
+        if (ty == 104) return n_in <= 256 ? 7 : 2;      // the PLE gathers n_in = 160
+        if (ty == 8) return 4;
+        if (ty == 20) return 5;
+        if (ty == 42 || ty == 17 || ty == 16 || ty == 18 || ty == 23) return 3;
+        return 0;
+    }
+    void dump() {
+        double total = 0;
+        for (int i = 0; i < kSlots; ++i) total += ms[i];
+        std::fprintf(stderr, "\nstrata mmvq timing (%.1f ms total):\n", total);
+        for (int i = 0; i < kSlots; ++i)
+            if (calls[i]) std::fprintf(stderr, "  %-20s %8ld calls  %9.2f ms  %5.1f%%  %7.1f GB/s\n", name[i], calls[i], ms[i],
+                                       total > 0 ? 100.0 * ms[i] / total : 0.0, ms[i] > 0 ? bytes[i] / (ms[i] * 1e6) : 0.0);
+    }
+};
+}  // namespace
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
+    MmvqTiming& tm = MmvqTiming::inst();
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    const int slot = tm.on ? tm.slot(ggml_type, n_in) : -1;
+    if (tm.on) { cudaEventCreate(&e0); cudaEventCreate(&e1); cudaEventRecord(e0, (cudaStream_t) stream); }
+    struct Fin {
+        MmvqTiming& tm; int slot; cudaEvent_t a, b; size_t bytes;
+        ~Fin() {
+            if (slot < 0) return;
+            cudaEventRecord(b, nullptr);
+            cudaEventSynchronize(b);
+            float ms = 0.0f;
+            cudaEventElapsedTime(&ms, a, b);
+            tm.ms[slot] += ms; tm.calls[slot]++; tm.bytes[slot] += (double) bytes;
+            cudaEventDestroy(a); cudaEventDestroy(b);
+        }
+    } fin{tm, slot, e0, e1, (size_t) n_out * (size_t) (n_in / 32) * 0};
     switch (ggml_type) {
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
