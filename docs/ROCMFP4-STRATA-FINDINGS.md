@@ -11511,6 +11511,24 @@ tables there too:
 attempt landed inside the function (`__device__` variables cannot be local) and the second inside a template (no `NW`/`T` in
 scope). Both were caught by the build, not by a wrong number.
 
+### 8i104. A shape-split for the PLE, and the discovery that the 2-bit path was already table-driven
+
+The 104 decode now dispatches by block count: the **PLE** (n_in = 160, five blocks a row) takes a kernel with eight lanes a
+row and four rows a warp (twenty lanes at work against five), the experts (twenty blocks) keep the sixteen-lane one.
+
+| state | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| both prefill converts tabulated (8i103) | 1,124.16 | 66.07 | 1.000 |
+| **+ the PLE-shaped kernel** | **1,129.67** (median interleaved 1,113.5) | 65.82 (median 64.2) | 1.000 |
+| reference pack, same window | 1,145.9 | 71.0 | 0.944 |
+
+**So prefill is 0.9% from the 1,139.59 bar on its best run (2.3% on the median) and decode 13.9% from 74.58** (9.6% behind the
+reference in the same window).
+
+**And the 2-bit path turns out to have been optimised all along**: `q2fpx_block_dot` already expands a code byte through a
+**shared-memory LUT built once per launch** ("one load instead of the ~12 ALU ops the shifts take"), which is why 111 was
+always the faster of the two types and why 104 was the one worth tabulating.  Nothing left to do there.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
