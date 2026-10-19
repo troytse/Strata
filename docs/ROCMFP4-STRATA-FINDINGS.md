@@ -12289,6 +12289,31 @@ about; the JSON stopped parsing and the broken file was deployed for a moment.  
 arrays, the LDS sizing, the static_assert at line 1415 and both kernel variants changed together, and it is worth ~1 s of the
 4 s the 1,500 target needs.  That is a deliberate edit with the parity gate, not a single-round change.
 
+### 8i136. kTileRows 64 -> 96: the expert phase drops 28% (the first implementation-level win of this line)
+
+The routed-rows tile was **64** (`include/strata/prefill/moe_fused.hpp:24`).  With ~370 tokens routed to each expert at a
+19K-token prompt, a 64-row tile means each expert's weights are **read and converted ~5.8 times per prefill pass** - the same
+defect hipfire's gfx1151 grouped-MoE work describes ("re-reads each expert weight once per routed token; group so it is read
+once per chunk", [PR #479](https://github.com/warpfront/hipfire/pull/479)).
+
+**The change**: `kTileRows` 64 -> 96, and the launch path's `ALIAS=true` switched to `false` (the H tile gets its own
+`hs_sep` buffer, because at 96 rows 96 x 65 x 4 = 24,960 B no longer fits the 2 x 128 x 80 weight buffer, and a dedicated
+buffer puts the kernel at 62 KB of the 64 KB LDS).  128 rows was tried first and does not fit (70,656 B).
+
+| | baseline (64) | **96 rows** | change |
+| --- | --- | --- | --- |
+| gate/up | 3,652-3,827 ms | **2,602.9 / 2,746.8** | **-25 / -28%** |
+| down | 1,500-1,525 ms | **1,069.2 / 1,069.7** | **-29%** |
+| 19K prefill | 16,944 / 17,137 ms | **16,403.1 / 15,895.8** | **-3.2 / -7.2%** |
+| 1K prefill | 3,106-3,250 ms | 3,186.2 | inside the noise |
+
+**Gate: `native_expert_parity --synthetic` 0 failures.**  The mechanism matches the numbers: 64 -> 96 rows takes the weight
+re-reads from ~5.8x to ~3.9x, so the expert bytes and the convert work both fall by a third.
+
+**What this says about the remaining target**: the expert phase was 31% of prefill and this removed ~28% of it, i.e. ~8% of the
+total.  Reaching 1,500 tok/s still needs the dense GEMM and the attention, and the tile cannot grow further without a larger
+LDS budget (128 rows needs 70,656 B).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
