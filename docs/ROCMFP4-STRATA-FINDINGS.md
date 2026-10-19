@@ -11011,6 +11011,29 @@ first call only.
 separate and reverted (8i76), the corruption follows the FPX3 gate (8i77), and the scales (8i78), `K16` (8i79), `wf`/`WR`
 (8i81) and both `put` sites (here) are eliminated as causes.  **What is left is the dispatch, and that is one print.**
 
+### 8i84. The gate chain: `native_supported` has a second condition, and `requested()` is where 104 must still be let in
+
+The new host-side print at the launch switch produced **zero lines** while the output was broken - so **`experts_native` is
+never entered at all**, and the corruption happens before it.  Reading `native_supported` (the function `prefill.cpp:252`
+gates the whole native path on) gives the chain:
+
+| line | condition | with FPX3=1 and a 104 down |
+| --- | --- | --- |
+| 1494 | `off \|\| env == 0 \|\| !gu_covered(gu) \|\| !d_covered(d)` | **passes** (env=1, IQ2_XS covered, 104 covered by FPX3) |
+| 1498 | `env < 0 && gu != IQ3_S && gu != IQ3_XXS` | not taken (env = 1) |
+| 1512 | **`ok = d.ok && (requested() \|\| d.w12)`** | **`requested()` is declared elsewhere** - this is the remaining gate |
+
+**So the 104 down is already past every coverage test and is being rejected by `requested()`**, which decides whether the
+opt-in is on.  When it returns false, `native_supported` is false, `prefill.cpp:252` returns false, the pack is not treated
+as native, **no expert compute runs, and the output is zeros** - which is exactly the symptom, and it also explains why
+none of the kernel-side instruments ever fired.
+
+**Next step, small and decisive**: read `requested()`'s definition (it is not in `moe_fused_iq.cu`; it comes from the
+module's header/API) and see whether it carries a type list that has to accept 104 - or whether it only reads
+`STRATA_PF_FUSED` and the failure is `d.ok` (the IQ2_S occupancy probe) instead.  Either way it is one function, and the
+print at 1507 (`STRATA_PF_FUSED_REPORT=1`, which already exists) reports `requested()` and `d.ok` directly - **so the next
+run should simply set that env var and read the gate line**, no new code required.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
