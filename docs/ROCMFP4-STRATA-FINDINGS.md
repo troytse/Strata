@@ -11178,6 +11178,29 @@ next lever, and the fused-side arithmetic is now proven correct, which is what m
 (`198 220 641 ...` against `13 18 16 ...`), so it is the pack/prompt and not the kernel; the parity gate, not the text, is
 the correctness judgement here.
 
+### 8i91. A DP4A inner dot for 111/104: +2.4% decode, acceptance 1.000 - the geometry is the real cost
+
+The generic family kernel summed 32 decoded codes per block with a per-element table lookup.  Types 111 and 104 pack four
+codes a byte, so they now take a DP4A dot (the packing verified bit-exact against ggml's `to_float` and against a scalar
+dot in 8i74).
+
+| AGENT pack, fused 111+104 | prefill | decode | acceptance | tokens a round | ms a round |
+| --- | --- | --- | --- | --- | --- |
+| generic family dot | 1,115.90 / 1,109.67 | 56.39 / 58.47 | 0.96 | 3.84 | 67 |
+| **DP4A inner dot** | 1,101.66 / 1,090.37 | **59.00 / 58.55** | **1.000** | 3.84 | 65 |
+| reference (IQ2_XS + IQ4_NL) | 1,139.59 | 74.58 | 0.96 | 3.64 | **48.8** |
+
+**So the inner dot was only ~2.4% of the gap** - and the acceptance rising to 1.000 is a positive correctness signal (the
+same arithmetic, computed in the same order, agreeing with the drafter every time).
+
+**The remaining 27% is geometry, not arithmetic**: `rocmfpx_family_kernel_t` launches **one warp per output row** and does a
+`warp_sum` per row, while the dedicated kernels (Q2_0's, IQ2_XS's) put several rows in a warp with a register-blocked
+accumulator and no per-row reduction.  For the down that is 2,560 rows and for gate/up 1,280 a matrix, so the difference
+is launch and reduction overhead rather than the multiply.
+
+**That is the next lever and it is a real kernel**, not a flag: a family-typed variant of the dedicated shape (four rows a
+warp, `kqs` indexing, one scale pair per 32-value block).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
