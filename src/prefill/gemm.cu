@@ -735,6 +735,38 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     STRATA_ABSORB_HIPBLAS_STICKY("cublasGemmEx");
 }
 
+namespace {
+// STRATA_PF_GEMM_TIMING=1: GPU-event timing of the three dense paths, printed at exit.  The calls are asynchronous,
+// so CPU-side timing would read zero; events measure the stream itself and cost nothing to record.
+struct GemmTiming {
+    bool on = false;
+    cudaEvent_t ev[3][2]{};
+    long calls[3] = {0, 0, 0};
+    double total[3] = {0, 0, 0};
+    GemmTiming() {
+        const char* v = std::getenv("STRATA_PF_GEMM_TIMING");
+        on = v != nullptr && v[0] != '0' && v[0] != '\0';
+        if (!on) return;
+        for (int i = 0; i < 3; ++i) { cudaEventCreate(&ev[i][0]); cudaEventCreate(&ev[i][1]); }
+        std::atexit([] {
+            auto& g = inst();
+            std::fprintf(stderr, "prefill gemm timing: pf %.1f ms (%ld)  wmma %.1f ms (%ld)  fallback %.1f ms (%ld)\n",
+                         g.total[0], g.calls[0], g.total[1], g.calls[1], g.total[2], g.calls[2]);
+        });
+    }
+    static GemmTiming& inst() { static GemmTiming g; return g; }
+    void begin(int i, void* st) { if (on) { cudaEventRecord(ev[i][0], reinterpret_cast<cudaStream_t>(st)); ++calls[i]; } }
+    void end(int i, void* st) {
+        if (!on) return;
+        cudaEventRecord(ev[i][1], reinterpret_cast<cudaStream_t>(st));
+        cudaEventSynchronize(ev[i][1]);          // diagnostic mode: per-call, so the stream serialises
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, ev[i][0], ev[i][1]);
+        total[i] += (double) ms;
+    }
+};
+}  // namespace
+
 void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                float beta) {
     if (T <= 0 || N <= 0) return;
@@ -744,10 +776,18 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
     static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
-    if (pf_on && T >= pf_min_t && strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) return;   // S23: opt-in
-    if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
-        strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
-        return;
+    auto& tim = GemmTiming::inst();
+    if (pf_on && T >= pf_min_t) {
+        tim.begin(0, stream_);
+        const bool done = strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_);
+        tim.end(0, stream_);
+        if (done) return;   // S23: opt-in
+    }
+    if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f)) {
+        tim.begin(1, stream_);
+        const bool done = strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_);
+        tim.end(1, stream_);
+        if (done) return;
     }
 #endif
 #if defined(__HIPCC__)

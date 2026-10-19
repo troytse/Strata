@@ -12574,6 +12574,37 @@ instrumentation has to be on the dense path (`wmma_gemm.cu`'s `pfg::kernel_bk64`
 from fits (the "quadratic attention term" and the FLOP-based percentages) and both were wrong in the same direction - they
 invented a bottleneck that the hardware does not have.
 
+### 8i151. The dense GEMM measured at 3.2 s, and 5.9 s of a 19K prefill is still unattributed
+
+Instrumented the three dense paths with GPU events on the GEMM's own stream (`STRATA_PF_GEMM_TIMING=1`, events recorded on
+`stream_`, one synchronisation a call so the numbers are per-call rather than the last call's).  At 19K:
+
+```
+prefill                  18999 tokens in 15465.1 ms  ->  1228.51 tok/s  (time to first token 16592.2 ms)
+prefill gemm timing: pf 3223.1 ms (300)  wmma 0.0 ms (0)  fallback 0.0 ms (0)
+```
+
+**So the S23 dense GEMM is 3,223 ms of the 15.5 s prefill, over 300 calls** (48 layers x ~6 projections + the head) - it never
+falls through to the wmma or hipBLASLt paths.
+
+Attribution at 19K now stands at:
+
+| component | time | source |
+| --- | --- | --- |
+| experts | ~3.8 s | `fused split` timing |
+| **dense GEMM (S23)** | **3.2 s** | **GPU events (this section)** |
+| PLE | ~1.0 s | `--stats` |
+| process startup | ~1.45 s | 65-token extrapolation |
+| **accounted** | **9.45 s** | |
+| **still unattributed** | **~5.9 s** | the attention is excluded (8i150) |
+
+So the remaining third of the prefill is in kernels that do not go through `Gemm::f16` - the GDN/SSM (gated delta net),
+the hyper-connection paths, the norms and the router's top-k.  The next instrumentation belongs there.
+
+**Two measurement traps worth recording**: the events must be recorded on the *same stream* as the work (on the default stream
+they read 1.3 ms for 3.2 s of work), and with one event pair reused per path only the last call is measurable - the accumulate
+has to happen per call, which serialises the stream and is why the flag is diagnostic-only.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
