@@ -12276,6 +12276,19 @@ BK32) and 3,106.2 vs 3,359.9 at 1K (+8.2%), so the default is right and was left
 stage/barrier count accounts for most of the 22% difference.  Doubling BK to 128 would halve the stage count (LDS 20 KB -> 40 KB,
 still inside the 64 KB budget) for an estimated ~1 s, and that is the next structural change to try.
 
+### 8i135. The Q4 production script's state, and why BK=128 was not attempted blind
+
+`start.sh` already had the settings this line verified: `--expert-cache 24576` (all 48x512 experts resident, the decode lever),
+`--no-prefill-borrow`, model name `qwen3.8-flash-next-rocmfp4`, mtp-max-t 3 / spec-min-p 0.35 (tuned for this pack before this
+line).  **Added this round: `STRATA_PF_PAD=0`** (token-identical output, 1K -3.7%, 19K inside the noise) - and it caught a
+mistake of mine: the first attempt put the explanatory comment **inside the JSON heredoc**, which the script's own note warns
+about; the JSON stopped parsing and the broken file was deployed for a moment.  Fixed (comment outside, JSON validated, md5
+`324d1320`), and that is the second time this session that a comment in the wrong place broke a config.
+
+**BK 64 -> 128 for the gate/up path was assessed and not attempted blind**: it needs WLD 80 -> 144, NS halving, the fragment
+arrays, the LDS sizing, the static_assert at line 1415 and both kernel variants changed together, and it is worth ~1 s of the
+4 s the 1,500 target needs.  That is a deliberate edit with the parity gate, not a single-round change.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
