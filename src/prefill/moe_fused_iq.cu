@@ -22,7 +22,11 @@
 #include "strata/prefill/moe_fused_iq.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include <cuda_runtime.h>              // rocmfp4.hpp's device helpers need the runtime's __forceinline__/__uint_as_float
-#include "strata/kernels/rocmfp4.hpp"   // the ROCmFPX family's codebook and UE4M3 scale (the down experts)
+#include "strata/kernels/rocmfp4.hpp"
+
+#ifndef STRATA_ABL_CONV
+#define STRATA_ABL_CONV 0
+#endif   // the ROCmFPX family's codebook and UE4M3 scale (the down experts)
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -1081,8 +1085,14 @@ __device__ __forceinline__ void convert(const uint32_t (&w)[NW], const uint8_t* 
         s1 = T == T_Q4_0_ROCMFP4_FAST ? s0 : strata::kernels::rocmfp4_scale((uint8_t) ((w[4] >> 8) & 0xff));
     } else if constexpr (T == T_Q2_0_ROCMFPX) {
         // 32 two-bit codes over {-4, -1, 1, 4}, two UE4M3 scales of 16 values each.
+        if constexpr (STRATA_ABL_CONV) {
+            // ABLATION (build with -DSTRATA_ABL_CONV=1): the same kernel with a trivial decode - timing only, values wrong.
 #pragma unroll
-        for (int k = 0; k < 8; ++k) q[k] = g_q2fpx_byte4_pf[(w[k >> 2] >> (8 * (k & 3))) & 0xFF];
+            for (int k = 0; k < 8; ++k) q[k] = 0x01010101u;
+        } else {
+#pragma unroll
+            for (int k = 0; k < 8; ++k) q[k] = g_q2fpx_byte4_pf[(w[k >> 2] >> (8 * (k & 3))) & 0xFF];
+        }
         s0 = strata::kernels::rocmfp4_scale((uint8_t) (w[2] & 0xff));
         s1 = strata::kernels::rocmfp4_scale((uint8_t) ((w[2] >> 8) & 0xff));
     } else if constexpr (T == T_Q3_0_ROCMFPX) {
