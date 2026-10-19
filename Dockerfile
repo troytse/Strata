@@ -103,6 +103,17 @@ meta = {"source": "local", "version": setup.source_version(),
 (eng / "BUILD.json").write_text(json.dumps(meta, indent=1))
 PYEOF
 
+# Two paths for the engine, both valid: setup.py puts it in engine/ (ROOT / "engine" / EXE) and the configs it
+# writes point there, while the hand-written deployment configs in strata-container/ use /opt/strata/strata.  The
+# symlinks make the second form work without either of them having to know about the other.  The image encoder is
+# its own tool (tools/vision) but installed in the same directory, so it is linked alongside.
+RUN ln -sfn /opt/strata/engine/strata /opt/strata/strata; \
+    if [ -x /opt/strata/engine/strata-vision ]; then \
+        ln -sfn /opt/strata/engine/strata-vision /opt/strata/strata-vision; \
+    else \
+        echo 'no vision encoder in this build (BUILD_VISION != 1): text only' >&2; \
+    fi
+
 # the cmake trees are build-time only; the engine itself is what the container needs
 RUN rm -rf build build-vision
 
