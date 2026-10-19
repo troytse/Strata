@@ -12900,6 +12900,41 @@ real in production and costs nothing at 19K.
 (19K -4.7%), `STRATA_PF_PAD=0` (1K -3.7%), per-layer wait gate (short prompts -17..22%, 19K flat).  Final: **prefill 1,303
 tok/s = 87%**, **decode 52.0 = 95% of the 55 ceiling**.
 
+### 8i165. The trace that finally explains it: 69,149 launches for a 1K prefill, 100% GPU busy
+
+`rocprofv3 --runtime-trace` (the API trace, which unlike `--kernel-trace` survives this workload) writes a kernel CSV, and one
+1K-token prefill gives:
+
+| kernel | launches | GPU time |
+| --- | --- | --- |
+| **`dequant_gu_kernel`** | **11,591** | 241.2 ms |
+| **`dequant_flat...`** | **11,591** | 118.3 ms |
+| **`swiglu_il_kernel`** | **11,591** | 17.4 ms |
+| **hipBLASLt `MT128x32x16`** | **6,828** | **849.2 ms** |
+| hipBLASLt `MT64x32x8` | 6,828 | 162.9 ms |
+| `Cijk_S_PostGSU3` | 5,513 | 8.6 ms |
+| `gemm_wmma_16x16_1w` | 3,624 | 70.4 ms |
+| `pfg::kernel_bk64` (S23) | 3,362 | 394.7 ms |
+| `gemm_wmma_64x64_4w` | 2,720 | 111.2 ms |
+| **total** | **69,149** | **2,873 ms** |
+
+**Three conclusions, and they overturn the "GPU idle" story of 8i157-8i162:**
+
+1. **The GPU is not idle at all** - the kernels sum to 2,873 ms against a 2,740 ms wall clock, i.e. they run back to back.  The
+   ~3.8 s "idle" inferred from wall-minus-instrumented-subset was simply the cost of kernels no instrument covered.
+2. **The expert path launches three kernels per tile.**  `dequant_gu_kernel`, `dequant_flat...` and `swiglu_il_kernel` are each
+   launched **11,591 times** in a 1K prompt - ~34,800 launches of tiny kernels.  At 19K the tile count triples, so the prefill is
+   facing order **2 x 10^5** of those launches.
+3. **The dense projections are not all on the S23 WMMA path**: hipBLASLt runs 6,828 launches for 849 ms while `pfg::kernel_bk64`
+   runs 3,362 for 395 ms, so both paths serve the projections (S23 only for the shapes it takes).
+
+This is the same disease the Q2 line cured on its expert path - "one big blob a layer" instead of a kernel per expert/tile.  The
+fix here is a persistent/grid-wide expert kernel that loops over the tile table on the device, plus deciding which projections
+S23 should own so hipBLASLt's 6,828 launches disappear.
+
+**Tool note**: `rocprofv3 --runtime-trace --output-format csv` works on this workload where `--kernel-trace` and
+`rocprof-compute` do not; the kernel durations are `End_Timestamp - Start_Timestamp` in ns.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
