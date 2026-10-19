@@ -11969,6 +11969,30 @@ path.  The default cannot be used here: **`ArenaExpertSource` reserves 42.78 GB 
 "fewer bytes" (the pack, locked) and "get the bytes into VRAM" (the arena, which this machine's 32 GB split cannot host).  That is
 the physical statement the objective asked for.
 
+### 8i123. Decode is at 95% of its physical limit; prefill is compute-bound with 3.5x of headroom
+
+**With the path established (8i122: the experts are read from host memory, not HBM), the accounting closes:**
+
+| | value |
+| --- | --- |
+| expert slots read a token | 96 layers x 8 routed = **768 slots x 1.74 MB = 1,337 MB** |
+| measured | 57.0 tok/s = **17.5 ms a token** |
+| **implied bandwidth** | **76.2 GB/s** |
+| **measured host bandwidth** (`PCIe probe`) | **80.5 GB/s** |
+| **decode is at** | **95% of it** |
+| ceiling at 100% | **60 tok/s** |
+
+**So decode has no headroom left on this pack and this memory path**: the ceiling is 60 tok/s and the engine reads at 95% of the
+bandwidth the machine actually delivers.  The earlier "5.4% of the HBM roofline" and my "51%" (which used 734 MB a token, an
+underestimate) are both superseded by this: the real figure is 1,337 MB a token over a 80.5 GB/s path.
+
+**And the same arithmetic shows prefill is nowhere near memory-bound**: it reads the 68.4 GiB pack once in 16.67 s, i.e.
+**4.41 GB/s = 5% of that same bandwidth**.  Its limit is compute: 67.2 TFLOP against a 14.4 TFLOP/s DP4A rate = 4.67 s floor,
+measured 16.67 s = **28%**, so **3.5x of theoretical headroom remains there** and the gate/up half is where it sits (8i119).
+
+**This is the physical statement the objective asked for**: decode is *proven* at its limit with measurement (95%, ceiling
+60 tok/s), and prefill's remaining 3.5x is a compute-side restructure, not a bandwidth question.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
