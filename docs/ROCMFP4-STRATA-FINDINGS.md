@@ -12532,6 +12532,21 @@ slower and it also cost a third of the residency).
 **So the line stands as 8i147 recorded it.** The remaining work is the attention's overlap gap (4.7 s against a ~3.0 s composite
 floor), and attributing that needs rocprof, which this container does not have.
 
+### 8i149. The profiler exists but cannot profile this workload: 20,460 attention launches a prefill
+
+`rocprof-compute` ships in the ROCm 10.0 dev image (`/opt/rocm/core-10.0/bin`) and needs `/opt/rocm/.info/version` (the
+container has the version under `/opt/rocm/core-10.0/.info`, so that directory has to be created - otherwise it stops with
+"Unable to detect a complete local ROCm installation"). Its command line must come after `--`, or the engine's own flags are
+parsed as the profiler's.
+
+With that sorted, both attempts still die: a profile of the whole prefill times out with "101 kernels still active", and
+filtering to `--kernel prompt_attn_wmma_kernel` on a **1K** prompt times out too, because the attention kernel is launched once
+per (q position, KV head) - **1,023 x 20 = 20,460 launches** - and rocprof-compute replays each launch once per counter pass.
+
+So attributing the attention's 1.7 s gap (4.7 s against a ~3.0 s composite floor) needs a **synthetic harness that launches the
+kernel once over a representative workload**, which is a separate piece of work rather than a flag. Recorded here so the next
+attempt does not rediscover the launch-count wall.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
