@@ -11936,6 +11936,39 @@ pages`, after which the arena fill had not completed within a 30-minute window.
 PCIe-starved loop looks like.  With the experts resident the same kernels would read from HBM and the 1,089 tok/s bandwidth
 roofline becomes the relevant one again.
 
+### 8i122. CORRECTION to 8i121, and the real roofline: the experts come from host memory at PCIe speed
+
+**8i121 was wrong about the mechanism.**  Re-running with 200 tokens instead of 20 separates the one-time fill from the steady
+state, and every copy count is **identical**:
+
+| counter | 20 tokens / 15 rounds | 200 tokens / 102 rounds |
+| --- | --- | --- |
+| 1,740,800 B blobs | 24,576 | **24,576** |
+| host->device | 25,713 | **25,713** |
+| memcpy+memset | 52,646 | **52,648** |
+| kernel launches | 14,712 | **23,428** |
+
+**So every copy is startup**: 24,576 blobs = 42.78 GB = the arena fill.  In steady state only launches grow, by ~100 a round
+(~39 a token, ~0.4 ms) - not the bottleneck.  There is no per-token copying.
+
+**The real constraint is where the weights live.**  `--mmap-experts` is documented as *"opt OUT of the resident expert arena,
+back to MapViewOfFile"* - the default is the arena, and every run on this line passed `--mmap-experts`, i.e. the file-mapped
+path.  The default cannot be used here: **`ArenaExpertSource` reserves 42.78 GB of HOST memory and this machine only has
+`MemTotal 31 GB`** (the 128 GB is split 32 GB system / 96 GB VRAM per AGENTS.md 1.1), so it fails with
+`MAP_HUGETLB unavailable ... using 4 KB pages` and exits.
+
+**Which gives the honest roofline for this engine on this box:**
+
+| side | bytes | path | ceiling | measured | at |
+| --- | --- | --- | --- | --- | --- |
+| **decode** | 734 MB a token | **host memory / PCIe at 82.7 GB/s** | **112 tok/s** | **57** | **51%** |
+| decode, if it could be resident | 734 MB | HBM 800 GB/s | 1,089 tok/s | - | unreachable (arena cannot fit) |
+| **prefill** | 68.4 GiB once + compute | DP4A compute | 4.67 s | 16.7 s | **28%** |
+
+**So decode is at ~half of the bandwidth it actually has, not 5% of one it does not**, and the remaining factor of two sits between
+"fewer bytes" (the pack, locked) and "get the bytes into VRAM" (the arena, which this machine's 32 GB split cannot host).  That is
+the physical statement the objective asked for.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
