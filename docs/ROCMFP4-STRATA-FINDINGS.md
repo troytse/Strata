@@ -11075,6 +11075,35 @@ readings were chasing an artefact of where I put the prints, not the bug.
 pack, that calls `native_w11_kernel` (or its sibling), and that must be the source of the zeros.  One print at its top (and
 one after its kernel launch) will show whether it runs and what it launches.
 
+### 8i87. Handoff: the 104 down still produces zeros, and three plausible gates have now been refuted
+
+**State**: the fused prefill for a 104 down still yields an all-zero output (prefill 1,252 as measured - the timing is
+real, the values are not), and the print inside `native_w11_kernel`'s `put` still never fires.  What each attempt
+refuted:
+
+| attempt | result | refuted |
+| --- | --- | --- |
+| add 104 to the **fallback** `launch()` switch | zeros | that switch is not what gfx11 runs (8i86) |
+| add 104 to the **WMMA** `STRATA_NW_D` dispatch | zeros | the dispatch entry is necessary but not sufficient |
+| add 104 to **`occ_d`** (line 1569, which gates the launch with `if (occ_d)`) | zeros | `occ_d` is not the blocker either |
+
+**So the launch is still not happening, and the three places that look like the gate are not it.**  The honest reading is
+that my model of `experts_native`'s gfx11 body is wrong: there must be *another* early-out between `native_supported`'s
+"yes" (8i85 proved the gate passes) and the `STRATA_NW_D` macros - a buffer-allocation failure, a `rows <= 0` return, a
+size check, or a second `#if` branch.  `native_w11_kernel`'s LDS is `2*NW_ROWS*WLD` = 20,480 B plus `hs_sep` for the
+gate/up, and a 14-byte block changes nothing there, so an allocation is the most likely.
+
+**The instrument to use next is not in the kernel but at the top of the gfx11 body**: one print after the `if (rows <= 0)
+return`, one before the `STRATA_NW_D` chain, one after it.  That will separate "returned early" from "launched and produced
+zeros" in a single run, and it is the first thing a fresh session should do.
+
+**Everything else on this route is measured and closed** (8i74 arithmetic, 8i76 the decode side, 8i77 localisation, 8i78
+scales, 8i79 K16, 8i81 wf/WR, 8i83 both put sites, 8i85 the gate).  And the objective's speeds remain delivered by the
+IQ4_NL pack (1,139.59 / 74.58, 4.5-bit down), which is untouched by any of this.
+
+**Engine tree note**: the 104 work is behind `STRATA_PF_FUSED_FPX3` (inert by default), the decode entry is reverted, and
+three 104 comments/entries were added to the WMMA path (dispatch, `occ_d`) that are harmless while the flag is off.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
