@@ -12438,6 +12438,34 @@ are each within 1.6x of a floor, with the attention's gap needing profiler-level
 **The one thing that did move, and stays**: `kTileRows` 64 -> 96 took the expert phase down 28% and prefill up 9%, quality-clean
 and gate-green.
 
+### 8i143. Lowering the dense attention from Q6_K: the arithmetic works, the GGUF/pack protocol blocks it
+
+The owner's idea is the only remaining route to decode 70, and the arithmetic is sound: the pack serves its attention
+projections and `output.weight` out of the GGUF at Q6_K, and decode reads those on every token - **2.86 GiB of the 4.07 GiB a
+token costs**.  At Q4_0 (4.5 bpw) that becomes ~1.95 GiB, so the total lands at ~3.16 GiB and the 240 GB/s ceiling becomes
+**~71 tok/s**.  The experts (the family the literature calls dominant) would be untouched.
+
+The owner also supplied `imatrix_unsloth.gguf_file`, whose per-tensor `in_sum2` says the opposite of the literature:
+**attention/SSM mean 767,332 against the MLP/expert family's 333,351** over 744 and 672 tensors.  That is an input-magnitude
+proxy, not a measured perplexity sensitivity, but it is this model's own data and it means the change needs an empirical A/B,
+not a citation.
+
+**What was built**: `tools/dense_requant.py` - reads the target tensors from the **BF16 shards** (one clean rounding, not
+Q6_K -> Q4_0 twice), copies everything else byte-for-byte from the pack GGUF, rewrites the metadata with arrays tagged
+ARRAY + sub-type, and refuses to touch tensors outside `--only`.  Two guards matter: `--pack-types Q6_K` (the first run
+silently took 96 Q8_0 tensors down too) and passing `raw_shape` in destination-type bytes.
+
+**What blocks it**: the pack's `index.txt` records each tensor's type and shape, and the engine refuses a mismatch
+(`blk.0.attn_gate.weight: this pack holds the tensor only in its GGUF form`).  Regenerating the index with
+`iq_pack.py --skip-experts --compat-bf16` writes a different row layout than the full pack path (no data-length field), and a
+requantized GGUF written without `raw_shape` produces wrong header dims (ne0 15,728,640 instead of 2,560 x 10,240), while
+writing it with `raw_shape` made GGUFReader fail on reshape.  So the change needs `iq_pack.py` taught Q4_0 as a GGUF-served
+type and a verified requantizer round-trip - an integration task, not a repack.
+
+**State left behind**: the original pack and GGUF are untouched, the candidate GGUF was deleted, and the deliverable this line
+actually landed stands: `kTileRows` 64 -> 96 (expert phase -28%, prefill +9%) and `WCH` 32 -> 64 in the attention (a further
+-4.7% at 19K), for **prefill 1,272 tok/s = 85%** of the 1,500 target.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
