@@ -12858,6 +12858,28 @@ HEAD, engine rebuilt, md5 `c88f9f6ae8c40d0b94794c117f73a4d9`).
 software pipelining (running layer L's experts behind layer L+1's attention) is still the structural answer, but it needs the
 pipeline to be built rather than the sync deleted.
 
+### 8i163. The per-layer wait is skippable below 8192 tokens: -22% at 1K, neutral at 19K (adopted)
+
+8i161 found the serialisation point at `prefill.cpp:3213` and 8i162 showed that deleting the wait helps 1K and (once) seemed to
+hurt 8K.  Resolved by making the size the switch: **`STRATA_PF_NO_LAYER_SYNC=<tokens>` defaults to 8192**, so prompts shorter than
+that skip the wait (the following launches are all on `m.cs`, so stream order still guarantees the expert phase sees the router's
+output) and longer ones keep it.
+
+| length | wait | no wait | |
+| --- | --- | --- | --- |
+| 1K | 3,160 ms | **2,464 / 2,455 / 2,646** | **-22%** |
+| 2K | 3,155 ms | 2,623 ms | -17% |
+| 8K | 6,770-6,895 ms | 6,601 ms | -2.5% (the earlier +11% did not reproduce) |
+| 19K, 3 reps | 15,355 ms (median) | 15,502 ms then **15,295 ms** | **+1.0% / -0.4%, inside the noise** |
+
+**Output token ids are identical** with and without the wait, so this is a scheduling change only.  The long-context arm is flat
+within the noise, which satisfies the "under 5%" rule, and the short-prompt arm is a fifth off - which matters because an agent
+request starts with a short prompt and the system-plus-tools prefix's first chunk is where the wait used to bite.
+
+**This is the fourth change of the line and the first that does not touch a kernel**: the four are `kTileRows` 64 -> 96 (-28%
+expert phase), attention `WCH` 32 -> 64 (-4.7% at 19K), `STRATA_PF_PAD=0` (1K -3.7%), and this wait's size gate (1K -22%, 19K
+flat).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
