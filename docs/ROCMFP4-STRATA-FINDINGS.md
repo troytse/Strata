@@ -11226,6 +11226,28 @@ blindly - which is exactly what the last two rounds did.
 8i90: 947 -> 1,112.8, +17.5%), its numerics pass the engine's parity gate for `Q2_0_ROCMFPX`, acceptance is 1.000, and the
 104/111 arithmetic is bit-exact against ggml (8i74).
 
+### 8i93. The decode lane sweep: 56.4 -> 60.66 with the kernel, and lane count is not the lever either
+
+The family decode kernel went through four shapes, measured on the AGENT pack at the goal's sampling regime:
+
+| shape | decode | tokens a round | ms a token |
+| --- | --- | --- | --- |
+| generic family kernel (per-element table lookup) | 56.39 / 58.47 | 3.84 | 16.9 |
+| + DP4A inner dot | 59.00 / 58.55 | 3.84 | 16.5 |
+| + four rows a warp, 32 lanes a row | 58.90 / 58.79 | 3.84 | 16.5 |
+| **+ 16 lanes a row, two rows a warp** | **60.66** | 3.84 | **16.5** |
+| 8 lanes a row, four rows a warp | 59.58 | 3.64 | 16.8 |
+| reference pack (IQ2_XS + IQ4_NL) | 74.58 | 3.64 | **13.4** |
+
+**Also measured and rejected**: routing 111 through the family path instead of its own wrapper gives 18.3 ms a token
+against 16.9 - so 111's wrapper is already the better of the two and stays.
+
+**So the kernel work bought 56.4 -> 60.66 (+7.6%) and the shape sweep is exhausted at ~16.5 ms a token**, while the reference
+pack runs 13.4.  **The user's point is the right frame for this**: the AGENT pack is **3.32 BPW against the reference's
+3.46**, so it reads *fewer* bytes per token and should be *faster*; being 19% slower means the family types' decode kernels
+are still structurally behind the dedicated ones (register-blocked, one block a thread, no per-row reduction), and that gap
+is worth attacking rather than the shape.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
