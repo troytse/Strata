@@ -11676,6 +11676,26 @@ with the type mix (444 family tensors against 300 family + 144 IQ ones).
 (73.77 when the bar was set) and the AGENT 6% behind it, closing the bar means the family kernels having to be *faster per
 byte* than IQ2_XS/IQ4_NL, not merely equal - the remaining work is a kernel redesign with no measured headroom yet.
 
+### 8i112. The weights were being re-read once per verify column - fusing the columns is worth +8.5%
+
+**The largest decode win of the line, and it came from the traffic accounting rather than any arithmetic.** A verify window
+hands the expert GEMV several token positions at once (`ncols` 2-4), and the 104 kernel dispatched each column as its own
+`blockIdx.y` - so every weight block was fetched once **per column**.  The IQ multi-column kernels had always fused them; the
+kernel I wrote did not.
+
+Now one block reads a weight block once and does `NCOLS` dots:
+
+| AGENT pack, temp 0.7 | decode | acceptance |
+| --- | --- | --- |
+| before (per-column blocks) | 65.6 | 1.000 |
+| **columns fused (NCOLS 2-4)** | **72.16** (interleaved 71.31 / 71.04) | **1.000** |
+| reference pack, same window | 81.58 / 81.35 | 0.944 |
+
+**+8.5% on decode, prefill unchanged (1,142.69 / 1,132.07)**, and the bar is now 4.5% away rather than 12%.
+
+**Note the reference also reads 81.5 in that window** (against the 73.77 it showed when the bar was set), i.e. the machine is in
+a good state now - so the remaining 4.5% is real and the AGENT sits 12.6% behind the reference.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
