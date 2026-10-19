@@ -12145,6 +12145,29 @@ uniformly, with the expert half at 30% (five ablations, the fp16 inner loop and 
 half in F16 by pack design, and no single path left whose efficiency could be raised without changing the pack or writing a
 different GEMM engine.
 
+### 8i130. The Q2 AGENT pack fails real agent load; Q4 passes it - the decisive comparison
+
+A faithful agent session (system prompt + 3 tool schemas + a 3-step task, tool results fed back, up to 6 rounds), run
+against both packs on the same build-container server with the same config:
+
+| pack | per-round decode | aggregate | behaviour |
+| --- | --- | --- | --- |
+| **Q4** (`ROCmFP4-FAST-v2-ple16`) | 55.1 / 63.0 / 64.7 / 44.6 | **50.0 tok/s** | **four correct rounds**: bash -> bash -> read -> conclusion |
+| **Q2 AGENT** (`Q2_AGENT4`) | 41.1 / 49.1 / 51.6 | - | **260 tokens of garbage, no tool call, 3 runs out of 3** |
+
+**Q4's final answer was exactly right** (43 `.md` files at the top level, `TEST_REQUESTS.md`, 1516 bytes - independently
+verified), and its tool sequence was sound. **Q2's output in all three runs was degenerate text**, e.g.
+`[done - 作で、 - 分析 (analysis:` and `<tool_call><|im_start|>bin:step: 让我: 我: :` - it does not merely answer badly, it stops
+being a model.
+
+**So the Q2 pack is not usable for agentic or chat traffic**, and its apparent tok/s advantage is an artefact of measuring
+garbage. **This also explains the production log's 20-26 tok/s**: the model was burning tokens in reasoning loops and malformed
+tool calls, not the engine being slow. Measured properly, both packs do about 50 tok/s on real work and the Q4 one also gets the
+answers right.
+
+**Practical conclusion for the owner's "quality first" boundary**: keep Q4 as the production pack; the Q2 AGENT work stands as an
+engine demonstration (prefill ~1.14 k tok/s, decode at 94% of the memory roofline) that the quantisation cannot safely use.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
