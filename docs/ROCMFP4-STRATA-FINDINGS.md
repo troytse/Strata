@@ -11494,6 +11494,23 @@ multi-column layout and three cache sizes combined - and it lands the AGENT pack
 **One wrong first attempt, worth recording**: the first table used a 12-bit key for the whole 24-bit group, so it collapsed
 codes 4-7 onto codes 0-3 (acceptance fell to 0.216).  A group needs two 12-bit lookups, not one.
 
+### 8i103. The same tables in the prefill converts: prefill 1,110 -> 1,124 (target now 1.4% away)
+
+The fused prefill's `convert` had the same per-code unpack the decode dot had before 8i102, so both family types now take
+tables there too:
+
+| change | prefill | decode | acceptance |
+| --- | --- | --- | --- |
+| before (arithmetic unpack both types) | 1,110.38 / 1,101.89 | 65.99 / 65.05 | 1.000 |
+| + the 12-bit half tables for 3-bit | 1,119.05 | 65.82 | 1.000 |
+| **+ a 256-entry byte table for 2-bit** | **1,124.16** | **66.07** | **1.000** |
+
+**So prefill is now 1.4% from the 1,139.59 bar** and decode 11.4% from 74.58, with acceptance perfect throughout.
+
+**And the two failures are worth keeping**: the table has to sit at **file scope, before the `convert` template** - the first
+attempt landed inside the function (`__device__` variables cannot be local) and the second inside a template (no `NW`/`T` in
+scope). Both were caught by the build, not by a wrong number.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
