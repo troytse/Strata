@@ -12837,6 +12837,27 @@ done when the pool returned).  Recovering the 4 s puts the prefill at ~12.3 s = 
 
 **The shim is reusable**: `LD_PRELOAD=/tmp/syncwatch.so SYNCWATCH=1 <engine ...>` and read the one-line report at exit.
 
+### 8i162. Skipping the per-layer sync: -22% at 1K, +11% at 8K, neutral at 19K - reverted
+
+Tested 8i161's serialisation directly: an env-gated skip of the `cudaStreamSynchronize` at `prefill.cpp:3213`
+(`STRATA_PF_NO_LAYER_SYNC=1`), safe by stream order because every following launch is on the same stream, and skipped only when
+no CPU expert can read host memory.  Output token ids came out **identical**.
+
+| length | base | no layer sync | |
+| --- | --- | --- | --- |
+| 1K (3 reps) | 3,160.4 / 3,414.2 / 3,149.7 (median 3,160) | **2,464.0 / 2,556.9 / 2,365.2 (median 2,464)** | **-22%** |
+| 8K | 6,894.9 | 7,651.1 | **+11%** |
+| 19K | 15,416.0 | 15,597.2 | flat |
+
+So the wait is a real serialisation point only for **very short prompts** - at 8K the GPU work per layer already fills it, and
+letting the host run ahead makes it *worse* (likely the queued work meets the borrowed buffers or raises cache pressure).  Under
+the "nothing may regress by more than 5% at any length" rule this is **not a clean win and was reverted** (prefill.cpp back at
+HEAD, engine rebuilt, md5 `c88f9f6ae8c40d0b94794c117f73a4d9`).
+
+**What remains true from 8i161**: 203 syncs a prefill, 14.5 s of waiting, and the per-layer one is the serialisation point - so
+software pipelining (running layer L's experts behind layer L+1's attention) is still the structural answer, but it needs the
+pipeline to be built rather than the sync deleted.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
