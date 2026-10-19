@@ -11441,6 +11441,35 @@ window).
 **The down kernel work is kept** (DP4A + 16 lanes + two rows a warp, acceptance 1.000): it is a real ~4% on decode and it
 is the simplest of the shapes that measured best.
 
+### 8i101. The two packs' tensor mixes are nearly identical - so the gap is the family kernels' inner loop, not their shape
+
+Counting the tensors of both packs (gguf metadata):
+
+| type | AGENT4 | IQ2_XS + IQ4_NL pack |
+| --- | --- | --- |
+| `Q2_0_ROCMFPX` (111) | **260** | 164 |
+| `Q3_0_ROCMFPX` (104) | **184** | 136 |
+| `IQ2_XS` | - | 96 |
+| `IQ4_NL` | - | 48 |
+| F32 / F16 / BF16 / ROCMFP4_FAST | 388 / 365 / 24 / 3 | 388 / 365 / 24 / 3 |
+| **expert tensors** | **444** | **444** |
+
+**So the reference pack is not "the fast-type pack"** - **300 of its 444 expert tensors are the same 111/104 types**, and only 144
+(32%) are IQ2_XS/IQ4_NL.  Both packs therefore run the family decode kernels for most of their expert work.
+
+**That means the 55% per-round difference (AGENT 63.7 ms against the reference's 41.0, both verifying the same 5 positions)
+cannot come from a type-mix difference of 32%** - it can only come from the family kernels being roughly **3x less efficient
+per byte** than IQ2_XS/IQ4_NL's, which is also why six kernel shapes, five tile/occupancy settings, the multi-column layout
+and three cache sizes all failed to move it: **the shape is not the problem, the inner loop is.**
+
+**And one shape idea was actively wrong**: slicing a lane's blocks contiguously (to "coalesce") measured **47.87** against
+60.3 - because `b = li; b += 16` already has the 16 lanes reading blocks 0-15 in one iteration, i.e. 224 contiguous bytes.
+Reverted; the lesson is that this kernel's access pattern was already coalesced.
+
+**Where that leaves the objective**: the remaining work is inside `rocmfpx_block_dot_dp4a` / `small_q8_dot` (the 3-byte
+unpack plus codebook lookups per block), not in how rows, lanes or blocks are distributed - and measuring that needs the
+per-kernel timing the CLI does not expose (`STRATA_SPLIT_TIMING` and `STRATA_DECODE_TIMING` report phases, not kernels).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
