@@ -913,3 +913,27 @@ struct Mat { const uint8_t* d; int type; int n_in, n_out; std::string nm; };
 生产形态(§8b、start 脚本)零影响。
 
 **⇒ 若 type 30 不支持**:退一步用 `tools/mtp_rt.py` 的新 packer(路线 A),但那条要先读懂 uint8 块格式。
+
+## 41. 路线 B 的技术未知已清除:type 30 不支持,但转换路径现成
+
+**实测**:`native_mmvq_supported`(native_mmvq.cu:2832)支持的 ggml 类型是
+`2, 6, 7, 8, 11, 12, 13, 14, 20, 21, 22, 23, 29, 42, 100, 101` —— **不含 30(BF16)**。
+
+**⇒ 所以 `mat()` 对 BF16 张量会直接 `exit(1)`("which the native MMVQ does not take")。**
+
+**但引擎已有现成的转换器**:`K::native_q8_0_pack_host(src, dst, n_in, n_out)`
+(q36_engine.cu:950 处已用于把 F32 打成 Q8_0 注册给 MMVQ)⇒ **加载草稿 gguf 时把 BF16 转成 Q8_0(type 8,受支持)即可。**
+
+**⇒ 因此路线 B 的完整实现是**:
+```
+--mtp-gguf <file>:
+  ① 打开 gguf,取 blk.<N>.* 张量;
+  ② F32/BF16 的小张量(norm/路由)照旧走 f32()(它已支持 BF16,§868-885);
+  ③ 投影类 BF16 张量 → native_q8_0_pack_host → cudaMalloc 一份 Q8_0 → Mat{type=8};
+  ④ 专家张量:先确认它们在 gguf 里的实际类型 —— 若是受支持的量化类型(29/100 等)则**原样使用**,
+     否则同样转 Q8_0(**不需要重写 blob_of**);
+  ⑤ 全部 Mat 建好后,现有的 forward_mtp 不用改。
+```
+**⇒ 结论:没有新内核、没有新打包器,只有一段"读 + 转 + 建 Mat"的加载代码(约 120 行)。**
+
+**⇒ 这同时解决第 ③ 段**:量化后的 MTP 也可以走同一条入口(只要类型受支持),不需要为每种量化造 pack。
