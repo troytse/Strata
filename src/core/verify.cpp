@@ -557,6 +557,7 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
                     const NativeHead* head, int max_t, std::string& err) {
+    dflash_head_ = head;   // the draft's rows go through the same head as the window's
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -901,6 +902,23 @@ bool Verifier::dflash_open(const std::string& path, int64_t n_embd, int max_t, s
         err = e.what();
         return false;
     }
+}
+
+bool Verifier::dflash_picks(int32_t* out, int n, cudaStream_t cs, std::string& err) {
+    err.clear();
+    if (!have_dflash_ || dflash_head_ == nullptr || !dflash_head_->loaded()) return false;
+    const int nv = (int) n_vocab_;   // the head's vocabulary; the verifier already knows it
+    if (logit_bias_device_ != nullptr) { /* bias is for the normal head only */ }
+    std::vector<float> row((size_t) nv);
+    for (int r = 0; r < n && r < 8; ++r) {
+        const cudaStream_t st = cs != nullptr ? cs : (ext_stream_ != nullptr ? ext_stream_ : cs_);
+        if (st == nullptr) { err = "dflash picks need a stream"; return false; }
+        if (!dflash_head_->run(dflash_out_ + (size_t) r * dflash_N_, row.data(), (void*) st, err)) return false;
+        int best = 0;
+        for (int v = 1; v < nv; ++v) if (row[(size_t) v] > row[(size_t) best]) best = v;
+        out[r] = best;
+    }
+    return true;
 }
 
 bool Verifier::copy_dflash_states(float* host, int t, int slots) const {

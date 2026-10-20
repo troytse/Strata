@@ -7249,6 +7249,7 @@ int main(int argc, char** argv) {
         // neither fires, plain one-token-per-round decoding - slower, never wrong: the verify window still
         // confirms every emitted token against the real model regardless of where the draft came from.
         const bool use_mtp = !o.mtp.empty();
+    const bool use_dflash = !o.dflash.empty();
         // STRATA_PREFILL_HELPER_SOURCE (opt-in): the prompt path may take a blob a helper's VRAM cache already
         // holds from that cache instead of reading the files again.  The helpers are idle while a prompt is read
         // (the serve path is serial: no batch slots), so the copy needs no ordering against their kernel streams.
@@ -13819,10 +13820,22 @@ int main(int argc, char** argv) {
                 return 2;
             }
             window[0] = x;
+            // --dflash: the draft's own eight candidates, from the states this run captured.  They take the place the MTP's drafts
+            // would fill; the verify window and the acceptance accounting below are untouched.
+            static int32_t dfp[8];
+            static bool df_ok = false;
+            const bool use_dflash = !o.dflash.empty();
+            if (use_dflash && !first_window) {
+                std::string derr;
+                df_ok = ver.dflash_picks(dfp, T - 1, ver.window_stream(), derr);
+                if (!df_ok && !derr.empty()) std::fprintf(stderr, "strata generate: dflash picks: %s\n", derr.c_str());
+            }
             for (int i = 1; i < T; ++i) {
                 const size_t at = produced.size() - 1 + (size_t) i;
-                int32_t d = from_sfx ? sbuf[(size_t) i - 1] : use_mtp ? drafts[(size_t) i - 1]
-                                                    : at < oracle.size() ? (int32_t) oracle[at] : 0;
+                int32_t d = from_sfx ? sbuf[(size_t) i - 1]
+                            : (use_dflash && df_ok) ? dfp[i - 1]
+                            : use_mtp ? drafts[(size_t) i - 1]
+                            : at < oracle.size() ? (int32_t) oracle[at] : 0;
                 if (i >= T_mtp) d = cbuf[(size_t) (i - T_mtp)];
                 if (o.spec_corrupt > 0 && (++corrupt_counter % o.spec_corrupt) == 0) d = (d + 1) % (int32_t) n_vocab;
                 window[(size_t) i] = d;
