@@ -1050,3 +1050,27 @@ graph 已就位（所以"减少 launch"不成立）；配置旋钮（草稿数�
 rocprofv3 --kernel-trace -d /tmp/kvdir -o k1 -- /tmp/strata.host <与生产相同的参数，注意 --spec T>=2 是硬要求>
 # 然后用 sqlite 读 rocpd_kernel_dispatch_* + rocpd_string_* 按 kernel_id 聚合 start/end
 ```
+
+### 6.40 🔴 两次自我更正：MTP 不是净亏；rocBLAS 那 37.5% 是 graph 捕获的假象
+
+**更正一：MTP 是 2.4 倍收益，不是净亏。**
+同一二进制、同一参数，只差 `--mtp`：
+
+| 环境 | 带 MTP | 不带 MTP |
+|---|---|---|
+| 宿主机 | 36.88 tok/s | 63.72 tok/s |
+| **容器（生产口径）** | **69.98 tok/s** | 29.41 tok/s |
+
+**⇒ 容器里 MTP 是 **69.98 对 29.41 = 2.4x**，与模型自洽：不带投机时每 pass 1 token、约 34 ms ⇒ 29 tok/s；
+带投机时 2.38 token/pass ⇒ 70 tok/s。**
+**⇒ 宿主那两个数字不可信**：宿主与容器的 GPU 调优/时钟状态不同，我那两个 run 也没有对齐环境 ⇒ **不能作为结论**。
+
+**更正二：§6.39 的"rocBLAS 占 37.5%"极可能是 graph 捕获开销。**
+那些 profile 只跑 8-32 个 token，窗口里包含 graph 的**捕获/内核选择**阶段，而 rocBLAS/Tensile 在捕获期会被大量调用
+（workspace 分配、kernel 选择）。**决定性反证**：MTP 既然是 2.4x 收益，草稿路径就不可能有 100 ms/pass 的 rocBLAS 开销。
+
+**⇒ 教训（写进方法论）**：profiler 的采样窗口必须**足够长**（例如 128 个 token 以上，并丢掉前若干 pass），
+否则会把**一次性**的捕获/编译开销当成**稳态**瓶颈。这与"不跨 `-r` 比较"、"第一遍数据必须丢"是同一条纪律。
+
+**⇒ 因此 decode 的稳态模型回到**：每 pass ≈34 ms、2.38 token ⇒ 70 tok/s；带宽地板 8-13 ms ⇒ 仍有 2.6-4x 差距，
+但**尚未定位**到具体 kernel（需要长窗口的 profile，而不是 8-32 token 的短窗口）。
