@@ -28,7 +28,7 @@ __device__ __forceinline__ int swz_off(int k, int row) {
     return SWZ ? (k ^ ((row & 3) << 4)) : k;
 }
 
-template <bool SWZ>
+template <bool SWZ, bool EPI = false>
 __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
                                             int* __restrict__ C, int M, int N, int K) {
     __shared__ __align__(16) int8_t sA[2][BM][BK];
@@ -38,10 +38,20 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
     const int num_n = (N + BN - 1) / BN;
     const int m0 = (blockIdx.x / num_n) * BM, n0 = (blockIdx.x % num_n) * BN;
     i8v8 acc[4][2];
+    float facc[4][2][8];
 #pragma unroll
     for (int i = 0; i < 4; ++i)
 #pragma unroll
-        for (int j = 0; j < 2; ++j) acc[i][j] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+        for (int j = 0; j < 2; ++j) {
+            acc[i][j] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+            for (int e = 0; e < 8; ++e) facc[i][j][e] = 0.0f;
+        }
+    // EPI: the cost the pure probe skips.  A real kernel cannot keep one int32 accumulator across K, because the weight
+    // scale changes every 32 values: it must drain the fragment to float and fold (wscale x xscale) once a stage, which is
+    // the 21.4% the engine's 8bx decomposition puts on the epilogue.  One scale a stage here (the structure, not the exact
+    // per-32 bookkeeping, is what costs).
+    const float wsc = 0.0004f, xsc = 0.0011f;
     // 8 waves x 32 lanes x 16 B = 4 KB a pass; A is BM x BK = 8 KB, B is BN x BK = 8 KB
     const int r0 = tid >> 1;                              // 128 rows, 2 rows a thread
     // double buffered: stage 0 is loaded, then each iteration prefetches the next stage into named registers while the
@@ -77,6 +87,17 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
             acc[0][1] = wmma_i8(a0, b1, acc[0][1]); acc[1][1] = wmma_i8(a1, b1, acc[1][1]);
             acc[2][1] = wmma_i8(a2, b1, acc[2][1]); acc[3][1] = wmma_i8(a3, b1, acc[3][1]);
         }
+        if (EPI) {
+            const float sc = wsc * xsc * (float) (1 + (kb / BK) % 7);   // varies a stage, like real block scales do
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+#pragma unroll
+                    for (int e = 0; e < 8; ++e) facc[i][j][e] = fmaf((float) acc[i][j][e], sc, facc[i][j][e]);
+                    acc[i][j] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+                }
+        }
         __syncthreads();
         if (kb + BK < K) stage(cur ^ 1, kb + BK);
     }
@@ -87,7 +108,14 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
             const int r = m0 + wm * 64 + i * 16 + l16, c = n0 + wn * 32 + j * 16 + 8 * hi;
-            if (r < M && c + 7 < N) *reinterpret_cast<i8v8*>(&C[(size_t) r * N + c]) = acc[i][j];
+            if (r < M && c + 7 < N) {
+                if (EPI) {
+#pragma unroll
+                    for (int e = 0; e < 8; ++e) C[(size_t) r * N + c + e] = (int) facc[i][j][e];
+                } else {
+                    *reinterpret_cast<i8v8*>(&C[(size_t) r * N + c]) = acc[i][j];
+                }
+            }
         }
 }
 
@@ -101,18 +129,18 @@ int main(int argc, char** argv) {
         if (hipMemset(A, 1, (size_t) M * K) || hipMemset(B, 1, (size_t) N * K)) return 1;
         const int blocks = ((M + BM - 1) / BM) * ((N + BN - 1) / BN);
         hipEvent_t e0, e1; hipEventCreate(&e0); hipEventCreate(&e1);
-        for (int i = 0; i < 2; ++i) { if (swz) k_i8<true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false><<<blocks, 256>>>(A, B, C, M, N, K); }   // warm
+        for (int i = 0; i < 2; ++i) { k_i8<true, true><<<blocks, 256>>>(A, B, C, M, N, K); }   // warm
         hipDeviceSynchronize();
         float best = 1e9f;
         for (int i = 0; i < 5; ++i) {
             hipEventRecord(e0);
-            if (swz) k_i8<true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false><<<blocks, 256>>>(A, B, C, M, N, K);
+            if (swz) k_i8<true, true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false, true><<<blocks, 256>>>(A, B, C, M, N, K);
             hipEventRecord(e1);
             hipEventSynchronize(e1);
             float ms = 0; hipEventElapsedTime(&ms, e0, e1); if (ms < best) best = ms;
         }
         const double tflop = 2.0 * M * N * K / 1e12;
-        std::printf("  swz=%d  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
+        std::printf("  swz=%d epilogue  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
                     (int) swz, M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
         hipFree(A); hipFree(B); hipFree(C);
     }
