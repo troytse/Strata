@@ -762,3 +762,27 @@ blk.48.ffn_gate_shexp / ffn_up_shexp                              ← 共享专�
 
 **⇒ 已有资产**:`mtp_rt.py` 本身(它做后端的 relayout/量化)、`STRATA_GGUF_PY=/root/ROCmFPX/gguf-py`(已确认可用)、
 以及这两个 BF16 文件的张量清单。
+
+## 35. 转换器的现状与阻塞(本轮)
+
+**已写**:`tools/mtp_extract.py`(取 `blk.48.*` → 重命名 → 合并 gate/up → 写 MTP-only gguf)。
+**阻塞**:`gguf-py` 的 writer 只接受 `F16/F32/F64/I8/I16/I32/I64`。
+
+**实测 `blk.48` 的 dtype 分布**:
+```
+11 个 float32    ← 投影/norm/路由(可写)
+21 个 uint8      ← **量化块**(专家权重是量化的,不是 BF16!)
+gate shape = (512, 640, 5120)   ← [专家数][n_ff][n_embd]
+```
+
+**⇒ 所以**:① 专家张量是**量化存储**的(尽管文件名写 BF16),writer 不接受 uint8;
+② `n_ff = 640`(MTP 层比主模型小得多),`n_embd = 5120`?? **注意这里 5120 ≠ 2560** ⇒ 需核对
+(可能是 gate/up 合并前的形状,或 MTP 层的 ffn 输入维度与主模型不同)。
+
+**⇒ 下一步(两条路)**
+1. **绕过 writer**:直接按 gguf 二进制格式手写(张量数据原样拷贝,只改名字与目录)⇒ 不走 gguf-py 的 dtype 检查;
+2. 或**跳过 MTP-only gguf 这一步**:直接读完整 gguf 的 `blk.48.*` 张量,在内存里合并 gate/up,
+   然后**直接产出 `dense.bin`/`experts.bin`/`dense.txt`**(即把 `mtp_rt.py` 的逻辑与抽取合成一个脚本)
+   —— 这条路更短,且完全避开 writer 的限制。
+
+**⇒ 推荐 2**:目标产物本来就是那三个文件,中间的 gguf 只是 `mtp_rt.py` 的输入格式,没必要一定造出来。
