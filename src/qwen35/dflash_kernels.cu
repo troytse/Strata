@@ -130,6 +130,26 @@ __global__ void k_silu_mul(float* g, const float* u, int n) { const int i = bloc
 
 __global__ void k_add(float* y, const float* a, const float* b, int n) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = a[i] + b[i]; }
 
+// fc over the five captured states, reading the layout the capture writes: [slot][token][channel].  The generic matmul wants
+// [channel][token], so using it here read the states transposed - which showed up as a draft accepted one time in seven.
+__global__ void k_fc5(const unsigned short* __restrict__ W, const float* __restrict__ st5, float* __restrict__ y,
+                      int N, int T) {
+    const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    const int c = warp;
+    if (c >= N) return;
+    for (int p = 0; p < T; ++p) {
+        float acc = 0.0f;
+        for (int k = lane; k < 5 * N; k += 32) {
+            const int slot = k / N;
+            const int n = k - slot * N;
+            acc += bf2f(W[(size_t) k * N + c]) * st5[((size_t) slot * T + p) * N + n];
+        }
+        for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
+        if (lane == 0) y[(size_t) c * T + p] = acc;
+    }
+}
+
 bool forward(const Weights& w, const float* states5, float* out, int T, void* stream) {
     constexpr int N = 2560, NH = 32, NKV = 8, HD = 128, FF = 7680, NG = N / 16, TAPS = 2;
     const auto st = (hipStream_t) stream;
@@ -162,7 +182,8 @@ bool forward(const Weights& w, const float* states5, float* out, int T, void* st
     { const unsigned short* W = bfw("fc.weight"); if (W == nullptr) return false;
       const unsigned short* Wp = W;
       // k_mm wants the input contiguous [n_in][T], and states5 already is: layer-major, then token, then channel
-      k_mm_fast<<<((N + 7) / 8 + 31) / 32 * 32 / 8, 256, 0, st>>>(Wp, states5, fc_o, 5 * N, N, T); }
+      (void) Wp;
+      k_fc5<<<((N + 7) / 8 + 31) / 32 * 32 / 8, 256, 0, st>>>(W, states5, fc_o, N, T); }
     if (hipGetLastError() != hipSuccess) return false;
     for (int l = 0; l < 5; ++l) {
         char nm[64];
