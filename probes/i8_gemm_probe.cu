@@ -171,6 +171,55 @@ __global__ void k_i8_simple(const int8_t* __restrict__ A, const int8_t* __restri
     }
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// k_i8_tiled: the same arithmetic as k_i8_simple (0/16384 against the CPU reference) with the tiling that makes it
+// worth running - 128 rows x 128 cols a block, eight waves of eight 16x16 tiles, one 32-k stage in LDS, TWO WMMA issues a
+// stage because one instruction covers 16 rows x 32 k.
+__global__ void __launch_bounds__(256) k_i8_tiled(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
+                                                  int* __restrict__ C, int M, int N, int K) {
+    constexpr int BMt = 128, BNt = 128, BKt = 32;
+    __shared__ __align__(16) int8_t sA[BMt][BKt];
+    __shared__ __align__(16) int8_t sB[BNt][BKt];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int l16 = lane & 15, hi = lane >> 4;
+    const int num_n = (N + BNt - 1) / BNt;
+    const int m0 = (blockIdx.x / num_n) * BMt, n0 = (blockIdx.x % num_n) * BNt;
+    // this wave's eight tiles: 4 row groups x 2 column groups
+    const int wm = wave & 1, wn = wave >> 1;               // 2 x 4 = 8 waves over 8 tile-groups
+    i8v8 acc[8];
+#pragma unroll
+    for (int t = 0; t < 8; ++t) acc[t] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+    const int r0 = tid >> 1;                              // 128 rows, 2 rows a thread
+    for (int kb = 0; kb < K; kb += BKt) {
+        const int kq = 16 * (tid & 1);
+        *reinterpret_cast<int4*>(&sA[r0][kq]) = *reinterpret_cast<const int4*>(A + (size_t) (m0 + r0) * K + kb + kq);
+        *reinterpret_cast<int4*>(&sB[r0][kq]) = *reinterpret_cast<const int4*>(B + (size_t) (n0 + r0) * K + kb + kq);
+        __syncthreads();
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+            const int ko = 16 * half;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int ti = (wm * 4 + (t >> 1)) * 16, tj = (wn * 2 + (t & 1)) * 16;
+                const i8v4 av = *reinterpret_cast<const i8v4*>(&sA[ti + l16][ko]);
+                const i8v4 bv = *reinterpret_cast<const i8v4*>(&sB[tj + l16][ko]);
+                acc[t] = wmma_i8(av, bv, acc[t]);
+            }
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+        const int ti = (wm * 4 + (t >> 1)) * 16, tj = (wn * 2 + (t & 1)) * 16;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int r = m0 + ti + 2 * e + hi, c = n0 + tj + l16;
+            if (r < M && c < N) C[(size_t) r * N + c] = acc[t][e];
+        }
+    }
+}
+
 #ifndef I8_PROBE_NO_MAIN
 int main(int argc, char** argv) {
     const bool swz = argc > 1 && argv[1][0] == '1';
@@ -180,21 +229,21 @@ int main(int argc, char** argv) {
         int8_t *A, *B; int* C;
         if (hipMalloc(&A, (size_t) M * K) || hipMalloc(&B, (size_t) N * K) || hipMalloc(&C, (size_t) M * N * 4)) return 1;
         if (hipMemset(A, 1, (size_t) M * K) || hipMemset(B, 1, (size_t) N * K)) return 1;
-        const int blocks = ((M + BM - 1) / BM) * ((N + BN - 1) / BN);
+        const int blocks = ((M + 127) / 128) * ((N + 127) / 128);
         hipEvent_t e0, e1; hipEventCreate(&e0); hipEventCreate(&e1);
-        for (int i = 0; i < 2; ++i) { k_i8<true, true><<<blocks, 256>>>(A, B, C, M, N, K); }   // warm
+        for (int i = 0; i < 2; ++i) { k_i8_tiled<<<blocks, 256>>>(A, B, C, M, N, K); }   // warm
         hipDeviceSynchronize();
         float best = 1e9f;
         for (int i = 0; i < 5; ++i) {
             hipEventRecord(e0);
-            if (swz) k_i8<true, true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false, true><<<blocks, 256>>>(A, B, C, M, N, K);
+            k_i8_tiled<<<blocks, 256>>>(A, B, C, M, N, K);
             hipEventRecord(e1);
             hipEventSynchronize(e1);
             float ms = 0; hipEventElapsedTime(&ms, e0, e1); if (ms < best) best = ms;
         }
         const double tflop = 2.0 * M * N * K / 1e12;
-        std::printf("  swz=%d epilogue  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
-                    (int) swz, M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
+        std::printf("  k_i8_tiled  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
+                    M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
         hipFree(A); hipFree(B); hipFree(C);
     }
     return 0;

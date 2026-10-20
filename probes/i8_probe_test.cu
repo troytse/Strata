@@ -24,15 +24,15 @@ int main() {
     hipMemcpy(dA, A.data(), A.size(), hipMemcpyHostToDevice);
     hipMemcpy(dB, B.data(), B.size(), hipMemcpyHostToDevice);
     hipMemset(dY, 0, Y.size() * 4);
-    const dim3 blocks((M + 15) / 16, (N + 15) / 16);
-    k_i8_simple<<<blocks, 32>>>(dA, dB, dY, M, N, K);             // one wave a tile, copied from the working probe
+    const int nblk = ((M + 127) / 128) * ((N + 127) / 128);
+    k_i8_tiled<<<nblk, 256>>>(dA, dB, dY, M, N, K);               // 128x128 tiles, eight waves, two issues a stage
     hipDeviceSynchronize();
     if (hipGetLastError() != hipSuccess) { std::printf("  kernel error\n"); return 1; }
     hipMemcpy(Y.data(), dY, Y.size() * 4, hipMemcpyDeviceToHost);
     int bad = 0, first = -1;
     for (size_t i = 0; i < Y.size(); ++i)
         if (Y[i] != R[i]) { ++bad; if (first < 0) first = (int) i; }
-    std::printf("  k_i8_simple (one wave a 16x16 tile): %d of %zu outputs differ", bad, Y.size());
+    std::printf("  k_i8_tiled (128x128 blocks, eight waves): %d of %zu outputs differ", bad, Y.size());
     if (first >= 0) std::printf("   first at r=%d c=%d: kernel %d vs reference %d",
                                 first / N, first % N, Y[first], R[first]);
     std::printf("\n  %s\n", bad == 0 ? "PASS" : "FAIL");
