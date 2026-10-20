@@ -1,0 +1,96 @@
+// INT8 WMMA dense-GEMM throughput probe (goal: dense INT8 WMMA, step 0).
+//
+// The engine's dense path is 70.9 TFLOP at 19K in 3.19 s = 22.2 TFLOP/s, i.e. 37% of gfx1151's 59.39 peak, while the expert
+// kernels - which use v_wmma_i32_16x16x16_iu8 - reach 46.8 (79%).  This probe answers one question before any integration
+// work: on the real dense shapes, what does an int8-operand WMMA GEMM actually reach?  If it does not clear ~40 TOP/s then
+// the dense block's limit is not the multiply unit and the plan changes.
+//
+// Operands are raw int8 (no q8_1 scales): the scales cost a float multiply per output and are measured separately once the
+// MMA density is known.  Tile: 128 rows x 128 cols, 8 waves, BK 64, one barrier per stage (no double buffer yet - this is a
+// floor, not a tuned kernel).
+#include <hip/hip_runtime.h>
+#include <cstdio>
+#include <cstdlib>
+
+typedef int i8v4 __attribute__((ext_vector_type(4)));    // 16 int8 = one 16-byte LDS load
+typedef int i8v8 __attribute__((ext_vector_type(8)));    // 8 int32 accumulators
+
+__device__ __forceinline__ i8v8 wmma_i8(i8v4 a, i8v4 b, i8v8 c) {
+    return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
+}
+
+constexpr int BM = 128, BN = 128, BK = 64;
+
+__global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
+                                            int* __restrict__ C, int M, int N, int K) {
+    __shared__ __align__(16) int8_t sA[BM][BK];
+    __shared__ __align__(16) int8_t sB[BN][BK];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int wm = wave & 1, wn = wave >> 1;               // 2 row groups x 4 col groups = 128 x 128
+    const int num_n = (N + BN - 1) / BN;
+    const int m0 = (blockIdx.x / num_n) * BM, n0 = (blockIdx.x % num_n) * BN;
+    i8v8 acc[4][2];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j) acc[i][j] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+    // 8 waves x 32 lanes x 16 B = 4 KB a pass; A is BM x BK = 8 KB, B is BN x BK = 8 KB
+    const int r0 = tid >> 1, kq = (tid & 1) * 32;          // 128 rows, 2 halves of BK
+    for (int kb = 0; kb < K; kb += BK) {
+        *reinterpret_cast<int4*>(&sA[r0][kq]) =
+            *reinterpret_cast<const int4*>(A + (size_t) (m0 + r0) * K + kb + kq);
+        *reinterpret_cast<int4*>(&sB[r0][kq]) =
+            *reinterpret_cast<const int4*>(B + (size_t) (n0 + r0) * K + kb + kq);
+        __syncthreads();
+#pragma unroll
+        for (int ks = 0; ks < BK; ks += 16) {
+            i8v4 a0, a1, a2, a3, b0, b1;
+            // A fragments: wave's 64 rows, 16-row tiles; lane l16 addresses row l16 of the tile
+            a0 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 0 * 16 + (lane & 15)][ks]);
+            a1 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 1 * 16 + (lane & 15)][ks]);
+            a2 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 2 * 16 + (lane & 15)][ks]);
+            a3 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 3 * 16 + (lane & 15)][ks]);
+            b0 = *reinterpret_cast<const i8v4*>(&sB[wn * 32 + 0 * 16 + (lane & 15)][ks]);
+            b1 = *reinterpret_cast<const i8v4*>(&sB[wn * 32 + 1 * 16 + (lane & 15)][ks]);
+            acc[0][0] = wmma_i8(a0, b0, acc[0][0]); acc[1][0] = wmma_i8(a1, b0, acc[1][0]);
+            acc[2][0] = wmma_i8(a2, b0, acc[2][0]); acc[3][0] = wmma_i8(a3, b0, acc[3][0]);
+            acc[0][1] = wmma_i8(a0, b1, acc[0][1]); acc[1][1] = wmma_i8(a1, b1, acc[1][1]);
+            acc[2][1] = wmma_i8(a2, b1, acc[2][1]); acc[3][1] = wmma_i8(a3, b1, acc[3][1]);
+        }
+        __syncthreads();
+    }
+    // store: this wave owns rows wm*64..+64, cols wn*32..+32; lane holds one 16x16 tile's 8 int32 for column lane_lo
+    const int l16 = lane & 15, hi = lane >> 4;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int r = m0 + wm * 64 + i * 16 + l16, c = n0 + wn * 32 + j * 16 + 8 * hi;
+            if (r < M && c + 7 < N) *reinterpret_cast<i8v8*>(&C[(size_t) r * N + c]) = acc[i][j];
+        }
+}
+
+int main() {
+    const int shapes[][3] = {{19000, 2560, 2560}, {19000, 2560, 6144}, {19000, 10240, 2560}};
+    for (auto& s : shapes) {
+        const int M = s[0], N = s[1], K = s[2];
+        int8_t *A, *B; int* C;
+        if (hipMalloc(&A, (size_t) M * K) || hipMalloc(&B, (size_t) N * K) || hipMalloc(&C, (size_t) M * N * 4)) return 1;
+        if (hipMemset(A, 1, (size_t) M * K) || hipMemset(B, 1, (size_t) N * K)) return 1;
+        const int blocks = ((M + BM - 1) / BM) * ((N + BN - 1) / BN);
+        hipEvent_t e0, e1; hipEventCreate(&e0); hipEventCreate(&e1);
+        for (int i = 0; i < 2; ++i) k_i8<<<blocks, 256>>>(A, B, C, M, N, K);   // warm
+        hipDeviceSynchronize();
+        float best = 1e9f;
+        for (int i = 0; i < 5; ++i) {
+            hipEventRecord(e0); k_i8<<<blocks, 256>>>(A, B, C, M, N, K); hipEventRecord(e1);
+            hipEventSynchronize(e1);
+            float ms = 0; hipEventElapsedTime(&ms, e0, e1); if (ms < best) best = ms;
+        }
+        const double tflop = 2.0 * M * N * K / 1e12;
+        std::printf("  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
+                    M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
+        hipFree(A); hipFree(B); hipFree(C);
+    }
+    return 0;
+}
