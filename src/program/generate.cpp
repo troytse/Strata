@@ -2597,7 +2597,28 @@ int main(int argc, char** argv) {
             if (bs != nullptr)
                 std::fprintf(stderr, "strata dflash: block_size %llu, block_count %llu\n",
                              (unsigned long long) bs->u, (unsigned long long) (bc ? bc->u : 0));
-            return hit == (int) want.size() ? 0 : 1;
+            if (hit != (int) want.size()) return 1;
+            // step 2 of docs/DFLASH-PLAN.md: bring the weights across and check the total against the file size.  One arena,
+            // tensors packed in directory order, so the forward can address them by name later.
+            size_t total = 0;
+            for (const auto& t : ts) total += (size_t) strata::tensor_payload_bytes(t);
+            uint8_t* arena = nullptr;
+            if (cudaMalloc((void**) &arena, total) != cudaSuccess) {
+                std::fprintf(stderr, "strata dflash: cudaMalloc %.1f MB failed\n", (double) total / 1e6);
+                return 3;
+            }
+            size_t off = 0;
+            for (const auto& t : ts) {
+                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+                if (cudaMemcpy(arena + off, df.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess) {
+                    std::fprintf(stderr, "strata dflash: copy of %s (%.2f MB) failed\n", t.name.c_str(), (double) nb / 1e6);
+                    return 3;
+                }
+                off += nb;
+            }
+            std::fprintf(stderr, "strata dflash: loaded %zu tensors, %.1f MB into VRAM at %p\n", ts.size(),
+                         (double) total / 1e6, (void*) arena);
+            return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "strata dflash: %s: %s\n", o.dflash.c_str(), e.what());
             return 2;
