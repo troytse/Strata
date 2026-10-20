@@ -340,3 +340,26 @@ assembly stage 3 (attention out):  differ 32341 / 32768  worst 0.1256
 `k_rms_head<<<dim3(T, nh), 128>>>`）与共享内存/寄存器限制；② 用 `hipGetLastError()` 在每个 launch 后单独检查，
 定位是哪一个返回 `invalid argument`；③ 再对齐 rope 的 `nrot`（元数据里没有单独的 rope 维度，需按 `key_length=128`
 与参照实现的 rope 约定推断 —— **`nrot=64` 是我假设的，可能就是错的那一点**）。
+
+## 19. rope:内核在任意 nrot 下都正确，所以约定要由 hparams 定
+
+`probes/dflash_rope_test.cu` 用 NeoX 的 rotate_half 约定（配对 (d, d + nrot/2)）分别按 nrot=64 与 nrot=128 与 CPU 参考对拍：
+
+```
+nrot=64  : differ 0 / 32768  worst 0
+nrot=128 : differ 0 / 32768  worst 0
+```
+
+**⇒ 两者都 0 差异(因为内核与参考用同一公式)** ⇒ 这个测试**不能**判定模型用哪个 nrot,只能证明**公式实现是对的**。
+
+**⇒ nrot 的来源**:参照实现用 `hparams.n_rot()`,而 llama.cpp 的默认是 `n_embd_head_k`(这里是 **128**);
+DFlash2 的元数据里**没有** `*.rope.dimension_count` ⇒ **应取 128**。
+
+**⇒ 因此第 18 节那次失败("rope 后 31,285/32,768 处不符 + invalid argument")**不是 rope 公式错**:
+我的内核与参考当时都用 64,应当一致 ⇒ 真正的缺陷在别处,最可能是**那次 `invalid argument` 的 launch**
+(某个 kernel 根本没跑,导致 q 未被改写)或**组装时的 head 布局**。
+
+**⇒ 下一步(收窄到两点)**
+1. **逐 launch 检查 `hipGetLastError()`**,定位 `invalid argument` 是哪一个 kernel(`k_rms_head` 的 `dim3(T, nh)` 与
+   `k_rope` 的 `dim3(T, nh)` 都是二维 grid,需确认没有超限或参数错位);
+2. **把 nrot 改成 128**(与 `hparams.n_rot()` 的默认一致)后重跑组装对拍。
