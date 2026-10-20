@@ -654,3 +654,28 @@ strata dense i8: weight upload 30.1 ms over 252 tensors
 而这条线的总收益上限是 −0.5 s（19K 的 −3%）。
 
 **这轮新增的开关 `STRATA_PF_BN128` 默认关，可留作反例记录。**
+
+### 6.24 真正的瓶颈是 VGPR：248/256，不是 LDS
+
+从 code object 的元数据里读出来的（`llvm-readobj --notes` 对 `strata.*hipv4-amdgcn...` 包）：
+
+```
+.name:  _ZN3pfg11kernel_bk64EPKDF16_S1_Pfiiiiii
+.sgpr_count: 24
+.vgpr_count: 248          <- 关键
+.vgpr_spill_count: 0
+.private_segment_fixed_size: 0
+```
+
+**248 个 VGPR ⇒ 每个 SIMD 只能驻留 1 个 wave（2×248 > 256）⇒ 延迟几乎无法被其他 wave 掩盖。**
+**这才是 58% 的物理原因；6.20 里"LDS 55.3 KB 是瓶颈"的结论**是错的**（LDS 55.3/64 KB 还有余量）。**
+
+**验证性的尝试**：给 `kernel_bk64` 加 `__launch_bounds__(256, 2)`（要求编译器按 2 blocks/CU 压缩寄存器）——
+**VGPR 仍是 248，耗时 3,252.0 ms（原 3,240.5）** ⇒ **编译器无法在不溢出的前提下降到 ≤128**
+⇒ 这个 hint 无效，**要降寄存器只能改代码（减少累加器）**。
+
+**因此唯一正确的下一步**：新建 `BN=128 / BK=64 / 单缓冲` 变体（`acc[4][2]` = 16 个 float，而不是 32 个），
+目的是把 VGPR 从 248 降到 ~180 以内 ⇒ 2 waves/SIMD ⇒ 延迟掩盖翻倍，同时保住 BK=64 的权重访存复用。
+（注意：这是**不同于** 6.23 里那个 `BK=32/BN=128` 的变体 —— 那个既减了 BN 又减了 BK，两侧的复用都损失了，所以慢 56%。）
+
+**验收**：与 `kernel_bk64` 逐位一致 + 1K/19K + 双闸门。
