@@ -66,21 +66,20 @@ NEEDS_T = {"hc_attn_inject.weight", "hc_attn_down.weight", "hc_attn_up.weight",
 DROPPED = ("indexer.k_proj",)
 
 def as_f32(t):
-    """A gguf tensor as float32 with `ne`'s ordering.
+    """A gguf tensor as float32, shaped like `ne` reversed (the numpy memory order of a gguf tensor).
 
-    gguf-py hands BF16 back as raw bytes, so the numpy array's last dimension is twice the element count and the axes
-    are the reverse of ne.  Reshaping to (ne2, ne1, ne0 * 2) and viewing every two bytes as one BF16 recovers both the
-    shape and the values; the per-expert slice then has the row convention blob_of expects (a gate row is H weights,
-    a down row is FF), so no transpose is needed.
+    The element count comes from ne rather than from the array: gguf-py hands BF16 back as raw bytes whose last
+    dimension is twice the element count, and not every tensor follows that rule the same way - inferring it cost a
+    sixteen-byte tensor where forty thousand values were expected.
     """
     ne = [int(x) for x in t.shape]
+    shape = tuple(reversed(ne))
+    n = int(np.prod(ne))
     raw = np.asarray(t.data)
-    if raw.dtype == np.float32:            # already decoded (some tensors come back this way)
-        return raw.reshape(tuple(reversed(ne))) if raw.size == int(np.prod(ne)) else raw.ravel()
-    want = tuple(ne[::-1][:-1]) + (ne[0] * 2,) if len(ne) > 1 else (ne[0] * 2,)
-    raw = raw.reshape(want)
-    bits = raw.view(np.uint16).astype(np.uint32) << 16
-    return bits.view(np.float32)
+    if raw.dtype == np.float32:
+        return raw.reshape(shape) if raw.size == n else raw.ravel()[:n].reshape(shape)
+    bits = np.frombuffer(raw.tobytes(), dtype=np.uint16)[:n].astype(np.uint32) << 16
+    return bits.view(np.float32).reshape(shape)
 
 def q2_0_rows(x: np.ndarray) -> np.ndarray:
     """(rows, H) float32 -> (rows, H // 64, 18): ggml's Q2_0 blocks, fp16 scale then 16 bytes of 2-bit codes.
@@ -190,6 +189,10 @@ def main() -> int:
             else:
                 kind = "f32"
                 data = arr.astype(np.float32).tobytes()
+            n_want = int(np.prod([int(x) for x in t.shape]))
+            n_got = len(data) // (4 if kind == "f32" else 34 * 4 if kind == "q8_0" else 1)
+            if kind == "f32" and len(data) != n_want * 4:
+                raise SystemExit(f"{name}: wrote {len(data)} bytes, expected {n_want * 4} for {n_want} values")
             f.write(data)
             dims = arr.shape if arr.ndim == 2 else (arr.size, 1)
             lines.append(f"{out_name} {kind} {dims[0]} {dims[1]} {off} {len(data)}")
