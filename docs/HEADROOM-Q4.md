@@ -870,3 +870,26 @@ probes/klo_test.cu（T=64, N=128, K=64，CPU 参考）:  differ 0 / 8192      �
 **⇒ 结论对目标的影响**：41.5 TFLOP/s = 峰值 26%，只需比现状 **+20%** —— 但它必须来自**消除真实 GEMM 的停顿**
 （buffer descriptor 去掉热循环里的钳制、把 global 预取插到 WMMA 之间），而不是"多用理论算力"。
 这两条是 AMD 官方八步里我们唯一还没做的，也是下一步。
+
+### 6.33 profiler 不可用：下一步无法再靠盲试推进
+
+尝试 `rocprof-compute`（3.8.0，rocprofiler-sdk 后端）对 gfx1151 上的稠密 GEMM 采样：
+
+```
+INFO [roofline] Profiling roofline counters only.
+INFO Rocprofiler-Compute version: 3.8.0
+INFO Profiler choice: rocprofiler-sdk
+   << 之后无输出、无 workdir、进程挂住 >>
+```
+
+两种调用都如此（默认 profile 与 `--roof-only`，`--prefill 2048` 缩短窗口）。⇒ **在此容器里无法取得 stall / 占用率 / 达成带宽**。
+
+**为什么这构成阻塞**：6.31/6.32 已经把问题定性为"真实 GEMM 的停顿占大头"（22% of 159.7 TFLOP/s 峰值，而
+hipBLASLt 4.0、引擎另一条 WMMA 9.8、我们 34.7 ⇒ 我们在实用带上沿）。要把 34.7 提到 41.5（+20%），必须**定位**
+具体是哪类停顿（LDS 往返、global 延迟、还是 1 wave/SIMD 下的 issue 间隙）。没有 profiler 就只能按 AMD 八步继续盲试，
+而盲试已经用掉 **14 个方向**（瓦片 3、缓冲 2、BN 2、PAD、OCC、数据类型、248-VGPR 约束、launch_bounds、公开配置
+64x64/k_step32、GM 块分组 5 档）**全部不优于基线**。
+
+**⇒ 需要的外部条件（二选一）**：
+1. 让 `rocprof-compute` 在此容器可用（很可能需要 `--device`/`--kernel` 过滤、或用 `rocprofv3` 直接采 dispatch 计数）；
+2. 或先在**宿主机**（非容器）跑一次 profile 把 CSV 给我 —— 有了 stall 分类，下一步就是确定性的。
