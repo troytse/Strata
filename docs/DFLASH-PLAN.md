@@ -735,3 +735,30 @@ decode        8 tokens in 332.7 ms -> 24.05 tok/s
 
 **⇒ 第 1 步的工具**:`tools/iq_pack.py` 或现有 pack 生成脚本应能按张量名抽取;`blk.48` 是 MTP 层
 (48 层主模型 + 第 49 层 = `blk.48`)。
+
+## 34. 第 ②段的实际阻塞:命名/布局与 `mtp_rt.py` 的期望不一致
+
+`tools/mtp_rt.py --gguf <mtp gguf> --out <rt>` 是生成 `mtp-rt` 格式的正确工具,但它期望**已转换过**的 MTP gguf:
+读的是 `mtp.layers.0.mlp.experts.gate_up_proj`(gate/up **合并**成一个张量)。
+
+**而业主新下的两个文件是标准 gguf**,MTP 层在 `blk.48.*`,实测共 **32 个张量**:
+```
+blk.48.nextn.hc_head_norm.weight / hc_head_down / hc_head_up     ← MTP 特有的 head 投影
+blk.48.hc_attn_inject / hc_attn_norm / hc_attn_down / hc_attn_up  ← 超连接
+blk.48.ffn_gate_exps / ffn_up_exps / ffn_down_exps                ← 路由专家(分开的三个)
+blk.48.ffn_gate_inp / ffn_gate_inp_shexp                          ← 路由
+blk.48.ffn_gate_shexp / ffn_up_shexp                              ← 共享专家
+（其余 18 个未列出）
+```
+
+**⇒ 所以需要一个小转换器(下一步)**:
+1. 从完整 gguf 里取这 32 个张量;
+2. 名字映射 `blk.48.` → `mtp.layers.0.`,并把 `ffn_gate_exps`/`ffn_up_exps` **合并成 `mlp.experts.gate_up_proj`**
+   (mtp_rt.py 的注释说明它期望 gate/up 行交错:2r = gate r、2r+1 = up r);
+3. 写出一个 MTP-only gguf;
+4. 再喂 `mtp_rt.py` ⇒ 得到 BF16 版运行时包(即"未量化的 MTP 头");
+5. 与现有 `mtp-rt`(Q4/Q8 量化)对照测接受率;
+6. 再对第 4 步的产物**量化到 ROCmFP4** ⇒ 目标第 ③ 段的"质量 vs 速度"最优点。
+
+**⇒ 已有资产**:`mtp_rt.py` 本身(它做后端的 relayout/量化)、`STRATA_GGUF_PY=/root/ROCmFPX/gguf-py`(已确认可用)、
+以及这两个 BF16 文件的张量清单。
