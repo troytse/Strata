@@ -396,3 +396,49 @@ Q4_K 的 scale 是**每 32 值一个**，不能折进每行一个。两条路：
 
 **⇒ 结论：INT8 WMMA 仍是"唯一能改算术上限"的手段，但它带来的绝对收益只有 0.4 s 量级；
 与它收益相当、且零数值风险的还有两条（F16 内核调优、A 按层融合）。三者叠加上限约 1.5 s（15.5 -> 14.0 s）。**
+
+### 6.14 引擎集成的执行说明（无歧义版；供下个会话机械执行）
+
+**现状**：`src/prefill/dense_i8.cu` 已有 `strata::prefill::dense_i8::run(X_f16, W_q4k, Y, T, N, K, ldy, stream)`，
+但它是"Q4_K 权重 + 逐元素 epilogue"的旧骨架（6.6 里那版，**未通过正确性**）。
+**已验证正确的实现是探针里的 `k_i8_tiled`**（`probes/i8_gemm_probe.cu`，0/16384 + 40 TOP/s）。
+
+**四步，按此顺序做，每步都能独立验证：**
+
+1. **把 `k_i8_tiled` 搬进 `src/prefill/dense_i8.cu`**（原样：128x128 块、8 wave、每 32-k 两次 WMMA、
+   `列 = lane&15`、`行 = 2e + (lane>>4)`、M/N staging 用 `min(..., -1)` 钳制）。入口签名：
+   ```cpp
+   bool run_i8(const int8_t* A, const float* ax, const int8_t* B, const float* bx, float* Y,
+               long long T, long long N, long long K, long long ldy, void* stream);
+   ```
+   **验证**：用 `probes/i8_rowscale_test.cu` 的同一组数据调它，要求相对误差 0。
+
+2. **int8 权重源**（`src/prefill/dense_i8_source.{hpp,cpp}`）：mmap `dense_i8.bin`（格式见
+   `tools/dense_i8_pack.py` 的文件头注释），提供
+   ```cpp
+   const int8_t* weights(const char* name, int& N, int& K, const float*& scales) const;
+   ```
+   **验证**：对 `blk.0.attn_qkv.weight` 打印 N/K 并与 index.txt 对齐。
+
+3. **接进 `Gemm::f16`**（`src/prefill/gemm.cu:1035` 那一带是量化分支的 dequant 处）：
+   ```cpp
+   if (STRATA_PF_DENSE_I8 && i8src && i8src->weights(name, N8, K8, sc) && T >= 64 && K % 16 == 0) {
+       // activations: quantise f16 -> int8 per row once (T x K scratch, reused across calls)
+       // then run_i8(...); return;
+   }
+   ```
+   ⚠️ `Gemm::f16` **拿不到张量名** —— 这是第 3 步唯一的接口障碍。三个可选解法：
+   (a) 给 `Gemm::f16` 加一个可空的 `const char* name` 参数（改动面：调用点 `q36_engine.cu` / `prefill.cpp` 约 10 处）；
+   (b) 用 `(N, K)` 做键，但**同一形状在 48 层里重复** ⇒ 必须带上层号，即同样要传标识；
+   (c) 在调用侧（`q36_engine.cu` 的 `apply()`）直接判断并调用 `run_i8`，绕过 `Gemm::f16`。
+   **推荐 (c)**：`q36_engine.cu:1319` 的 `apply()` 已经知道 `Mat`，给它加一个"若 i8 源命中则走 run_i8"的分支，
+   `Gemm::f16` 完全不动。
+
+4. **验证链**（缺一不可）：
+   - `STRATA_PF_GEMM_TIMING=1` 看稠密块毫秒数（目标 < 2.9 s，现 3.19 s）；
+   - `native_expert_parity --synthetic`、`gr_parity` 双闸门 0 failures；
+   - 1K 与 19K 双长度（19K 衰减必须 < 5%）；
+   - **agent 形状质量套件**（System + ToolSchema + 多轮工具）与 F16 路径逐 token 对比 —— 因为这是**非逐位等价**改动。
+
+**注意**：按 6.13，这条路的天花板是 **−0.43 s**。如果第 4 步的质量对比出现退化，**直接回退，不要调参抢救** ——
+同等的收益在 F16 内核调优（58% → 70%，逐位可比）和 A（按层融合）上都能拿到，且没有数值风险。
