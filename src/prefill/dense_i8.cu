@@ -22,6 +22,7 @@
 // construction.  It is opt-in: STRATA_PF_DENSE_I8=1, off by default, and its output must pass the agent-shaped quality suite
 // against the F16 path before it can be promoted.
 #include <hip/hip_runtime.h>
+#include <hip/hip_fp16.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -35,7 +36,10 @@ __device__ __forceinline__ i32v8 wmma_i8(i32v4 a, i32v4 b, i32v8 c) {
     return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, false);
 }
 
-constexpr int BM = 128, BN = 128, BK = 64;      // BK must be a multiple of 64: two 32-value Q4_K sub-blocks a stage
+// BK = 32: exactly one Q4_K sub-block a stage, so every output element has ONE (weight scale x activation scale) a
+// stage and the epilogue can be exact.  64 would hold two blocks whose scales differ, which would force two drains a stage
+// anyway - the same work with more bookkeeping.
+constexpr int BM = 128, BN = 128, BK = 32;
 
 // Q4_K superblock: 256 values in 144 bytes (half d, half dmin, 12 scale bytes, 128 nibble bytes).
 struct __attribute__((packed)) block_q4k {
@@ -57,14 +61,15 @@ __device__ __forceinline__ float h2f(uint16_t h) {
 // One block computes BM rows x BN cols of Y.  A (activations) arrives as f16 [M][K], B (weights) as Q4_K blocks [N][K/256],
 // and the int8 images of both are staged in LDS (single buffered, XOR swizzled) a BK-chunk at a time.
 template <int LDK>
-__device__ __forceinline__ int swz(int k, int row) { return k ^ ((row & 3) << 4); }
+__device__ __forceinline__ int swz(int k, int row) { return k ^ ((row & (LDK / 16 - 1)) << 4); }
 
 __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, const block_q4k* __restrict__ W,
                                               float* __restrict__ Y, int M, int N, int K, int ldy) {
     constexpr int LDK = BK;
     __shared__ __align__(16) int8_t sA[BM][LDK];
     __shared__ __align__(16) int8_t sB[BN][LDK];
-    __shared__ __align__(16) float sxs[BM];               // activation scale a row a 32-value block (reused a stage)
+    __shared__ __align__(16) float sxs[BM];               // activation scale, a row a 32-value block
+    __shared__ __align__(16) float sws[BN];               // weight scale, a column a 32-value block (the epilogue's real cost)
     const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
     const int wm = wave & 1, wn = wave >> 1;
     const int num_n = (N + BN - 1) / BN;
@@ -82,10 +87,9 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
     const int r0 = tid >> 1;                               // 128 rows, 2 rows a thread
     for (int kb = 0; kb < K; kb += BK) {
         // activations: 2 rows a thread, quantise 64 values (two 32-blocks) each
-#pragma unroll
-        for (int q = 0; q < 2; ++q) {
-            const int row = r0, kq = q * 32;
-            const _Float16* xr = X + (size_t) (m0 + row) * K + kb + kq;
+        {
+            const int row = r0;
+            const _Float16* xr = X + (size_t) (m0 + row) * K + kb;
             _Float16 v[32];
 #pragma unroll
             for (int t = 0; t < 32; ++t) v[t] = xr[t];
@@ -94,35 +98,33 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
             for (int t = 0; t < 32; ++t) amax = fmaxf(amax, fabsf((float) v[t]));
             const float sc = amax > 0.0f ? amax / 127.0f : 0.0f;
             const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
-            int8_t* d = &sA[row][swz<LDK>(kq, row)];
+            int8_t* d = &sA[row][swz<LDK>(0, row)];
 #pragma unroll
             for (int t = 0; t < 32; ++t) d[t] = (int8_t) __float2int_rn((float) v[t] * inv);
-            if (q == 0) sxs[row] = sc;
+            sxs[row] = sc;
         }
         // weights: BN rows, BK/256 super-blocks a row a stage; each thread takes 2 rows
         {
             const int wblk = (kb + 0) / 256;               // which super-block row chunk we are in
             (void) wblk;
         }
-#pragma unroll
-        for (int q = 0; q < 2; ++q) {
+        {
             const int row = r0;
-            // the super-block that holds k = kb + q*32: 8 sub-blocks of 32 per super-block
-            const int gk = kb + q * 32;
+            const int gk = kb;
             const block_q4k* b = W + (size_t) (n0 + row) * (K / 256) + gk / 256;
             const int sub = (gk % 256) / 32;               // 0..7
             int sc, mn;
             q4k_scales(sub, b->scales, sc, mn);
             const float d = h2f(b->d) * (float) sc;
             const uint8_t* qs = b->qs + (sub & 3) * 32;
-            int8_t* dout = &sB[row][swz<LDK>(q * 32, row)];
+            int8_t* dout = &sB[row][swz<LDK>(0, row)];
 #pragma unroll
             for (int t = 0; t < 32; ++t) {
                 const uint8_t byte = qs[t];
                 const int nib = (sub < 4) ? (byte & 0xF) : (byte >> 4);
                 dout[t] = (int8_t) (nib * 2 - 15);         // centre the 0..15 codes on int8
             }
-            if (q == 0) { /* weight scale folded into the epilogue below */ }
+            sws[row] = d;                               // this stage's weight scale, per column row
         }
         __syncthreads();
 #pragma unroll
@@ -140,15 +142,24 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
             acc[2][1] = wmma_i8(a2, b1, acc[2][1]); acc[3][1] = wmma_i8(a3, b1, acc[3][1]);
         }
         // epilogue: fold (wscale x xscale) a stage, then zero the int32 fragment
-        const float sc = sxs[wm * 64 + (lane & 15)] * (1.0f / 127.0f);
+        // per-element scales: the activation scale varies by ROW, the weight scale by COLUMN, so each of the 8 int32 a lane
+        // holds needs its own product.  This is the epilogue the probe could not price with one scalar.
+        // tile i covers rows wm*64 + i*16 .. +15 (the lane's row is +l16) and tile j covers columns
+        // wn*32 + j*16 + 8*hi .. +7 - the scale indices must carry i and j, or every tile reads tile 0's scales.
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 4; ++i) {
+            const float xs = sxs[wm * 64 + i * 16 + (lane & 15)];
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
+                const int cbase = wn * 32 + j * 16 + 8 * (lane >> 4);
+                float wd[8];
 #pragma unroll
-                for (int e = 0; e < 8; ++e) facc[i][j][e] = fmaf((float) acc[i][j][e], sc, facc[i][j][e]);
+                for (int e = 0; e < 8; ++e) wd[e] = sws[cbase + e];
+#pragma unroll
+                for (int e = 0; e < 8; ++e) facc[i][j][e] = fmaf((float) acc[i][j][e], xs * wd[e], facc[i][j][e]);
                 acc[i][j] = i32v8{0, 0, 0, 0, 0, 0, 0, 0};
             }
+        }
         __syncthreads();
     }
     const int l16 = lane & 15, hi = lane >> 4;
