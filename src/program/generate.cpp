@@ -2567,6 +2567,7 @@ int main(int argc, char** argv) {
     }
     // --dflash is opened by the verifier once the geometry is known (ver.dflash_open below)
 
+    std::fprintf(stderr, "strata generate: DIAG dflash flag = '%s'\n", o.dflash.c_str());   // STRATA_DFLASH_DIAG
     strata::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
     // up to 2 tokens longer; the draft policy (strata/spec/draft_policy.hpp) takes one only where it pays. Code
@@ -13560,6 +13561,12 @@ int main(int argc, char** argv) {
         vh.blob = thits.blob;
         vh.slot_off = xcache.slot_offsets();   // E-6: the device plan's pointers
         vh.n_slots = xcache.slots();
+        std::fprintf(stderr, "strata generate: DIAG at init B, dflash='%s'\n", o.dflash.c_str());
+        if (!o.dflash.empty()) {   // DFlash2 draft, opened before this path records its window graph
+            std::string derr;
+            if (!ver.dflash_open(o.dflash, g.n_embd, std::max(o.spec, 8), derr))
+                std::fprintf(stderr, "strata generate: dflash: %s\n", derr.c_str());
+        }
         if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
