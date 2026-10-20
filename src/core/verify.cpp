@@ -909,16 +909,27 @@ bool Verifier::dflash_picks(int32_t* out, int n, cudaStream_t cs, std::string& e
     if (!have_dflash_ || dflash_head_ == nullptr || !dflash_head_->loaded()) return false;
     const int nv = (int) n_vocab_;   // the head's vocabulary; the verifier already knows it
     if (logit_bias_device_ != nullptr) { /* bias is for the normal head only */ }
+    const cudaStream_t st = cs != nullptr ? cs : (ext_stream_ != nullptr ? ext_stream_ : cs_);
+    if (st == nullptr) { err = "dflash picks need a stream"; return false; }
+    // the head writes its logits to DEVICE memory (a host buffer there is an illegal access, which is what the first attempt did)
+    float* d_logits = nullptr;
+    if (cudaMalloc((void**) &d_logits, (size_t) nv * 4) != cudaSuccess) { err = "logits buffer failed"; return false; }
     std::vector<float> row((size_t) nv);
-    for (int r = 0; r < n && r < 8; ++r) {
-        const cudaStream_t st = cs != nullptr ? cs : (ext_stream_ != nullptr ? ext_stream_ : cs_);
-        if (st == nullptr) { err = "dflash picks need a stream"; return false; }
-        if (!dflash_head_->run(dflash_out_ + (size_t) r * dflash_N_, row.data(), (void*) st, err)) return false;
+    bool ok = true;
+    for (int r = 0; r < n && r < 8 && ok; ++r) {
+        if (!dflash_head_->run(dflash_out_ + (size_t) r * dflash_N_, d_logits, (void*) st, err)) { ok = false; break; }
+        if (cudaMemcpyAsync(row.data(), d_logits, (size_t) nv * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+            cudaStreamSynchronize(st) != cudaSuccess) {
+            err = "logits copy failed";
+            ok = false;
+            break;
+        }
         int best = 0;
         for (int v = 1; v < nv; ++v) if (row[(size_t) v] > row[(size_t) best]) best = v;
         out[r] = best;
     }
-    return true;
+    cudaFree(d_logits);
+    return ok;
 }
 
 bool Verifier::copy_dflash_states(float* host, int t, int slots) const {
