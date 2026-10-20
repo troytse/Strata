@@ -442,3 +442,26 @@ Q4_K 的 scale 是**每 32 值一个**，不能折进每行一个。两条路：
 
 **注意**：按 6.13，这条路的天花板是 **−0.43 s**。如果第 4 步的质量对比出现退化，**直接回退，不要调参抢救** ——
 同等的收益在 F16 内核调优（58% → 70%，逐位可比）和 A（按层融合）上都能拿到，且没有数值风险。
+
+### 6.15 第 3 步的补丁草稿（2026-10-20 尝试后**回退**，原因：不完整）
+
+**做了什么**：给 `struct Mat` 加 `std::string nm`（`q36_engine.cu:726`）、在 `mat()` lambda（`:891`）里填 `w.nm = name`、
+在 `apply()`（`:1319`）里加"i8 源命中则量化激活并调 `run_i8`"的分支，外加 `quant_rows_i8()` 辅助。
+
+**为什么回退**：分支引用了**尚不存在**的成员（`i8src_`、`i8a_`、`i8ax_`、`i8_hits_`）和 `run_i8` 的**头文件声明**
+（目前它只在 `src/prefill/dense_i8.cu` 的命名空间里定义，没有 `.hpp`）。半套补丁会让**整个引擎编译失败**，
+所以按纪律先恢复到可构建状态，补丁作为草稿留在本节。
+
+**下一轮要补齐的三件事**（做完即可编译）：
+1. `include/strata/prefill/dense_i8.hpp`：声明 `bool run_i8(const int8_t*, const float*, const int8_t*, const float*,
+   float*, long long, long long, long long, long long, void*);` 与 `bool enabled();`
+2. 引擎类加成员：
+   ```cpp
+   strata::prefill::dense_i8::Source i8src_ = {};
+   std::vector<int8_t> i8a_;  std::vector<float> i8ax_;
+   long long i8_hits_ = 0;
+   ```
+   并在构造/初始化处：若 `STRATA_PF_DENSE_I8=1` 则 `i8src_.open(getenv("STRATA_PF_DENSE_I8_FILE") ?: "/models/.../dense_i8.bin")`。
+3. 在 `apply()` 后面补上静态 `quant_rows_i8()`（草稿里已写好，逐行 max → scale → `lround`）。
+
+**判据**：`STRATA_PF_GEMM_TIMING=1` 下稠密块 < 2.9 s；`i8_hits_` 应等于该长度的稠密调用数（19K 时约 300）。
