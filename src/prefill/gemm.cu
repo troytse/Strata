@@ -815,9 +815,39 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
     auto& tim = GemmTiming::inst();
     if (pf_on && T >= pf_min_t) {
+        // STRATA_PF_GEMM_SHAPES=1: per-shape GPU time for the S23 dense GEMM.  This sits next to the timer that already
+        // measured the block correctly (3,189.5 ms / 300 calls); an RAII in the function body did NOT, twice.
+        static const bool shp = std::getenv("STRATA_PF_GEMM_SHAPES") != nullptr;
+        struct Shp { long long T, N, K; double ms; long long n; };
+        static std::vector<Shp> shps;
+        static const bool once_s = [] {
+            std::atexit([] {
+                double tot = 0;
+                for (auto& e : shps) tot += e.ms;
+                std::fprintf(stderr, "prefill s23 shapes: total %.1f ms\n", tot);
+                for (auto& e : shps) {
+                    const double fl = 2.0 * e.T * e.N * e.K * e.n / 1e12;
+                    std::fprintf(stderr, "  T %6lld N %6lld K %5lld  x%3lld  %8.1f ms  %6.1f TFLOP  %5.1f TFLOP/s\n",
+                                 e.T, e.N, e.K, e.n, e.ms, fl, e.ms > 0 ? fl / (e.ms / 1e3) : 0.0);
+                }
+            });
+            return true;
+        }();
+        (void) once_s;
+        hipEvent_t s0 = nullptr, s1 = nullptr;
+        if (shp) { (void) hipEventCreate(&s0); (void) hipEventCreate(&s1); (void) hipEventRecord(s0, (hipStream_t) stream_); }
         tim.begin(0, stream_);
         const bool done = strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_);
         tim.end(0, stream_);
+        if (shp && s0) {
+            (void) hipEventRecord(s1, (hipStream_t) stream_);
+            (void) hipEventSynchronize(s1);
+            float e = 0.0f; (void) hipEventElapsedTime(&e, s0, s1);
+            bool found = false;
+            for (auto& x : shps) if (x.T == T && x.N == N && x.K == K) { x.ms += e; ++x.n; found = true; }
+            if (!found) shps.push_back(Shp{T, N, K, e, 1});
+            hipEventDestroy(s0); hipEventDestroy(s1);
+        }
         if (done) return;   // S23: opt-in
     }
     if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f)) {
@@ -1011,27 +1041,44 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
                   int64_t ldy, float beta, int64_t ldx) {
     // STRATA_PF_GEMM_TRACE=1: which (T,N,K) shapes the dense GEMM actually serves, and how many of each.  This exists
     // because three attempts to hook the INT8 path each picked the wrong call site - the count settles it.
-    {
-        static const bool tr = std::getenv("STRATA_PF_GEMM_TRACE") != nullptr;
-        if (tr) {
-            struct Key { long long T, N, K; };
-            static std::vector<std::pair<Key, long long>> shapes;
-            static long long total = 0;
-            bool found = false;
-            for (auto& e : shapes)
-                if (e.first.T == T && e.first.N == N && e.first.K == K) { ++e.second; found = true; break; }
-            if (!found) shapes.push_back({Key{T, N, K}, 1});
-            ++total;
-            static const bool once = [] {
-                std::atexit([] {
-                    std::fprintf(stderr, "prefill gemm trace: %lld calls\n", total);
-                    for (auto& e : shapes)
-                        std::fprintf(stderr, "  T %6lld N %6lld K %5lld x %lld\n", e.first.T, e.first.N, e.first.K, e.second);
-                });
-                return true;
-            }();
-            (void) once;
-        }
+    static const bool tr = std::getenv("STRATA_PF_GEMM_TRACE") != nullptr;
+    if (tr) {
+        struct Key { long long T, N, K; double ms; };
+        static std::vector<Key> shapes;
+        static double total_ms = 0.0;
+        const hipStream_t st = (hipStream_t) stream_;   // a member, so capture it: the atexit lambda cannot touch it
+        hipEvent_t t0 = nullptr, t1 = nullptr;
+        if (hipEventCreate(&t0) != hipSuccess || hipEventCreate(&t1) != hipSuccess) { t0 = t1 = nullptr; }
+        if (t0) (void) hipEventRecord(t0, st);
+        struct Fin {
+            hipEvent_t a, b; Key* slot; bool on; hipStream_t st;
+            ~Fin() {
+                if (!on) return;
+                (void) hipEventRecord(b, st);
+                (void) hipEventSynchronize(b);
+                float e = 0.0f; (void) hipEventElapsedTime(&e, a, b);
+                slot->ms += e; total_ms += e;
+            }
+        };
+        bool found = false;
+        for (auto& e : shapes)
+            if (e.T == T && e.N == N && e.K == K) found = true;
+        if (!found) shapes.push_back(Key{T, N, K, 0.0});
+        Key* slot = nullptr;
+        for (auto& e : shapes)
+            if (e.T == T && e.N == N && e.K == K) slot = &e;
+        Fin fin{t0, t1, slot, t0 != nullptr, st};
+        static const bool once = [] {
+            std::atexit([] {
+                std::fprintf(stderr, "prefill gemm trace: total %.1f ms\n", total_ms);
+                for (auto& e : shapes) {
+                    const double fl = 2.0 * e.T * e.N * e.K / 1e12;
+                    std::fprintf(stderr, "  T %6lld N %6lld K %5lld  %8.1f ms  %6.1f TFLOP  %5.1f TFLOP/s\n",
+                                 e.T, e.N, e.K, e.ms, fl, e.ms > 0 ? fl / (e.ms / 1e3) : 0.0);
+                }
+            });
+            return true;
+        }();
     }
 #ifdef STRATA_USE_HIP
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
