@@ -793,3 +793,28 @@ probes/klo_test.cu（T=64, N=128, K=64，CPU 参考）:  differ 0 / 8192      �
 
 **⇒ 可迁移的只有两条**：①`k_step` 与输入片段 VGPR 的复制关系（解释了 248 VGPR 的一部分）；
 ②单缓冲路径上"双缓冲无益"（解释了 6.23 / 6.25 两次双缓冲变体为何都更慢）。
+
+### 6.30 GM（块分组）扫描：8 已是最优，无效改动已回退
+
+`kernel_bk64` 本来就有分组 swizzle（`GM` 个 M-tile 共享一个 N-tile，同组内 m 变化最快）。把 `GM` 从
+`constexpr 8` 改成运行时 `STRATA_PF_GM` 后扫描（19K，s23 总耗时）：
+
+| GM | s23 | 相对 |
+|---|---|---|
+| **8（原值）** | **3,241.4 ms** | — ✅ |
+| 16 | 3,228.1 ms | −0.4%（噪声）|
+| 24 | 3,472.9 ms | +7% |
+| 40 | 3,572.1 ms | +10% |
+| 64 | 3,956.2 ms | +22% |
+
+**⇒ 动机是"让并发 block 共用同一个 B tile（1.3 MB）以装进 2 MB L2"，但实测 GM 越大越慢** ——
+说明更大的分组反而破坏了 L2/DRAM 的流式预取与负载均衡，而 MALL（32 MB）在 GM=8 时已足够吸收重读。
+
+**⇒ 已回退**：`GM` 回到 `constexpr 8`；同时删除三个被证明更慢的实验内核（`kernel_lo`、`kernel_lo2`、
+`kernel_pub`）及其 dispatch 分支、`STRATA_PF_BN128` 分支，以及对应的三个探针文件 —— **仓库不留无效代码**。
+
+**回退后的复验**：`native_expert_parity` **0 failures**；19K prefill **15,390.7 ms**（对 3 次中位 15,376.2 差 0.1%）⇒
+**生产基线完好。**
+
+**保留的诊断（有用且已入库）**：`STRATA_PF_GEMM_SHAPES`（分形状耗时）、`STRATA_PF_GEMM_TRACE`（调用计数与形状）、
+`probes/wmma_peak_test.cu`（int8 与 fp16 峰值 1.01×）、`tools/dense_i8_pack.py` 与 `dense_i8.*`（已否决的 int8 路径留档）。
