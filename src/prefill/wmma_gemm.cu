@@ -609,7 +609,7 @@ __global__ void __launch_bounds__(256) kernel_lo(const _Float16* __restrict__ X,
 // K a multiple of 64.
 __global__ void __launch_bounds__(256) kernel_bk64(const _Float16* __restrict__ X, const _Float16* __restrict__ W,
                                                    float* __restrict__ Y, int M, int N, int K, int ldy, int accumulate,
-                                                   int ldx, int ldw, int mode) {
+                                                   int ldx, int ldw) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
     constexpr int BN = 256, WN = 64, BK64 = 64, LDK64 = BK64 + 8;
     __shared__ __align__(16) _Float16 sA[BM][LDK64];
@@ -651,7 +651,7 @@ __global__ void __launch_bounds__(256) kernel_bk64(const _Float16* __restrict__ 
     const int ar = 64 * wm + l16, br = WN * wn + l16;
     for (int k0 = 0; k0 < K; k0 += BK64) {
         const bool more = k0 + BK64 < K;
-        if (more && mode != 2) load(k0 + BK64);
+        if (more) load(k0 + BK64);
 #pragma unroll
         for (int ks = 0; ks < BK64; ks += 16) {
             const h16 a0 = frag(&sA[ar][ks]), a1 = frag(&sA[ar + 16][ks]), a2 = frag(&sA[ar + 32][ks]),
@@ -933,9 +933,8 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     }
     if (N >= 1024 && bk64 && K % 64 == 0) {
         const unsigned grid = (unsigned) (mt * ((N + 255) / 256));
-        static const int abl = [] { const char* v = std::getenv("STRATA_PF_ABLATE"); return v ? std::atoi(v) : 0; }();
         pfg::kernel_bk64<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
-                                              (int) ldy, acc, (int) ldx, (int) ldw, abl);
+                                              (int) ldy, acc, (int) ldx, (int) ldw);
     } else if (N >= 1024) {
         // STRATA_PF_BN128=1: the same BK-32 double-buffered kernel on a 128-column tile.  LDS is then
         // 128x40x2 + 128x40x2 = 20.5 KB a stage, i.e. 41 KB for the two buffers, against 61.4 KB at BN 256 - the first
