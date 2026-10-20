@@ -13334,6 +13334,41 @@ The long-context arm is unchanged (15.62 -> 15.39 s), i.e. inside the 5% the own
 experts 3.83 s, dense GEMM 3.19 s, HC up-mix 0.93 s, PLE 1.0 s, startup 1.45 s and ~4 s not yet attributed; the expert decode pass
 (1.38 s) resisted two attempts (8i180's reorder was slower, 8i181), and the dense MMQ loses at this row count (8i177).
 
+### 8i183. The 1K prefill fully accounted: hipBLASLt's BF16 projections are 30% of it, and the WMMA path is no faster
+
+A fresh `rocprofv3 --runtime-trace` on the dense-Q4_K pack at 1K with the full environment sums to **2,746.3 ms of kernel time
+against a 2,757.4 ms wall clock** - no idle, nothing missing - and the distribution is:
+
+| kernel | launches | time |
+| --- | --- | --- |
+| **hipBLASLt `MT128x32x16`** | **6,660** | **838.6 ms (30%)** |
+| hipBLASLt `MT64x32x8` | 6,660 | 159.6 ms |
+| `pfg::kernel_bk64` (S23, the f16 dense GEMM) | 3,412 | 401.8 ms |
+| `dequant_gu_kernel` | 11,298 | 228.4 ms |
+| `dequant_flat` | 11,298 | 115.5 ms |
+| `gemm_wmma_64x64_4w` / `16x16_1w` | 2,602 / 3,442 | 106.2 / 67.2 ms |
+| `swiglu_il_kernel` | 11,298 | 17.1 ms |
+| `Cijk_S_PostGSU3` | 5,291 | 8.3 ms |
+| **total** | **67,516** | **2,746.3 ms** |
+
+**So the single largest item at a short prompt is hipBLASLt serving the BF16 projections** (the 460 tensors `iq_pack.py` converted:
+hc_*, ssm_*, the indexer), not the f16 S23 GEMM and not the experts.
+
+Tested whether the library is simply the wrong choice there, with a new `STRATA_NO_HIPBLASLT=1` gate that sends those calls to the
+WMMA BF16 path:
+
+| | 1K | 19K |
+| --- | --- | --- |
+| hipBLASLt | 1,924.7 / 1,780.9 / 1,868.8 (median 1,868.8) | 15,359.9 ms |
+| no hipBLASLt | 1,793.9 / 1,813.3 / 1,840.6 (median 1,813.3) | **15,128.8 ms** |
+
+**1-3%, the same direction at both lengths but inside the noise** - so the 838 ms is the BF16 projections' real work rather than a
+bad library call, and the gate stays available but off by default (no default change: the difference does not clear the bar).
+
+**What this leaves as the honest picture of a 19K prefill (15.3 s)**: experts 3.83 s (of which the decode pass 1.38 s, priced but not
+yet improved), the dense f16 GEMM 3.19 s (84% of the WMMA peak), the BF16 projections' GEMM (the hipBLASLt/S23 split above), HC
+up-mix 0.93 s, PLE 1.0 s, startup 1.45 s - and no idle time to reclaim, because the kernel sum equals the wall clock at both lengths.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 

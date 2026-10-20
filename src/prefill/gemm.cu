@@ -662,7 +662,15 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 #endif
     const float alpha = 1.0f;
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
-    if (try_hipblaslt(hipblaslt_state_, strata::prefill::hipblaslt::InputType::bf16, X, W, Y, T, N, K, ldy,
+    // STRATA_NO_HIPBLASLT=1: skip the library for the BF16 projections so the WMMA path measures against it.  At a 1K
+    // prompt those calls were the single largest kernel in a runtime trace (6,660 launches, 838.6 ms, 30% of the
+    // prefill), so which path is faster there is worth knowing.
+    static const bool no_hipblaslt = [] {
+        const char* v = std::getenv("STRATA_NO_HIPBLASLT");
+        return v != nullptr && v[0] != '0' && v[0] != '\0';
+    }();
+    if (!no_hipblaslt &&
+        try_hipblaslt(hipblaslt_state_, strata::prefill::hipblaslt::InputType::bf16, X, W, Y, T, N, K, ldy,
                       beta, stream_, ldx)) {
         STRATA_ABSORB_HIPBLAS_STICKY("hipBLASLt bf16");
         return;
