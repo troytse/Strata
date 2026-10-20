@@ -616,3 +616,23 @@ strata dense i8: weight upload 30.1 ms over 252 tensors
 3. 双缓冲：`sA[2][BM][LDK]` / `sB[2][BN][LDK]`，`cur ^= 1`，`store(cur)` → `barrier` → 交替。
 
 **验收**：与 `kernel_bk64` 在同一输入上**逐位一致**（同算术同顺序时应逐位相同），再报 1K/19K。
+
+### 6.22 19K prefill 的基线：15,376.2 ms（3 次中位，抖动 0.75%）
+
+| rep | 19K prefill | tok/s |
+|---|---|---|
+| 1 | 15,350.5 ms | 1,237.68 |
+| 2 | 15,466.4 ms | 1,228.41 |
+| 3 | 15,376.2 ms | 1,235.61 |
+| **中位** | **15,376.2 ms** | **1,235.6** |
+
+配置：dense-Q4_K 包 + 13 键 env（`STRATA_PF_PAD=0`、`STRATA_PF_OCC=2`、`STRATA_PF_GEMM=1`、WMMA 族全开）+
+`--expert-cache 24576 --expert-cache-per-layer --adapt-min-gain 25 --lookup-chain 3 --spec 4 --mtp-max-t 2
+--spec-min-p 0.10 --kv int8 --prefill 32768 --no-prefill-borrow`，seed 42。
+
+**两次重复的极差只有 1.1%，三次 0.75%** ⇒ 这台机器上的 19K prefill 时间**比 decode 稳定得多**（decode 是 ±10%）：
+所以 prefill 侧 <1% 的改动是可分辨的，但也意味着 goal 里 1,275 tok/s 的目标需要 **−3.1%（−480 ms）**，
+不是"若干小改动叠加"能凑出来的。
+
+**这也重新定性了 6.18 里那个"8.7% 抖动"**：那是**跨配置**比较（不同 PAD/BK64 运行）之间的差异，
+不是同一配置的重复性噪声。同一配置的重复性噪声是 0.75%。
