@@ -1,0 +1,132 @@
+"""tools/mtp_pack_q2.py - build a draft runtime pack from a full Qwen4 gguf whose layer N is the draft.
+
+    python tools/mtp_pack_q2.py --gguf mtp-....gguf --layer 48 --out /root/mtp-bf16-rt
+
+Unlike tools/mtp_rt.py this does the quantisation itself: the file we start from holds the experts in some other
+format, so the three projections are quantised to Q2_0 here (ggml's reference rule) and the dense tensors to Q8_0.
+The blob assembly is the same four-segment layout that packer uses: gate/up interleaved codes, down codes, then
+the two scale planes.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _paths import add_gguf_py  # noqa: E402
+
+add_gguf_py()
+import gguf  # noqa: E402
+
+H, FF, NE = 2560, 640, 512
+BLOB = 3 * (H * FF * 18 // 64)
+
+
+def q2_0_rows(x: np.ndarray) -> np.ndarray:
+    """(rows, H) float32 -> (rows, H // 64, 18): ggml's Q2_0 blocks, fp16 scale then 16 bytes of 2-bit codes.
+
+    ggml picks the signed extreme, sets d = max / -2, rounds x/d and bias+2 into [0, 3], and packs four codes a byte
+    low bits first.  A wrong convention here shifts every value by a factor of two rather than breaking the shape.
+    """
+    b = x.astype(np.float32).reshape(-1, 64)
+    mx = b.max(axis=1)
+    mn = b.min(axis=1)
+    maxv = np.where(np.abs(mx) > np.abs(mn), mx, mn)
+    d = maxv / -2.0
+    inv = np.where(d != 0, 1.0 / np.where(d != 0, d, 1.0), 0.0)
+    q = np.clip(np.round(b * inv[:, None]) + 2.0, 0, 3).astype(np.uint8)
+    packed = (q[:, 0::4] | (q[:, 1::4] << 2) | (q[:, 2::4] << 4) | (q[:, 3::4] << 6)).astype(np.uint8)
+    out = np.empty((b.shape[0], 18), dtype=np.uint8)
+    out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(-1, 2)
+    out[:, 2:] = packed
+    return out.reshape(-1, H // 64, 18)
+
+
+def q2_0_down(x: np.ndarray) -> np.ndarray:
+    """(H, FF) float32 -> (H, FF // 64, 18)"""
+    b = x.astype(np.float32).reshape(-1, 64)
+    mx = b.max(axis=1)
+    mn = b.min(axis=1)
+    maxv = np.where(np.abs(mx) > np.abs(mn), mx, mn)
+    d = maxv / -2.0
+    inv = np.where(d != 0, 1.0 / np.where(d != 0, d, 1.0), 0.0)
+    q = np.clip(np.round(b * inv[:, None]) + 2.0, 0, 3).astype(np.uint8)
+    packed = (q[:, 0::4] | (q[:, 1::4] << 2) | (q[:, 2::4] << 4) | (q[:, 3::4] << 6)).astype(np.uint8)
+    out = np.empty((b.shape[0], 18), dtype=np.uint8)
+    out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(-1, 2)
+    out[:, 2:] = packed
+    return out.reshape(-1, FF // 64, 18)
+
+
+def q8_0(x: np.ndarray) -> bytes:
+    b = x.reshape(-1, 32).astype(np.float32)
+    amax = np.abs(b).max(axis=1)
+    d = amax / 127.0
+    inv = np.where(d > 0, 1.0 / np.where(d > 0, d, 1.0), 0.0)
+    v = b * inv[:, None]
+    q = (np.sign(v) * np.floor(np.abs(v) + 0.5)).astype(np.int8)
+    out = np.empty((b.shape[0], 34), dtype=np.uint8)
+    out[:, :2] = d.astype(np.float16).view(np.uint8).reshape(-1, 2)
+    out[:, 2:] = q.view(np.uint8)
+    return out.tobytes()
+
+
+def blob_of(gu: np.ndarray, dn: np.ndarray) -> bytes:
+    gub = gu.reshape(2 * FF, H // 64, 18)
+    inter = np.empty_like(gub)
+    inter[0::2] = gub[:FF]
+    inter[1::2] = gub[FF:]
+    dnb = dn.reshape(H, FF // 64, 18)
+    parts = [inter[:, :, 2:].tobytes(), dnb[:, :, 2:].tobytes(), inter[:, :, :2].tobytes(), dnb[:, :, :2].tobytes()]
+    out = b"".join(parts)
+    assert len(out) == BLOB, (len(out), BLOB)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gguf", required=True)
+    ap.add_argument("--layer", type=int, required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    r = gguf.GGUFReader(a.gguf)
+    pre = f"blk.{a.layer}."
+    src = {t.name[len(pre):]: t for t in r.tensors if t.name.startswith(pre)}
+    g = np.asarray(src["ffn_gate_exps.weight"].data).astype(np.float32)   # (NE, FF, H)
+    u = np.asarray(src["ffn_up_exps.weight"].data).astype(np.float32)
+    d = np.asarray(src["ffn_down_exps.weight"].data).astype(np.float32)  # (NE, H, FF)
+    print(f"  gate {g.shape} up {u.shape} down {d.shape}")
+
+    with open(out / "experts.bin", "wb") as f:
+        for e in range(NE):
+            gu = np.concatenate([g[e], u[e]], axis=0)        # (2*FF, H): gate rows then up rows
+            f.write(blob_of(q2_0_rows(gu).reshape(-1, 18), q2_0_down(d[e]).reshape(-1, 18)))
+
+    lines, off = [], 0
+    with open(out / "dense.bin", "wb") as f:
+        for name, t in sorted(src.items()):
+            if "exps" in name:
+                continue
+            arr = np.asarray(t.data)
+            if arr.ndim == 2 and arr.shape[0] % 32 == 0:
+                kind, data = "q8_0", q8_0(arr)
+            else:
+                kind = "f32"
+                data = arr.astype(np.float32).tobytes()
+            f.write(data)
+            dims = arr.shape if arr.ndim == 2 else (arr.size, 1)
+            lines.append(f"{name} {kind} {dims[0]} {dims[1]} {off} {len(data)}")
+            off += len(data)
+    (out / "dense.txt").write_text("\n".join(lines) + "\n")
+    print(f"  wrote {out}: experts {NE} blobs, dense {len(lines)} tensors")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
