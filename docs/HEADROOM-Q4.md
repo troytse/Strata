@@ -997,3 +997,21 @@ graph（已有）。**剩下三条结构性选项**：
 1. **更强的草稿源**（EAGLE 类或更大的 draft 模型）⇒ 提高 token/轮，**动模型，需业主确认**；
 2. **聚合批量**：生产已 `-np 4`，会话早前实测 8 并发聚合 +62% ⇒ 已利用；
 3. **优化小 M 的 decode 内核**（mmvq / 专家 GEMV）—— 与稠密 GEMM 不同的内核族，是唯一纯代码方向。
+
+### 6.38 decode 的 38 ms 为什么一直无法归属：verify 前向跑在 graph 里
+
+在 `forward()` 的 embed / 每层循环 / head 三段之间插 hipEvent（`STRATA_DECODE_PHASES=1`，每 32 次 pass 打印一次占比），
+构建通过、decode 正常运行（rc=0），但**该行一次也没打印**。原因不是代码没执行，而是：
+
+**⇒ 引擎用 graph capture 跑 verify 前向（`use_graph = true`、`graph_run(gv[T], [&]{ forward(T, ...); })`）⇒
+`forward()` 的函数体只在**录制**那次真正执行，之后是 graph 回放 ⇒ 任何插在函数体里的计时都只覆盖一次录制。**
+
+**这同时解释了前几次为什么"每轮 38 ms 无账可查"**：`STRATA_DRAFT_TIMING` 记的是 graph 外层的 round/step/gap，
+而 graph 内部的 38 ms 它看不见。
+
+**⇒ 要拆 graph 内部的 kernel 分布，只剩 per-node 的 profiler 一条路，而两条都不可用**：
+- `rocprof-compute` 初始化后挂住、不出数据（默认与 `--roof-only` 都试过）；
+- `STRATA_MMVQ_TIMING` 在退出时段错误（根治点是"每调用一对事件 + atexit dump"这种结构，三次尝试后已回退）。
+
+**⇒ 因此 decode 的现状是**观测能力不足**，不是没有想法**：已确认每轮 38 ms 是纯 GPU、50 GB/s（带宽 21%）⇒ 延迟受限；
+graph 已就位（所以"减少 launch"不成立）；配置旋钮（草稿数、`spec-min-p`）已穷尽；接受率 0.817 已在文献正常之上。
