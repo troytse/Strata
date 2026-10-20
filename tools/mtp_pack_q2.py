@@ -40,7 +40,7 @@ RENAME = {
     "attn_output.weight": "self_attn.o_proj.weight",
     "attn_q_norm.weight": "self_attn.q_norm.weight",
     "attn_k_norm.weight": "self_attn.k_norm.weight",
-    "indexer.q_proj.weight": "self_attn.indexer.index_qk_proj.weight",
+    # indexer.q_proj and k_proj are ONE 640-row tensor in the engine (512 + 128), assembled below
     "indexer.q_norm.weight": "self_attn.indexer.q_layernorm.weight",
     "indexer.k_norm.weight": "self_attn.indexer.k_layernorm.weight",
     "ffn_gate_shexp.weight": "mlp.shared_expert.gate_proj.weight",
@@ -65,7 +65,7 @@ RENAME = {
 # hyper-connection maps and the expert gate on the assumption that our file stored them the other way round, and measuring
 # it both ways settled that: transposed gives 0.36 acceptance, untransposed gives 1.00.
 NEEDS_T: set = set()
-DROPPED = ("indexer.k_proj",)
+DROPPED: tuple = ()
 
 
 # The engine reads these as bf16 whatever the packer would prefer: they are small and it does not go through the quantised
@@ -181,6 +181,17 @@ def main() -> int:
             if "exps" in name:
                 continue
             if any(name.startswith(d) for d in DROPPED):
+                continue
+            if name == "indexer.q_proj.weight":
+                q = as_f32(t)
+                k = as_f32(src["indexer.k_proj.weight"])
+                part = np.ascontiguousarray(np.concatenate([q, k], axis=0))   # 512 + 128 = the engine's 640 rows
+                data = q8_0(part)
+                f.write(data)
+                lines.append(f"self_attn.indexer.index_qk_proj.weight q8_0 {part.shape[0]} {part.shape[1]} {off} {len(data)}")
+                off += len(data)
+                continue
+            if name == "indexer.k_proj.weight":
                 continue
             if name == "nextn.eh_proj.weight":
                 arr = as_f32(t)                       # (5120, 2560): the two input halves side by side
