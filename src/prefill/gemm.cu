@@ -868,7 +868,29 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
         const char* e = std::getenv("STRATA_DENSE_MMQ");
         return e && e[0] == '1';
     }();
-    if (!enabled || mmq_failed_ || !mmq::built() || !mmq::fits(type, N)) return false;
+    static const bool dbg = [] { const char* v = std::getenv("STRATA_DENSE_MMQ_DEBUG"); return v && v[0] != '0'; }();
+    // MMQ's tiles are built for many rows: at T=1 the activation quantisation outweighs the saved dequant, so a
+    // decode (T below the threshold) keeps the F16 path.  Measured on the dense-Q4_K pack, 300-token decode +
+    // 1K prompt: MMQ on gives prefill 2,184 -> 1,888 ms (-14%) and decode 73.9 -> 56.2 tok/s (-24%).
+    static const int64_t mmq_min_t = [] {
+        const char* v = std::getenv("STRATA_DENSE_MMQ_MIN_T");
+        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 64;
+    }();
+    static const int64_t mmq_max_t = [] {
+        const char* v = std::getenv("STRATA_DENSE_MMQ_MAX_T");
+        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 2048;
+    }();
+    if (T < mmq_min_t || T > mmq_max_t) {
+        if (dbg) std::fprintf(stderr, "dense mmq decline: T=%lld outside [%lld, %lld]\n",
+                              (long long) T, (long long) mmq_min_t, (long long) mmq_max_t);
+        return false;
+    }
+    if (!enabled || mmq_failed_ || !mmq::built() || !mmq::fits(type, N)) {
+        if (dbg) std::fprintf(stderr, "dense mmq decline: enabled=%d failed=%d built=%d fits=%d type=%d N=%lld K=%lld\n",
+                              (int) enabled, (int) mmq_failed_, (int) mmq::built(), (int) mmq::fits(type, N),
+                              type, (long long) N, (long long) K);
+        return false;
+    }
     // K must be a multiple of 256: llama.cpp's MMQ loads the weights in 256-value K chunks, and the
     // chunk past a partial row reads past the row (the next row's bytes - or, for the last weight
     // row, bytes past the tensor, which no caller guarantees to be zeros). The MoE path is safe

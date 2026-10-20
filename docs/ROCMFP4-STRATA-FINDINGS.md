@@ -13176,6 +13176,36 @@ codebook lookup plus E4M3 scale decode per block costs more than the bytes it sa
 gives equally correct answers; on a five-probe tool-calling suite both packs emitted tools, but the Q4_K pack twice used the wrong
 parameter name (`cmd` for `command`) - a signal worth a larger suite, not yet a verdict.
 
+### 8i177. The dense MMQ works once both gates are set - and it is a short-prompt win, not a long-context one
+
+`Gemm::f16`'s dense MMQ path (`native_mmq`) needs **two** env gates: `STRATA_DENSE_MMQ=1` and `STRATA_MMQ_KQ=1`.  The second is
+`kq_ok()` -> `mmq::kq::available()` -> `wanted()`, which defaults off, so every earlier attempt reported `fits=0` for every dense
+shape (diagnosed with a new `STRATA_DENSE_MMQ_DEBUG=1` line: `enabled=1 failed=0 built=1 fits=0`).  With both set the path engages
+("dense MMQ on") and:
+
+| prompt | F16 path | dense MMQ | |
+| --- | --- | --- | --- |
+| **1K** | 2,426 / 2,255 ms | **1,833 / 1,898 ms** | **-22%** |
+| 8K | 6,688 ms | 7,960 ms | **+19%** |
+| 19K | 15,276 ms | 17,868 ms | **+17%** |
+| 1K, baseline pack (Q6_K dense) | 2,432 / 2,538 ms | **2,021 / 2,008 ms** | **-18%** |
+
+**The crossover is real and explainable**: MMQ quantises the *activations* to q8_1, and that cost scales with the row count, while
+the dequantisation it avoids is paid once per call.  So it wins at small T and loses at large T.  Two gates now bound it -
+`STRATA_DENSE_MMQ_MIN_T` (default 64) and `STRATA_DENSE_MMQ_MAX_T` (default 2048) - and with them:
+
+| prompt | F16 path | gated MMQ | |
+| --- | --- | --- | --- |
+| 1K | 2,426 / 2,255 ms | **1,833 / 1,898 ms** | **-22%** |
+| 8K | 6,688 ms | 6,700 ms | 0% |
+| 19K | 15,276 ms | 15,246 ms | 0% |
+
+**Both packs benefit, so both production scripts now carry `STRATA_DENSE_MMQ=1` and `STRATA_MMQ_KQ=1`**
+(`start.sh` and `start-q4.sh`).  This is the fifth change of the line, and it applies to the original pack as well.
+
+**What it does not do**: the 19K prefill is untouched, because that is where MMQ loses.  For the long-context target the dense
+still pays `dequant_f16` once per call - the item 8i176 identified.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
