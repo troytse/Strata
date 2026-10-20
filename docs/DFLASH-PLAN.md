@@ -786,3 +786,26 @@ gate shape = (512, 640, 5120)   ← [专家数][n_ff][n_embd]
    —— 这条路更短,且完全避开 writer 的限制。
 
 **⇒ 推荐 2**:目标产物本来就是那三个文件,中间的 gguf 只是 `mtp_rt.py` 的输入格式,没必要一定造出来。
+
+## 36. 第 ②段的第二个阻塞:完整 BF16 模型被引擎的配置校验收下
+
+**尝试**:直接把 `mtp-Qwen3.8-Flash-Next-BF16.gguf`(含 MTP 层)当 `--native` 跑(零转换,最快回答"BF16 MTP 接受率")。
+
+**结果**:`rc=1`,引擎报:
+```
+qwen4exp.attention.compress_ratios[48] = 4, but full_attention_interval = 4
+makes layer 48 linear attention ...
+```
+
+**⇒ 含义**:这个 49 层配置里,**第 48 层(MTP 层)的 `compress_ratios` 与 `full_attention_interval` 不匹配**,
+引擎的校验据此把它判成"线性注意力",与 MTP 层的实际类型冲突 ⇒ 拒绝加载。
+
+**⇒ 两个候选修法(下一轮)**
+1. **改配置**:把 `attention.compress_ratios[48]` 改成与 MTP 层类型一致的值(`--ply`/打包时覆盖),
+   或用引擎已有的 `--mtp <dir>` 路径(即只取 MTP 块,主模型仍用 Q4 包)—— 这是原本的设计;
+2. **改校验**:让引擎对"最后一层是 MTP"的情况放行(需确认 `full_attention_interval` 的语义是否只对主模型层生效)。
+
+**⇒ 推荐 1**,因为它不碰引擎的校验逻辑,且与现有 `--native <Q4 包> + --mtp <dir>` 的生产形态一致。
+
+**⇒ 而造那个 `<dir>` 仍需 §35 的第 2 条路线(一个脚本直读 `blk.48.*` 产出 `dense.bin`/`experts.bin`/`dense.txt`)。
+⇒ 所以第 ②段的确切路径是:写那个脚本(直接产运行时包)⇒ 得到 BF16 版 MTP 头 ⇒ 测接受率 ⇒ 再量化(第 ③段)。
