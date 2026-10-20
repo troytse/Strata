@@ -195,8 +195,10 @@ __global__ void __launch_bounds__(256) k_i8_tiled(const int8_t* __restrict__ A, 
     const int r0 = tid >> 1;                              // 128 rows, 2 rows a thread
     for (int kb = 0; kb < K; kb += BKt) {
         const int kq = 16 * (tid & 1);
-        *reinterpret_cast<int4*>(&sA[r0][kq]) = *reinterpret_cast<const int4*>(A + (size_t) (m0 + r0) * K + kb + kq);
-        *reinterpret_cast<int4*>(&sB[r0][kq]) = *reinterpret_cast<const int4*>(B + (size_t) (n0 + r0) * K + kb + kq);
+        *reinterpret_cast<int4*>(&sA[r0][kq]) =
+            *reinterpret_cast<const int4*>(A + (size_t) std::min(m0 + r0, M - 1) * K + kb + kq);
+        *reinterpret_cast<int4*>(&sB[r0][kq]) =
+            *reinterpret_cast<const int4*>(B + (size_t) std::min(n0 + r0, N - 1) * K + kb + kq);
         __syncthreads();
 #pragma unroll
         for (int half = 0; half < 2; ++half) {
