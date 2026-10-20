@@ -217,3 +217,61 @@ conv_proj [n_embd=2560, 640]  ⇒ 640 = n_groups(160) × kernel(2) × sides(2)
 **⇒ 第 4 步实现顺序**：① `conv_proj` 的 matmul（2560→640）；② reshape/广播成动态滤波器；
 ③ 加 `conv_base`；④ 跨 8 个位置做 k=2；⑤ 两侧合并（待读 450+ 确认）。
 **⇒ 单测仍用随机权重 + CPU 参考，T = block_size = 8。**
+
+## 14. 完整的层规格（读自 `dflash.cpp:694-775`）—— 实现已是机械工作
+
+```
+每层（5 层相同）:
+  # attention
+  hn   = rms_norm(inpL, attn_norm)
+  dyn  = conv_proj(hn)                          -> [640, T]
+  hn   = conv(hn, dyn, conv_base_attn, side=0)   # 注意力前的动态卷积
+  Q,K,V = wq(hn), wk(hn), wv(hn)
+  Q    = per-head rms_norm(Q, q_norm);  K = per-head rms_norm(K, k_norm)
+  Q,K  = rope(Q), rope(K)
+  cur  = attn(Q,K,V) @ wo                        # 非因果 + KV cache
+  cur  = conv(cur, dyn, conv_base_attn, side=1)  # 注意力后，同一组 dyn
+  ffn_inp = cur + inpL
+  # ffn
+  cur  = rms_norm(ffn_inp, ffn_norm)
+  dyn2 = ffn_conv_proj(cur)
+  cur  = conv(cur, dyn2, conv_base_ffn, side=0)
+  cur  = ffn_gate/up/down(cur)                   # SILU, parallel
+  cur  = conv(cur, dyn2, conv_base_ffn, side=1)
+  inpL = cur + ffn_inp
+# 收尾
+t_embd = rms_norm(inpL, output_norm)
+logits = lm_head(t_embd)     # <-- 目标模型的 output.weight
+```
+
+**⇒ conv 的完整定义（`build_dflash2_conv`）**：
+```
+out[p] = Σ_{tap=0..1} (coeff[.., tap, side, p] + conv_base[.., tap, side]) ⊙ hidden[p - tap]
+        （p - tap < 0 时补零 ⇒ 沿块内位置的因果深度卷积）
+coeff = conv_proj(hidden) reshape [n_groups=160, 2 taps, 2 sides, T]，每侧沿组广播 group_size=16
+```
+
+## 15. 🔴 `ctx_other` 的真正原因 —— 而且对 Strata 是好消息
+
+草稿**没有自己的 lm_head**：`dflash.cpp:773` 用 `model.output`，而这个 `output` 是**目标模型的**
+（`ctx_other` 机制就是为了借它）。
+
+**⇒ 对 Strata 反而更省事**：`m->head`（`output.weight`）已经加载、`head_rows()` 现成
+⇒ **不需要额外的 lm_head 权重，也不需要 `ctx_other` 那套上下文共享机制**：
+草稿只负责把 8 个位置的 `t_embd` 算出来，然后**直接复用 Strata 已有的 `head_rows(t_embd, 8, logits, picks)`**。
+
+**⇒ 这使得 Strata 侧的接入比 llama.cpp 那条线更简单（少了 ctx 共享这一层）。**
+
+## 16. 剩余实现清单（全部机械）
+
+| # | 内容 | 输入 → 输出 |
+|---|---|---|
+| 1 | `conv_proj` matmul | [2560,T] → [640,T] |
+| 2 | 动态深度卷积（含 conv_base、2 侧、k=2、零填充）| [2560,T] → [2560,T] |
+| 3 | attn：Q/K/V + per-head q/k norm + rope + **非因果** + wo | [2560,T] → [2560,T] |
+| 4 | ffn：gate/up/down（SILU）| [2560,T] → [2560,T] |
+| 5 | 5 层堆叠 + output_norm | → [2560,8] |
+| 6 | 复用 `head_rows` 出 8 行 logits | [2560,8] → [8, 248320] |
+
+**⇒ 只差一个决定：非因果注意力的实现方式（8 个位置全可见 ⇒ 一个 8×8 的小注意力，
+可用现有的 `k_attn_prep`/decode 路径改造，或写一个 8 行的专用小内核 —— 后者更简单）。**
