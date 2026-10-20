@@ -2618,6 +2618,19 @@ int main(int argc, char** argv) {
             }
             std::fprintf(stderr, "strata dflash: loaded %zu tensors, %.1f MB into VRAM at %p\n", ts.size(),
                          (double) total / 1e6, (void*) arena);
+            // The address map the engine needs: each tensor's offset in the arena, its type and its dimensions.  Printed only
+            // when asked, so a normal run stays quiet.
+            if (std::getenv("STRATA_DFLASH_MAP") != nullptr) {
+                size_t o = 0;
+                for (const auto& t : ts) {
+                    const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+                    std::string dims;
+                    for (size_t i = 0; i < t.shape.size(); ++i) dims += (i ? "x" : "") + std::to_string(t.shape[i]);
+                    std::fprintf(stderr, "  %-44s type %-3d %-18s off %9zu  %7.2f MB\n", t.name.c_str(), (int) t.type,
+                                 dims.c_str(), o, (double) nb / 1e6);
+                    o += nb;
+                }
+            }
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "strata dflash: %s: %s\n", o.dflash.c_str(), e.what());
