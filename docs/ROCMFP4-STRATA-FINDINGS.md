@@ -13481,6 +13481,25 @@ That is the reason several single-sample readings in this line disagreed, and it
 least three interleaved repetitions.  The 81.0 tok/s certification in 8i182 sits inside this spread, so the honest statement of the
 decode result is **81 +- 4 tok/s at 1K, against 52.3 +- 0.4 before** - the improvement is well outside the noise either way.
 
+### 8i189. The PLE is 16 page faults a token - a latency item that is 16-20% of a decode step
+
+The PLE's gather is documented in `include/strata/kernels/ngram.hpp:229`: sixteen row reads as **sixteen separate page faults** into a
+26.8 GB mapping, measured at **2.10-2.61 ms per token**, and "second only to the layer loop among the token's avoidable terms".  The
+sixteen pages are 1,440 B in total, so this is **latency, not bandwidth** - the pages are taken one at a time.
+
+**Against the measurements of this line** that is 2.1-2.6 ms of a 12.3 ms (81 tok/s) or 16.4 ms (61 tok/s) token, i.e. **16-20% of a
+decode step**, and it is the largest item that is neither a GEMM nor the launch overhead of 8i185.
+
+**Why it was not attacked here**: the engine's own A/B for it is `--no-ple-prefetch` (the switch exists so the claim can be measured
+rather than asserted), and this build's `--stats` does not break the PLE out - the block prints `mtp 3.060 ms/round drafting (84
+rounds)` and per-token totals but no PLE line - so the share could not be confirmed in place.  The lever, though, is well defined:
+issue the sixteen reads as one prefetch (the header notes `PrefetchVirtualMemory` does exactly that on Windows, and Linux has
+`madvise(MADV_RANDOM)` plus batched `preadv`), which would turn 16 serialised faults into one.
+
+**One observation from the same run**: the 200-token completion came out as `220 16 16 16 16 ...`, a degenerate repeat.  That is
+sampling at temperature 0.7 rather than a quantisation defect (the baseline produces the same class of output on this token-id
+prompt), but it is recorded because the discipline here is to read the output every time.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
