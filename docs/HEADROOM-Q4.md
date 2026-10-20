@@ -1207,3 +1207,30 @@ rocprofv3 --kernel-trace -d /tmp/kvdir -o k1 -- /tmp/strata.host <与生产相�
 **⇒ 已回退该统计（树干净、构建 rc=0、闸门 0 failures）。**
 **⇒ 结论：decode 的下一步不是新写 grouped GEMM，而是**先读驻留路径**（`expert_pool` 的 GPU 分支 / `native_gu_ke` 的调用点），
 确认它是否已经是每层一次调用 —— profile 里的 207 次/token 到底是"每层多次"还是"每层多次但已分组"。**
+
+### 6.45 decode 封档：MoE 已经是 grouped 的，没有剩下的结构杠杆
+
+读驻留路径的 kernel 签名：
+
+```cpp
+s27_gu_kernel<TG, ...><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, ...);
+for (int g = blockIdx.y; g < ng; g += gridDim.y)   // 一个 block 跨多个专家组
+```
+
+**⇒ 门控/上投影内核**接收组表**（`grp_ptr`/`grp_start`/`n_groups`），**一次启动处理全部专家组**，
+块内用 `gridDim.y` 跨组 ⇒ **MoE 早就是 grouped 的了**。
+**⇒ 因此 6.43/6.44 提的"把逐专家启动合并成每层一次"**是在修一个不存在的问题** —— profile 里那 207 次/token
+是每层多种内核（gate/up、down、shexp、MTP 层等）叠加的结果，不是每专家一次。**
+
+**decode 的完整封档结论**
+
+| 维度 | 状态 |
+|---|---|
+| MTP | **必需（2.4x）**，草稿数 t2 最优 |
+| `spec-min-p` / `lookup-chain` / `mtp-q4` / `MULTI_EXACT` / 行批量 | **全部在噪声内** |
+| graph capture | **已有**（verify 与 draft 都在 graph 里）|
+| MoE 派发 | **已经是 grouped**（组表 + 跨组循环）|
+| 带宽 | **56 GB/s = 23%**，因为 **5 行喂不饱 240 GB/s** |
+| 剩余唯一杠杆 | **每 pass 更多行** ⇒ 需要更强草稿源 ⇒ 公开数据显示 **EAGLE 弱于 MTP 8.3%** ⇒ **只剩改模型一条路** |
+
+**⇒ 结论：在不改模型的前提下，decode 已无可压榨空间，且理由是完整的（机制 + 实测 + 公开参照）。**
