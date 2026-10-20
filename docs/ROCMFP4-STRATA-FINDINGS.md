@@ -13500,6 +13500,29 @@ issue the sixteen reads as one prefetch (the header notes `PrefetchVirtualMemory
 sampling at temperature 0.7 rather than a quantisation defect (the baseline produces the same class of output on this token-id
 prompt), but it is recorded because the discipline here is to read the output every time.
 
+### 8i190. CORRECTION: the PLE's batched prefetch is already implemented; 8i189 quoted a stale comment
+
+8i189 reported the PLE as "16 serialised page faults a token, 2.10-2.61 ms" and proposed batching them.  **Reading the code shows the
+batch prefetch is already there** (`ngram.cpp:571`): a 4096-row window is hinted with `MADV_WILLNEED` (one `madvise` a row, a hint
+that cannot change a value) and the next window is fetched while the current one is read.  The `2.10-2.61 ms` figure in the header
+comment is the **pre-fix** measurement that motivated this code (`#1984 #1971`), not the current behaviour.
+
+**And the A/B cannot resolve what is left**, because the run-to-run spread (8i188: +-8% on the same configuration) is larger than the
+effect:
+
+| rep | `--no-ple-prefetch` absent (prefetch on) | `--no-ple-prefetch` (off) |
+| --- | --- | --- |
+| 1 | 62.41 | 84.70 |
+| 2 | 87.13 | 70.28 |
+
+Same binary, same pack, same seed - and the two arms interleave completely.  **So the PLE is not a demonstrable lever at this
+measurement precision**, and the honest statement is that its cost is unmeasured in the current build rather than that it is ~20% of a
+decode step.
+
+**The general lesson, now measured rather than asserted**: at +-8% per sample, only effects well above that are visible, so a lever
+must either be large or be measured by ablation that removes the work entirely (which is how the expert decode pass was priced at
+1.38 s in 8i179, and why that number is trustworthy while these A/Bs are not).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
