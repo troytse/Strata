@@ -987,3 +987,30 @@ inline constexpr size_t BLOB = 3ull * (H * FF * BB / QK);   // 1,382,400 bytes p
 **⇒ 这是**格式转换**,不是逆向架构** —— 有文档、有 `BLOB` 常量、有 `expert_layout()` 的字段定义可依。
 **⇒ 下一轮**:写 Q2_0 量化器(约 80 行 Python 或 C++),把新文件的 `ffn_{gate,up,down}_exps` 转成
 `experts.bin`;dense 侧按 §41(BF16 → Q8_0)。两部分同源后测接受率。
+
+## 44. `experts.bin` 的精确布局(照 `mtp_rt.py::blob_of`)+ 缺的那一块
+
+**布局定义**(`tools/mtp_rt.py:49-58`):
+```python
+gu: (2*FF, H) 行  # 行 0..FF-1 = gate, 行 FF..2*FF-1 = up,每行已是 Q2_0(H/64 块 × 18 字节)
+dn: (H, FF) 行    # down,每行 FF/64 块 × 18 字节
+gub   = gu.reshape(2*FF, H//64, 18)
+inter[0::2] = gub[:FF]      # 偶数行 = gate
+inter[1::2] = gub[FF:]      # 奇数行 = up
+dnb   = dn.reshape(H, FF//64, 18)
+blob  = [inter codes][dnb codes][inter scales][dnb scales]      # codes = 块内 bytes[2:], scales = bytes[:2]
+assert len(blob) == BLOB == 1,382,400
+```
+⇒ **每专家 = 4 段**:`gate/up 交错的 codes`(460800−12800=448000 B)、`down 的 codes`、`gate/up 的 scales`、`down 的 scales`。
+
+**⇒ 缺的那一块**:`mtp_rt.py` **只自带 `q8_0()`**,没有 `q2_0()` —— 因为它读的源 gguf 里专家**本来就已经是 Q2_0**。
+我们的新文件不是 ⇒ **需要自己写一个与 ggml `quantize_row_q2_0_ref` 一致的量化器**:
+- 每 64 权重一块 → `d = fp16(max |x| / 2)`(Q2_0 的 scale 约定),
+- 每权重 `q = clamp(round(x / d), -2, 1)`,2-bit 打包进 16 字节,
+- 字节序与 ggml 的一样本(低位先)。
+
+**⇒ 下一轮**:写这个 `q2_0()`(约 20 行 numpy)+ 复用 `blob_of` 的组装逻辑 ⇒ 直接产出 `experts.bin`;
+dense 侧用现成的 `q8_0()` ⇒ `dense.bin`。**这是第 ② 段最后的一块拼图。**
+
+**⇒ 风险提示**:Q2_0 的 scale 约定若写错,数值会整体偏 2 倍(不是 NaN)⇒ **验收时必须先看
+`native_expert_parity` 的 0 failures,再谈接受率**;若失败,先检查 scale 约定。
