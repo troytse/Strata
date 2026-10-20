@@ -160,3 +160,35 @@ enc.output_norm.weight          [2560]
 
 **⇒ 参照实现：`ROCmFPX/common/speculative.cpp:910+`（`common_speculative_impl_draft_dflash`），
 注意它读 `dflash.block_size` 并区分 `is_dflash2`，与本文件的 `block_size = 8` 对应。**
+
+## 11. selector 的确切公式（读自参照实现 `ROCmFPX/src/models/dflash.cpp:483-532`）
+
+```
+candidates = top_k(logits, top_k=16)                    # 基础 logits 的 top-16 候选
+unary      = gather(logits, candidates)                 # 候选各自的 logit 值
+gate       = selector_hidden^T @ t_embd                 # [rank=256] 每位置
+successor  = selector_successor[candidates]             # [256, 16]
+predecessor= selector_predecessor[pred_token]           # [256, n_pred]
+cond       = predecessor * gate(broadcast)              # [256, ...]
+score      = successor^T @ cond                         # [16, 16] 配对
+score      = score + unary                              # (下一步相加,见 532 行之后)
+pick       = argmax_j score[., j]                       # 每位置选一个候选 ⇒ 草稿 token
+```
+
+**⇒ 结构上是**低秩双线性 bigram**：`score(j | prev) = <emb_next[j], gate ⊙ emb_prev[prev]> + unary[j]`，
+rank = 256 把 248320 维的嵌入压到 256 ⇒ **一次 matmul 就能算**，不是每 token 一次 transformer。**
+
+**⇒ 5 层 transformer（`blk.0..4`）的职责是**精化 8 个位置的隐状态**以给出更好的 logits，
+不是顺序起草 —— 这正是"一次前向出 8 个 token"的来源。**
+
+**⇒ 实现要点（第 3 步）**
+- `t_embd` = 目标模型该位置的嵌入（2 个位置 = pred/cur）；
+- `gate` 只需 [rank] 一次矩阵乘（[2560,256]ᵀ × [2560]）；
+- `get_rows` 是词表查表（248320 行 × 256 列），**只取 16 + n_pred 行** ⇒ 便宜；
+- 位置间无依赖 ⇒ **可一次批量算 8 个位置**（与参照实现注释一致）。
+
+## 12. 关键实现顺序（据此修正）
+
+第 3 步不再是"写一个前向"，而是三小块：①`gate = selector_hiddenᵀ × embd`（1 个 matmul）；
+②`score = successorᵀ × (predecessor ⊙ gate)`（2 次查表 + 1 个 matmul）；③`+unary` 后取 argmax。
+**⇒ 单测可以用随机权重 + 手工算一遍对照，不需要真实数据。**
