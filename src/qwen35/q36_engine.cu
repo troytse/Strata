@@ -725,6 +725,40 @@ __global__ void __launch_bounds__(128) k_gdn_norm(const float* o_raw, const floa
 }
 
 // ------------------------------------------------------------------------------------------------ the model
+/// DFlash2 draft weights: the whole gguf in one arena with a name -> device pointer map, so the forward can address any of the
+/// 81 tensors by name the way the PLE table is addressed.  See docs/DFLASH-PLAN.md for the tensor list and the address table.
+struct DflashW {
+    uint8_t* arena = nullptr;
+    size_t bytes = 0;
+    std::unordered_map<std::string, const void*> ptr;   // name -> arena + offset
+    std::vector<std::string> names;
+    const void* get(const std::string& n) const {
+        auto it = ptr.find(n);
+        return it == ptr.end() ? nullptr : it->second;
+    }
+    /// Open the draft gguf and bring every tensor across.  Returns an empty error on success.
+    std::string open(const std::string& path) {
+        try {
+            strata::GgufFile f(path);
+            const auto& ts = f.tensors();
+            for (const auto& t : ts) bytes += (size_t) strata::tensor_payload_bytes(t);
+            if (cudaMalloc((void**) &arena, bytes) != cudaSuccess) return "cudaMalloc of " + std::to_string(bytes) + " bytes failed";
+            size_t off = 0;
+            for (const auto& t : ts) {
+                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+                if (cudaMemcpy(arena + off, f.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess)
+                    return "copy of " + t.name + " failed";
+                ptr[t.name] = arena + off;
+                names.push_back(t.name);
+                off += nb;
+            }
+            return std::string();
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    }
+};
+
 struct Mat {
     const uint8_t* d = nullptr;   // device, GGUF blocks
     int type = -1;
