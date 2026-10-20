@@ -1192,3 +1192,18 @@ rocprofv3 --kernel-trace -d /tmp/kvdir -o k1 -- /tmp/strata.host <与生产相�
 
 **⇒ 建议作为独立立项，先做可行性证明（1 轮）：统计每层每 pass 的 `distinct` 专家数分布，
 若中位数 ≥6，则 grouped GEMM 值得做；若 ≤3，则 decode 到此为止。**
+
+### 6.44 更正：专家驻留时不走 dedup 的 plan 路径，grouped GEMM 的前提需要重查
+
+在 6.43 引用的 `distinct[]` / `expert_pool_dispatch_multi` 外面还有一道 `if (d.plan != nullptr && n <= d.plan->cap)`
+守卫。我在这段里加的统计（`STRATA_DISTINCT_STATS`）在**专家全部驻留 VRAM 的 decode**里**一次也没打印**
+⇒ **驻留场景根本不走那条路径**，走的是另一条（GPU grouped）路径。
+
+**⇒ 因此 6.43 的"每层每 pass 的去重专家数"这个前提**在生产形态下无法用那段代码测**；
+要测就得到**驻留路径**（GPU grouped 内核的调用点）去打点。**
+**⇒ 这同时说明：驻留场景已经**有**一条 grouped 化的路径 —— 我提议的"合并逐专家启动"可能已经存在，
+必须先读那条路径再决定是否值得动手。**
+
+**⇒ 已回退该统计（树干净、构建 rc=0、闸门 0 failures）。**
+**⇒ 结论：decode 的下一步不是新写 grouped GEMM，而是**先读驻留路径**（`expert_pool` 的 GPU 分支 / `native_gu_ke` 的调用点），
+确认它是否已经是每层一次调用 —— profile 里的 207 次/token 到底是"每层多次"还是"每层多次但已分组"。**
