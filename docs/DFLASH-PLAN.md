@@ -1034,3 +1034,33 @@ ffn_down_exps: .data (512, 2560, 1280) ; ne (640, 2560, 512)
 
 **⇒ 下一轮**:修 `mtp_pack_q2.py` 的读取(按 `ne` + BF16 解码 + down 转置),再跑。
 **⇒ 这是纯读取/转置的修正,不是架构问题。**
+
+## 46. 第 ②段的真正拦路虎:两个文件的 MTP **schema 不同**
+
+**已走通的部分**(本轮):`tools/mtp_pack_q2.py` 能从完整 gguf 产出运行时包 ——
+- `experts.bin` **675.0 MB**,与现有 `mtp-rt` 的 experts.bin **完全同尺寸**(Q2_0 打包正确的强信号);
+- `dense.bin` 92.1 MB,`dense.txt` 29 个张量;
+- 引擎**确实读了它**:`strata mtp: --mtp-q4: 17 projections as Q4_0 (48.5 MiB)`。
+
+**⇒ 卡在**:`mtp: fc_embedding.weight is missing (q8_0)`。
+
+**对比两边的张量名**
+| 引擎期望(现有 mtp-rt) | 我们的 BF16 文件里 |
+|---|---|
+| `fc_embedding.weight` | **不存在** |
+| `fc_hidden.weight` | **不存在** |
+| `pre_fc_norm_embedding.weight` | **不存在** |
+| `pre_fc_norm_hidden.weight` | **不存在** |
+| —— | `nextn.hc_head_norm/hc_head_down/hc_head_up`, `hc_attn_*` |
+
+**⇒ 结论**:这两个 BF16 文件是**另一种 MTP 架构**(超连接式:`hc_head_*` + `hc_attn_*`),
+而引擎的 MTP 层按 `fc_embedding/fc_hidden` 那套 schema 装载 ⇒ **不是"打包格式"问题,是**模型架构不同**。**
+
+**⇒ 所以第 ②段要么**给引擎加第二套 MTP schema**(按 `nextn.hc_head_*` 装载 + 对应的前向,
+工作量与 DFlash 那次相当),要么**放弃这两个文件**。
+
+**⇒ 建议**:先确认这两个文件的来源说明(`nextn.hc_*` 是 Qwen3.8 的 MTP 变体),
+再决定是否值得为它写第二套 schema —— **因为那等于重新做一遍 DFlash 那样规模的接入,而 DFlash 的结局是接受率 0.14。**
+
+**⇒ 已交付的可复用产物**:`mtp_pack_q2.py`(通用 Q2_0 打包器 + BF16 读取)、
+以及"包能被引擎读、只差 schema 映射"这个确定的结论。

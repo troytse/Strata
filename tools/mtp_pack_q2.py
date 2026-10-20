@@ -25,6 +25,24 @@ H, FF, NE = 2560, 640, 512
 BLOB = 3 * (H * FF * 18 // 64)
 
 
+
+def as_f32(t):
+    """A gguf tensor as float32 with `ne`'s ordering.
+
+    gguf-py hands BF16 back as raw bytes, so the numpy array's last dimension is twice the element count and the axes
+    are the reverse of ne.  Reshaping to (ne2, ne1, ne0 * 2) and viewing every two bytes as one BF16 recovers both the
+    shape and the values; the per-expert slice then has the row convention blob_of expects (a gate row is H weights,
+    a down row is FF), so no transpose is needed.
+    """
+    ne = [int(x) for x in t.shape]
+    raw = np.asarray(t.data)
+    if raw.dtype == np.float32:            # already decoded (some tensors come back this way)
+        return raw.reshape(tuple(reversed(ne))) if raw.size == int(np.prod(ne)) else raw.ravel()
+    want = tuple(ne[::-1][:-1]) + (ne[0] * 2,) if len(ne) > 1 else (ne[0] * 2,)
+    raw = raw.reshape(want)
+    bits = raw.view(np.uint16).astype(np.uint32) << 16
+    return bits.view(np.float32)
+
 def q2_0_rows(x: np.ndarray) -> np.ndarray:
     """(rows, H) float32 -> (rows, H // 64, 18): ggml's Q2_0 blocks, fp16 scale then 16 bytes of 2-bit codes.
 
@@ -98,9 +116,9 @@ def main() -> int:
     r = gguf.GGUFReader(a.gguf)
     pre = f"blk.{a.layer}."
     src = {t.name[len(pre):]: t for t in r.tensors if t.name.startswith(pre)}
-    g = np.asarray(src["ffn_gate_exps.weight"].data).astype(np.float32)   # (NE, FF, H)
-    u = np.asarray(src["ffn_up_exps.weight"].data).astype(np.float32)
-    d = np.asarray(src["ffn_down_exps.weight"].data).astype(np.float32)  # (NE, H, FF)
+    g = as_f32(src["ffn_gate_exps.weight"])    # (NE, FF, H)
+    u = as_f32(src["ffn_up_exps.weight"])
+    d = as_f32(src["ffn_down_exps.weight"])    # (NE, H, FF)
     print(f"  gate {g.shape} up {u.shape} down {d.shape}")
 
     with open(out / "experts.bin", "wb") as f:
@@ -113,7 +131,7 @@ def main() -> int:
         for name, t in sorted(src.items()):
             if "exps" in name:
                 continue
-            arr = np.asarray(t.data)
+            arr = as_f32(t)
             if arr.ndim == 2 and arr.shape[0] % 32 == 0:
                 kind, data = "q8_0", q8_0(arr)
             else:
