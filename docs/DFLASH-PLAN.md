@@ -319,3 +319,24 @@ add(xn_next, down, ffn_inp);                         // 残差
 **⇒ 结论：新代码只有三个内核（都已完成并验证），其余全是引擎已有的原语。**
 **⇒ 下一步：把这段骨架落成 `src/qwen35/dflash.cu`（新文件），先做**单层的独立对拍**（随机权重 + CPU 参考，T=8），
 再进引擎做主循环。**
+
+## 18. 🔴 组装级对拍抓到的第一个问题：rope 段
+
+补完"注意力段"的 CPU 参考后（从 conv 输出重建 q/k/v → per-head rms → rope → 非因果 softmax），实测：
+
+```
+layer ran: invalid argument                       <- 某个 launch 失败
+assembly stage 1-2: differ 0 / 20480  worst 0     <- 仍然正确
+assembly stage 3 (q after rope):   differ 31285 / 32768  worst 1.222
+assembly stage 3 (attention out):  differ 32341 / 32768  worst 0.1256
+```
+
+**⇒ rope 之后的 q 几乎全错 ⇒ 问题在 rope 段（`nrot` 的取值 / half 的划分 / 与参照的约定），或该段之前某次 launch
+失败导致 q 未被改写。**注意 `invalid argument` 说明**确实有一次 launch 没跑起来** —— 必须先定位它，再谈数值。
+
+**⇒ 这验证了"组装级对拍"的价值**：三个内核各自 0 差异，但串到 rope 这一步就暴露了不一致。
+
+**⇒ 下一步（明确）**：① 逐个检查该段的 launch 配置（`k_rope<<<dim3(T, NH), 128>>>`、
+`k_rms_head<<<dim3(T, nh), 128>>>`）与共享内存/寄存器限制；② 用 `hipGetLastError()` 在每个 launch 后单独检查，
+定位是哪一个返回 `invalid argument`；③ 再对齐 rope 的 `nrot`（元数据里没有单独的 rope 维度，需按 `key_length=128`
+与参照实现的 rope 约定推断 —— **`nrot=64` 是我假设的，可能就是错的那一点**）。
