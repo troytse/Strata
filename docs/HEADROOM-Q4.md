@@ -945,3 +945,30 @@ VGPR 约束、launch_bounds、公开 64x64/k_step32 配置、GM 5 档、B 直读
 
 **回退与复验**：`kernel_bgl` 与消融分支删除（`STRATA_PF_ABLATE` 不再存在），工作树回到已认证基线；
 `native_expert_parity` **0 failures**；19K prefill **15,410.6 ms**（对 3 次中位 15,376.2 差 0.2%）。
+
+### 6.36 decode 的 38 ms/轮 无账可查：小批量前向是延迟受限，不是带宽受限
+
+`STRATA_DRAFT_TIMING=1`，1K prompt / 96 token / 生产参数（`--mtp-max-t 2 --spec-min-p 0.10`，接受率 0.817，2.38 token/轮）：
+
+| 项 | ms/轮 |
+|---|---|
+| verify host | 0.289 |
+| commit | 0.014 |
+| pool (gate/up, quantize, down) | 0.000 |
+| dispatch (plan, quantize, jobs, run) | 0.000 |
+| adaptive tier | 0.006 |
+| routing prefetch | 0.000 |
+| **mtp drafting** | **3.024** |
+| **合计已记账** | **约 3.33** |
+| **每轮实际** | 1743.8 ms / 42 轮 = **41.5 ms** |
+| **未归属** | **约 38 ms** |
+
+**⇒ 专家流、调度、池、预取、草稿全是零头；38 ms 就是 verify 前向本身（一次 5 行的批量前向）。**
+**⇒ 一次 pass 只读一遍权重（5 行共享）⇒ 带宽地板 8-13 ms，实测 38 ms ⇒ 效率 25-35%，是延迟受限而非带宽受限。**
+**⇒ 5 行的小批量下每个 MoE 专家至多 5 行、稠密 GEMV 也是小 M ⇒ 每次 kernel launch 的固定延迟成为主项。**
+
+**已知取舍（本会话已测，t2 最优）**：t2 = 84.1 / n3 = 81.2 / n4 = 76.5 tok/s ⇒ "加草稿换更大的行批量"这条路已经用尽。
+
+**⇒ 唯一没试过的方向：减少每次 pass 的 kernel launch 次数（graph 化 / 合并），把固定开销摊薄。**
+**⇒ 另外记录一个 bug**：`STRATA_MMVQ_TIMING=1` 会在退出时段错误（`MmvqTiming::inst()` 的函数内静态对象在 atexit
+处理器之前被析构；我改成泄漏指针后 atexit 那次崩溃消失、但仍会在 dump 中途崩溃）⇒ 该诊断开关目前不可用，已回退。
