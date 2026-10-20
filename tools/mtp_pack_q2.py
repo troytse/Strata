@@ -26,6 +26,28 @@ BLOB = 3 * (H * FF * 18 // 64)
 
 
 
+
+# Our file names the draft layer the way the full model does; the engine's draft layer has its own vocabulary.  eh_proj is
+# the interesting one: its 5120 inputs are the embedding half and the hidden half concatenated, and the engine wants them as
+# two separate projections.
+RENAME = {
+    "nextn.enorm.weight": "pre_fc_norm_embedding.weight",
+    "nextn.hnorm.weight": "pre_fc_norm_hidden.weight",
+    "attn_q.weight": "self_attn.q_proj.weight",
+    "attn_k.weight": "self_attn.k_proj.weight",
+    "attn_v.weight": "self_attn.v_proj.weight",
+    "attn_output.weight": "self_attn.o_proj.weight",
+    "attn_q_norm.weight": "self_attn.q_norm.weight",
+    "attn_k_norm.weight": "self_attn.k_norm.weight",
+    "indexer.q_proj.weight": "self_attn.indexer.index_qk_proj.weight",
+    "ffn_gate_shexp.weight": "mlp.shared_expert.gate_proj.weight",
+    "ffn_up_shexp.weight": "mlp.shared_expert.up_proj.weight",
+    "ffn_down_shexp.weight": "mlp.shared_expert.down_proj.weight",
+    "ffn_gate_inp.weight": "mlp.gate.weight",
+}
+DROPPED = ("hc_attn_", "hc_ffn_", "nextn.hc_head_", "indexer.k_proj", "indexer.k_norm", "indexer.q_norm",
+           "ffn_gate_inp_shexp")
+
 def as_f32(t):
     """A gguf tensor as float32 with `ne`'s ordering.
 
@@ -131,6 +153,18 @@ def main() -> int:
         for name, t in sorted(src.items()):
             if "exps" in name:
                 continue
+            if any(name.startswith(d) for d in DROPPED):
+                continue
+            if name == "nextn.eh_proj.weight":
+                arr = as_f32(t)                       # (5120, 2560): the two input halves side by side
+                for half, out_name in ((0, "fc_embedding.weight"), (1, "fc_hidden.weight")):
+                    part = np.ascontiguousarray(arr[:, half * H:(half + 1) * H])
+                    data = q8_0(part)
+                    f.write(data)
+                    lines.append(f"{out_name} q8_0 {part.shape[0]} {part.shape[1]} {off} {len(data)}")
+                    off += len(data)
+                continue
+            out_name = RENAME.get(name, name)
             arr = as_f32(t)
             if arr.ndim == 2 and arr.shape[0] % 32 == 0:
                 kind, data = "q8_0", q8_0(arr)
@@ -139,7 +173,7 @@ def main() -> int:
                 data = arr.astype(np.float32).tobytes()
             f.write(data)
             dims = arr.shape if arr.ndim == 2 else (arr.size, 1)
-            lines.append(f"{name} {kind} {dims[0]} {dims[1]} {off} {len(data)}")
+            lines.append(f"{out_name} {kind} {dims[0]} {dims[1]} {off} {len(data)}")
             off += len(data)
     (out / "dense.txt").write_text("\n".join(lines) + "\n")
     print(f"  wrote {out}: experts {NE} blobs, dense {len(lines)} tensors")
