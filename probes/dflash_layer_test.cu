@@ -96,7 +96,10 @@ int main() {
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
     std::vector<float> xh((size_t) N * T); for (size_t i = 0; i < xh.size(); ++i) xh[i] = (float) ((int) (i % 17) - 8) * 0.0625f;
     hipMemcpy(x, xh.data(), xh.size() * 4, hipMemcpyHostToDevice);
-    auto aU = [&](auto& W) { return up(W); };
+    // ONE device copy a weight.  The earlier version allocated and copied inside every call, which leaks a 39 MB copy per matmul
+    // and ends in a failed allocation - that is what the invalid argument was, not a kernel fault.
+    std::vector<unsigned short*> DEV;
+    auto aU = [&](const std::vector<unsigned short>& W) { DEV.push_back(up(W)); return DEV.back(); };
     // ---- the layer, exactly as in the plan ----
     rms(hn, x, aU(W_an), N, T);
     mm(dyn, aU(W_cp_a), hn, N, 640, T);
