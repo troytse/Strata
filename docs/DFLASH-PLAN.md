@@ -628,3 +628,26 @@ std::fprintf(stderr, "strata generate: dflash flag = '%s'\n", o.dflash.c_str());
 
 **⇒ 这三次失败说明**:"在文件里找到 `ver.init`"不等于"找到了运行时走的那个 `ver.init`" ——
 `generate.cpp` 有两条(serve 与 generate)加一个 `gs.ver` 变体,**必须用打印定位,不能靠读代码推断。**
+
+## 29. 接受率接线的最后一块:Verifier 已有 head 指针
+
+**发现**:`Verifier::init(..., const NativeHead* head, int max_t, ...)`(verify.hpp:99-101)已经把目标模型的 head
+传进来了 ⇒ **草稿的 8 行不需要搬代码就能变成 token**。
+
+**接线三步(下一轮)**
+1. `init` 里把 `head` 存进 `dflash_head_`;
+2. `Verifier::dflash_picks(int32_t* out, int n)`:对 `dflash_out_` 的 n 行调 head 的 logits + argmax
+   (与 `run()` 里出 `out[t]` 的同一条路径);
+3. `generate.cpp` 的窗口填充处(13822-13827)加一条分支:
+   ```cpp
+   const int32_t* src = from_sfx ? sbuf : (use_dflash ? dflash_picks_buf : use_mtp ? drafts : ...);
+   ```
+   注意 `T_mtp` 与 `cbuf` 的交互(13828 行)——DFlash 的 8 个草稿要按 `T-1` 截断。
+
+**验收**(§21 的链):
+- 先跑"只加载不用"确认输出逐字节不变(现在已具备条件:加载生效但草稿未接);
+- 再接草稿,读引擎已有的 `drafts accepted X of Y` ⇒ **每轮 token 数 vs MTP 的 3.02**;
+- 若 <2.5 ⇒ 按 §20 换"原始 block 输出"再测一次,仍不行则**判停**(写进 DECISIONS)。
+
+**⇒ 速度前提已满足**:草稿 12 ms/次(8 个)vs MTP 3 ms(2-3 个)⇒ 每草稿成本相当。
+**⇒ 所以现在唯一的未知是**质量**,而质量只能靠这一次接线回答。**
