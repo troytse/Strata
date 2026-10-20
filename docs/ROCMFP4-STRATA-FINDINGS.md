@@ -13121,6 +13121,27 @@ classes exist for **dequantisation only** - asking `dense_requant.py` for `--tar
 **Net**: the dense-only route is not closed, but it cannot be finished with a flag - it needs either `iq_pack.py` to learn Q4_1, or
 llama.cpp's quantiser for the K-quants.  The byte arithmetic (+18.5% measured at 4.5 bpw) still stands behind it.
 
+### 8i175. Q4_1 is an engine-side gap, not a packer one - the dense route needs a new engine type
+
+8i173 pointed at `iq_pack.py` for Q4_1.  Reading the dequantiser settles it the other way: `iq_pack.py` already falls through to
+`quants.dequantize(raw, Q[type_name])`, and gguf-py has a Q4_1 class, so **the packer can read and repack Q4_1 today**.  The
+failure the engine reported - `blk.0.attn_gate.weight: this pack holds the tensor only in its GGUF form (run with --native SHARD1)`
+- happens because `form_of()` returns None for those tensors (the FORM table does not list `attn_gate`), so the index tells the
+engine "this tensor is served straight from the GGUF", and **the engine has no Q4_1 path for it**.  Adding Q4_1 there is a loader
+plus kernel change, not two lines in a script.
+
+**So the dense-only route is closed for this session, with each option's reason:**
+
+| format | why it stops |
+| --- | --- |
+| Q4_0 (generic) | measured: 61.64 tok/s but the model loops (8i171); 45.33 on a subset, same loop (8i172) |
+| Q4_1 | engine has no Q4_1 tensor path (`...GGUF form` above) |
+| Q4_K / Q5_K | gguf-py cannot quantise them (`NotImplementedError`) |
+| Q4_0_ROCMI4 / Q5_0_ROCMFPX | gguf-py classes are dequantise-only |
+
+**What would still work**: llama.cpp's quantiser to produce Q4_K/Q5_K *and* an engine that accepts those types on the dense path.
+The byte arithmetic behind it remains measured, not assumed: 4.5 bpw of dense is worth +18.5% decode.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
