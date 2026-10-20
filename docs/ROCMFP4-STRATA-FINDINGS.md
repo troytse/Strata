@@ -12994,6 +12994,35 @@ That leaves the expert path's per-tile launches (`dequant_gu` / `dequant_flat` /
 unexplored structural item, and the trace says the GPU is already running back to back, so the launch cost is *inside* the
 2.87 s of kernel time rather than beside it: whether merging those launches buys anything is an open question, not a promise.
 
+### 8i169. The dense-only Q4_0 pack: generated correctly, blocked on the index, removed
+
+The owner authorised reducing only the dense tensors and leaving every other tensor byte-identical, and the arithmetic made it
+the one remaining way to reach decode 70: the dense Q6_K block is 520 tensors / 3,491.2 MiB, and Q4_0 at the same block size
+(4.5 bpw) takes it to about 2,400 MiB, i.e. ~0.89 GiB less per token, 4.07 -> 3.18 GiB, which moves the 240 GB/s ceiling from 55
+to about 73 tok/s.
+
+**The pack generation worked.**  Two bugs had to be fixed in `tools/dense_requant.py` first - the pack's ROCmFPX types come back
+from gguf-py as bare numbers, so `--pack-types Q6_K` matched nothing (now accepts both spellings), and an empty `--only` made the
+`not in only` term vacuously true so *every* tensor was copied (now "empty means no filter").  After that:
+
+```
+would re-quantize 520 tensors from BF16, copy 719 from the pack   (dry run)
+wrote /tmp/denseq4k: 520 from BF16 at Q4_0, 719 copied, 127 s    (rc=0, 86 GiB)
+```
+
+`gguf-py` has no Q4_K quantiser (`quantize_blocks` raises `NotImplementedError`), so Q4_0 was used - the same 4.5 bpw, so the
+byte budget is identical and Q4_K would only buy quality.
+
+**The engine then refused it, correctly:** with `--native /tmp/denseq4k` the experts are located through the pack's
+`native_experts.txt`, whose absolute offsets still describe the original 87.1 GiB file.  Shrinking the dense block by ~1.1 GiB
+moves every later tensor, so the recorded offsets no longer match - `FileExpertSource: ... does not match the model`.  Finishing
+this needs `native_experts.txt` (and `index.txt`) regenerated from the new gguf's own tensor table; the format is one row a
+layer, `layer gu_type d_type 0 blob_bytes gate_off up_off down_off`, with absolute offsets.
+
+**Removed the 86 GiB** (`/tmp/denseq4k` deleted, disk back to 713 G) rather than leave an unverified pack on disk, per the
+owner's disk-watch instruction.  The recipe to finish is above and the tooling now produces the pack; what is missing is three
+lines of index rewriting.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
