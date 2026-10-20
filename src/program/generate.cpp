@@ -353,6 +353,7 @@ struct Options {
     /// from the manifest.  If Python agrees with the engine on the same `R`, the head is right and the layers
     /// are wrong; if it disagrees, the head is wrong.  Nothing else in the engine can be split that cheaply.
     std::string ple_gguf;              // the ORIGINAL second GGUF shard: the PLE table is not in the pack
+    std::string dflash;                // --dflash: the DFlash2 draft gguf (a 5-layer non-causal block; see docs/DFLASH-PLAN.md)
     bool no_ple = false;              // explicit diagnostic ablation; never a normal inference default
     bool stream_token = false;        // R2.6 experiment: ordered work on the session stream
     bool check_logits = false;        // optional full-vocabulary finite scan
@@ -706,6 +707,8 @@ void usage() {
                  "  --gpu LIST           run on these GPUs, comma-separated nvidia-smi/PCI indices (default: every\n"
                  "                       visible one); sets CUDA_VISIBLE_DEVICES/CUDA_DEVICE_ORDER inside the engine,\n"
                  "                       so a caller never has to export environment variables\n"
+                 "  --dflash PATH        the DFlash2 draft gguf (docs/DFLASH-PLAN.md); this revision only checks its\n"
+                 "                       81 tensors and exits, the forward is not wired yet\n"
                  "  --ple-gguf PATH      required PLE table (original second GGUF shard); with --native, the model's\n"
                  "                       shard that holds per_layer_token_embd.weight when not given\n"
                  "  --no-ple             explicit diagnostic ablation of the PLE layer\n"
@@ -1941,6 +1944,7 @@ int main(int argc, char** argv) {
         else if (a == "--dump-halves") o.dump_halves = next("--dump-halves");
         else if (a == "--dump-routing") o.dump_routing = next("--dump-routing");
         else if (a == "--ple-gguf") o.ple_gguf = next("--ple-gguf");
+        else if (a == "--dflash") o.dflash = next("--dflash");
         else if (a == "--no-ple") o.no_ple = true;
         else if (a == "--ple-io") { o.ple_io = next("--ple-io"); o.ple_io_explicit = true; }
         else if (a == "--ple-row-cache") o.ple_row_cache = std::atoll(next("--ple-row-cache"));
@@ -2559,6 +2563,45 @@ int main(int argc, char** argv) {
     if (o.kv_resident < 0) {
         std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
         return 2;
+    }
+    // --dflash: step 1 of docs/DFLASH-PLAN.md.  Opens the DFlash2 draft gguf with the same reader --ple-gguf uses and checks
+    // that every tensor the forward will need is present, then exits: the forward itself is not wired yet, so this cannot
+    // change any existing path.
+    if (!o.dflash.empty()) {
+        try {
+            strata::GgufFile df(o.dflash);
+            const auto& ts = df.tensors();
+            std::fprintf(stderr, "strata dflash: %s -> %zu tensors\n", o.dflash.c_str(), ts.size());
+            std::vector<std::string> want = {"selector_hidden.weight", "selector_predecessor.weight",
+                                             "selector_successor.weight", "fc.weight", "enc.output_norm.weight"};
+            for (int l = 0; l < 5; ++l) {
+                for (const char* n : {"attn_conv_base", "attn_conv_proj.weight", "attn_norm.weight", "ffn_down.weight",
+                                      "ffn_gate.weight", "ffn_up.weight", "ffn_conv_base", "ffn_conv_proj.weight",
+                                      "ffn_norm.weight", "attn_k_norm.weight", "attn_k.weight", "attn_output.weight",
+                                      "attn_q_norm.weight", "attn_q.weight", "attn_v.weight"})
+                    want.push_back("blk." + std::to_string(l) + "." + n);
+            }
+            int hit = 0, miss = 0;
+            for (const auto& w : want) {
+                const strata::TensorInfo* t = df.find(w);
+                if (t == nullptr) {
+                    if (miss < 8) std::fprintf(stderr, "strata dflash: MISSING %s\n", w.c_str());
+                    ++miss;
+                } else {
+                    ++hit;
+                }
+            }
+            std::fprintf(stderr, "strata dflash: %d of %zu expected tensors present, %d missing\n", hit, want.size(), miss);
+            const strata::MetaValue* bs = df.get("dflash.block_size");
+            const strata::MetaValue* bc = df.get("dflash.block_count");
+            if (bs != nullptr)
+                std::fprintf(stderr, "strata dflash: block_size %llu, block_count %llu\n",
+                             (unsigned long long) bs->u, (unsigned long long) (bc ? bc->u : 0));
+            return hit == (int) want.size() ? 0 : 1;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata dflash: %s: %s\n", o.dflash.c_str(), e.what());
+            return 2;
+        }
     }
     strata::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
