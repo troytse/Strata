@@ -26,6 +26,23 @@ __global__ void k_mm(const unsigned short* W, const float* x, float* y, int n_in
     for (int p = 0; p < T; ++p) { float a = 0; for (int k = 0; k < n_in; ++k) a += bf2f(W[(size_t) k * n_out + c]) * x[(size_t) k * T + p]; y[(size_t) c * T + p] = a; }
 }
 
+// The same product as k_mm, but a warp an output channel with K split across its lanes and a shuffle reduction.  The reference
+// version above gives one thread a whole channel and runs K serially, which made a draft forward cost 335 ms against a 34 ms verify pass;
+// this one exists because that number decides whether the draft is usable at all.
+__global__ void k_mm_fast(const unsigned short* __restrict__ W, const float* __restrict__ x, float* __restrict__ y,
+                          int n_in, int n_out, int T) {
+    const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    const int c = warp;
+    if (c >= n_out) return;
+    for (int p = 0; p < T; ++p) {
+        float acc = 0.0f;
+        for (int k = lane; k < n_in; k += 32) acc += bf2f(W[(size_t) k * n_out + c]) * x[(size_t) k * T + p];
+        for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
+        if (lane == 0) y[(size_t) c * T + p] = acc;
+    }
+}
+
 __global__ void k_rms(const float* x, const unsigned short* w, float* y, int n, int T, float eps) {
     const int p = blockIdx.x; if (p >= T) return;
     float ss = 0; for (int i = 0; i < n; ++i) { const float v = x[(size_t) i * T + p]; ss += v * v; }
@@ -118,14 +135,14 @@ bool forward(const Weights& w, const float* states5, float* out, int T, void* st
     auto mmk = [&](float* y, const char* wn, const float* xin, int n_in, int n_out) {
         const unsigned short* W = bfw(wn);
         if (W == nullptr) return false;
-        k_mm<<<(n_out + 63) / 64, 64, 0, st>>>(W, xin, y, n_in, n_out, T);
+        k_mm_fast<<<((n_out + 7) / 8 + 31) / 32 * 32 / 8, 256, 0, st>>>(W, xin, y, n_in, n_out, T);
         return true;
     };
     // fc over the five concatenated states: fc.weight is [12800, 2560] = 5 x 2560 inputs
     { const unsigned short* W = bfw("fc.weight"); if (W == nullptr) return false;
       const unsigned short* Wp = W;
       // k_mm wants the input contiguous [n_in][T], and states5 already is: layer-major, then token, then channel
-      k_mm<<<(N + 63) / 64, 64, 0, st>>>(Wp, states5, fc_o, 5 * N, N, T); }
+      k_mm_fast<<<((N + 7) / 8 + 31) / 32 * 32 / 8, 256, 0, st>>>(Wp, states5, fc_o, 5 * N, N, T); }
     if (hipGetLastError() != hipSuccess) return false;
     for (int l = 0; l < 5; ++l) {
         char nm[64];
