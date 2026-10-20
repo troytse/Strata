@@ -206,7 +206,8 @@ int main() {
     std::vector<float> gpre((size_t) NH * HD * T); hipMemcpy(gpre.data(), q_pre, gpre.size() * 4, hipMemcpyDeviceToHost);
     int pbad = 0; double pworst = 0;
     for (int h = 0; h < NH; ++h) for (int p = 0; p < T; ++p) for (int d = 0; d < HD; ++d) {
-        const size_t i = ((size_t) p * NH + h) * HD + d;
+        // k_mm writes y[channel * T + p], i.e. [n_out][T]; read it that way here
+        const size_t i = ((size_t) (h * HD + d)) * T + p;
         double a = 0; for (int k2 = 0; k2 < N; ++k2) a += W_q_f[(size_t) k2 * (NH * HD) + h * HD + d] * conv_f[(size_t) k2 * T + p];
         const double dd = std::fabs(a - (double) gpre[i]);
         if (dd > 1e-3 * (std::fabs(a) > 1.0 ? std::fabs(a) : 1.0)) ++pbad; if (dd > pworst) pworst = dd; }
