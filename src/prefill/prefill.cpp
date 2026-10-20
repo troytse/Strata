@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <vector>
+#include <unordered_map>
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/moe_fused_iq.hpp"
 #include "strata/prefill/moe_mmq.hpp"
@@ -2010,9 +2011,11 @@ strata::prefill::dense_i8::Source& dense_i8_source() {
     }
     return src;
 }
-void quant_rows_i8(const uint16_t* X, int64_t T, int64_t K, int8_t* q8, float* sx) {
+void quant_rows_i8(const uint16_t* X, int64_t T, int64_t K, int8_t* q8, float* sx, int64_t ldx) {
     for (int64_t r = 0; r < T; ++r) {
-        const __half* row = reinterpret_cast<const __half*>(X + r * K);
+        // X's row stride is ldx when the caller padded it.  Reading with K instead walks the wrong rows and, for the
+        // last ones, past the buffer - which is what a GPU fault on the second dense tensor looks like.
+        const __half* row = reinterpret_cast<const __half*>(X + r * (ldx > 0 ? ldx : K));
         float amax = 0.0f;
         for (int64_t k = 0; k < K; ++k) amax = std::fmax(amax, std::fabs(__half2float(row[k])));
         const float sc = amax > 0.0f ? amax / 127.0f : 0.0f;
@@ -2041,17 +2044,90 @@ bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y
         const float* bx = nullptr;
         const int8_t* b8 = src.ok() ? src.weights(name.c_str(), w->ne1, w->ne0, bx) : nullptr;
         if (b8 != nullptr) {
-            static std::vector<int8_t> q8;
-            static std::vector<float> sx;
-            if (q8.size() < (size_t) (T * w->ne0)) q8.resize((size_t) (T * w->ne0));
-            if (sx.size() < (size_t) T) sx.resize((size_t) T);
-            quant_rows_i8(X, T, w->ne0, q8.data(), sx.data());
-            if (strata::prefill::dense_i8::run_i8(q8.data(), sx.data(), b8, bx, Y, T, w->ne1, w->ne0,
-                                                  ldy > 0 ? ldy : w->ne1, gm.stream())) {
-                ++i8_used;
-                if (i8_limit < 1000)
-                    std::fprintf(stderr, "strata dense i8: %s  T=%lld N=%lld K=%lld ldy=%lld (first and only)\n",
-                                 name.c_str(), (long long) T, (long long) w->ne1, (long long) w->ne0, (long long) ldy);
+            // PINNED host scratch, not std::vector: hipMemcpyAsync from pageable memory degenerates into a synchronous
+            // copy that drains the engine's stream, which measured as 247 s for a prefill whose int8 GEMMs took 347 ms.
+            static int8_t* q8p = nullptr; static float* sxp = nullptr;
+            static size_t q8cap = 0, sxcap = 0;
+            const size_t q8need = (size_t) (T * w->ne0);
+            if (q8need > q8cap) { if (q8p) hipHostFree(q8p); hipHostMalloc((void**) &q8p, q8need); q8cap = q8need; }
+            if ((size_t) T > sxcap) { if (sxp) hipHostFree(sxp); hipHostMalloc((void**) &sxp, (size_t) T * 4); sxcap = (size_t) T; }
+            std::vector<int8_t> q8v; std::vector<float> sxv;   // (unused; kept for the call sites below to compile)
+            (void) q8v; (void) sxv;
+            auto q8 = q8p; auto sx = sxp;
+
+            if (std::getenv("STRATA_PF_DENSE_I8_ONCE") || std::getenv("STRATA_PF_DENSE_I8_LIMIT"))
+                std::fprintf(stderr, "strata dense i8: %s T=%lld N=%lld K=%lld ldy_in=%lld Y=%p\n",
+                             name.c_str(), (long long) T, (long long) w->ne1, (long long) w->ne0,
+                             (long long) ldy, (void*) Y);
+            // The kernel reads DEVICE memory: the int8 activations and the mmap'd int8 weights must be copied across.
+            // Handing it the host pointers is what aborted the process on the first tensor that took this path (the GPU
+            // fault took the context down, and rocBLAS then reported "No devices found").
+            static int8_t* d_a = nullptr; static int8_t* d_b = nullptr; static float* d_ax = nullptr;
+            static float* d_bx = nullptr; static float* d_y = nullptr;
+            static size_t ca = 0, cb = 0, cax = 0, cbx = 0, cy = 0;
+            const size_t na = (size_t) (T * w->ne0), nb = (size_t) (w->ne1 * w->ne0);
+            const size_t nx = (size_t) T, ny = (size_t) (T * w->ne1);
+            if (na > ca) { if (d_a) hipFree(d_a); hipMalloc(&d_a, na); ca = na; }
+
+            if (nx > cax) { if (d_ax) hipFree(d_ax); hipMalloc(&d_ax, nx * 4); cax = nx; }
+            if (w->ne1 > (int64_t) cbx) { if (d_bx) hipFree(d_bx); hipMalloc(&d_bx, (size_t) w->ne1 * 4); cbx = (size_t) w->ne1; }
+            if (ny > cy) { if (d_y) hipFree(d_y); hipMalloc(&d_y, ny * 4); cy = ny; }
+
+            // b8 is zero-copy (hipHostRegister'd), so it goes to the kernel directly: copying 3.83 GB of weights a
+            // prefill is what turned the first complete run into 247 s while the kernel itself took 345 ms.
+            (void) d_b; (void) cb; (void) nb;
+
+            hipMemcpyAsync(d_bx, bx, (size_t) w->ne1 * 4, hipMemcpyHostToDevice, (hipStream_t) gm.stream());
+            // The weights go to VRAM ONCE, cached by name.  Reading them zero-copy from the registered mapping measured
+            // ~1.5 GB/s on this APU, i.e. 10 ms a call and 3 s a prefill; all 519 dense tensors are 3.83 GB and the pool
+            // has 96 GB, so residency is the right answer here.
+            static std::unordered_map<std::string, int8_t*> dev_w;
+            auto dit = dev_w.find(name);
+            if (dit == dev_w.end()) {
+                int8_t* dw = nullptr;
+                if (hipMalloc(&dw, (size_t) (w->ne1 * w->ne0)) != hipSuccess) return false;
+                // Time the one-off upload: a single-prefill CLI run pays it inside its wall clock, so without this number
+                // the steady-state comparison cannot be made at all.
+                hipEvent_t u0, u1; hipEventCreate(&u0); hipEventCreate(&u1);
+                hipEventRecord(u0, (hipStream_t) gm.stream());
+                hipMemcpy(dw, b8, (size_t) (w->ne1 * w->ne0), hipMemcpyHostToDevice);
+                hipEventRecord(u1, (hipStream_t) gm.stream());
+                hipEventSynchronize(u1);
+                static double upload_ms = 0.0;
+                static long long upload_n = 0;
+                float ems = 0.0f; hipEventElapsedTime(&ems, u0, u1);
+                upload_ms += ems; ++upload_n;
+                static const bool once_up = [] {
+                    std::atexit([] {
+                        std::fprintf(stderr, "strata dense i8: weight upload %.1f ms over %lld tensors\n",
+                                     upload_ms, upload_n);
+                    });
+                    return true;
+                }();
+                (void) once_up;
+                hipEventDestroy(u0); hipEventDestroy(u1);
+                dit = dev_w.emplace(name, dw).first;
+            }
+            const int8_t* b8dev = dit->second;
+            static const bool i8t = std::getenv("STRATA_PF_DENSE_I8_TIMING") != nullptr;
+            static double qms = 0, gms = 0; static long long qn = 0;
+            static const bool once_t = [] { std::atexit([] {
+                std::fprintf(stderr, "strata dense i8 timing: quant %.1f ms, gemm %.1f ms over %lld calls\n", qms, gms, qn);
+            }); return true; }();
+            (void) once_t;
+            hipEvent_t e0 = nullptr, e1 = nullptr;
+            if (i8t) { hipEventCreate(&e0); hipEventCreate(&e1); hipEventRecord(e0, (hipStream_t) gm.stream()); }
+            strata::prefill::dense_i8::run_quant(reinterpret_cast<const _Float16*>(X), T, w->ne0, ldx,
+                                                  d_a, d_ax, gm.stream());
+            if (i8t) { hipEventRecord(e1, (hipStream_t) gm.stream()); hipEventSynchronize(e1);
+                       float f = 0; hipEventElapsedTime(&f, e0, e1); qms += f; }
+            if (i8t) hipEventRecord(e0, (hipStream_t) gm.stream());
+            const bool ok8 = strata::prefill::dense_i8::run_i8(d_a, d_ax, b8dev, d_bx, Y, T, w->ne1, w->ne0,
+                                                              ldy > 0 ? ldy : w->ne1, gm.stream());
+            if (i8t) { hipEventRecord(e1, (hipStream_t) gm.stream()); hipEventSynchronize(e1);
+                       float f = 0; hipEventElapsedTime(&f, e0, e1); gms += f; ++qn; }
+            if (ok8) {
+                // the kernel wrote Y directly: no copy-back (that copy measured as the 6.8 s tail)
                 return true;
             }
         }

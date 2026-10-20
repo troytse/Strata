@@ -642,7 +642,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # the engine path for the same family (serve protocol, prompt chunks, decode graph): src/qwen35/q36_engine.cu, a
   # library that `strata` switches to for a qwen35moe model (the family switch at the top of its main) and that
   # strata-q36 wraps on its own
-  add_library(strata_qwen35 STATIC src/qwen35/q36_engine.cu)
+  # src/prefill/dense_i8.cu + dense_i8_source.cpp: the INT8 WMMA dense path the engine's apply() can take when
+  # STRATA_PF_DENSE_I8=1.  Without these two entries the engine links with an undefined run_i8.
+  add_library(strata_qwen35 STATIC src/qwen35/q36_engine.cu src/prefill/dense_i8.cu src/prefill/dense_i8_source.cpp)
   target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_warnings ${_strata_gpu_runtime_target})
   if(STRATA_NATIVE_EXPERTS)

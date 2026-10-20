@@ -5,6 +5,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <hip/hip_runtime.h>
 
 namespace strata::prefill::dense_i8 {
 
@@ -34,10 +35,20 @@ bool Source::open(const char* path, std::string& err) {
         if (doff + (uint64_t) N * K > bytes_ || soff + (uint64_t) N * 4 > bytes_) { err = "offsets out of range"; close(); return false; }
         idx_.emplace(std::move(name), Ent{(long long) N, (long long) K, (size_t) doff, (size_t) soff});
     }
+    // Zero copy: this is a unified-memory APU, so registering the mapping makes it device-accessible and the kernel can
+    // read the int8 weights where they are.  Copying 3.83 GB of weights a prefill instead costs 80-190 s at this part's
+    // host-to-device rate, which is what made the first complete run take 247 s while the kernel itself took 345 ms.
+    if (hipHostRegister((void*) base_, bytes_, hipHostRegisterMapped | hipHostRegisterReadOnly) != hipSuccess) {
+        err = "hipHostRegister failed (the weights would have to be copied every call)";
+        close();
+        return false;
+    }
+    registered_ = true;
     return true;
 }
 
 void Source::close() {
+    if (base_ && registered_) { (void) hipHostUnregister((void*) base_); registered_ = false; }
     if (base_) munmap((void*) base_, bytes_);
     base_ = nullptr; bytes_ = 0; n_ = 0; idx_.clear();
 }

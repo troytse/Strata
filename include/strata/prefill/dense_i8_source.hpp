@@ -31,6 +31,7 @@ private:
     const int8_t* base_ = nullptr;
     size_t bytes_ = 0;
     int n_ = 0;
+    bool registered_ = false;
     std::unordered_map<std::string, Ent> idx_;
 };
 

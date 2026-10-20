@@ -74,6 +74,31 @@ __global__ void __launch_bounds__(256) kernel(const int8_t* __restrict__ A, cons
     }
 }
 
+
+// f16 rows -> int8 with ONE scale a row, on the DEVICE.  Doing this on the host cost 826 ms a call (10.5M elements a
+// tensor) and turned a 347 ms dense block into a 248 s prefill; the element loop belongs here.
+__global__ void quant_rows_kernel(const _Float16* __restrict__ X, int T, int K, int ldx,
+                                 int8_t* __restrict__ q8, float* __restrict__ sx) {
+    const int r = blockIdx.x, lane = threadIdx.x;
+    const _Float16* row = X + (size_t) r * (ldx > 0 ? ldx : K);
+    float amax = 0.0f;
+    for (int k = lane; k < K; k += 32) amax = fmaxf(amax, fabsf((float) row[k]));
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float sc = amax > 0.0f ? amax / 127.0f : 0.0f;
+    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+    if (lane == 0) sx[r] = sc;
+    int8_t* d = q8 + (size_t) r * K;
+    for (int k = lane; k < K; k += 32) d[k] = (int8_t) lrintf((float) row[k] * inv);
+}
+
+bool run_quant(const _Float16* X, long long T, long long K, long long ldx, int8_t* q8, float* sx, void* stream) {
+    if (T <= 0 || K <= 0) return false;
+    hipLaunchKernelGGL(quant_rows_kernel, dim3((unsigned) T), dim3(32), 0, (hipStream_t) stream,
+                       X, (int) T, (int) K, (int) ldx, q8, sx);
+    return true;
+}
+
 bool enabled() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_PF_DENSE_I8");
