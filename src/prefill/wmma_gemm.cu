@@ -395,11 +395,10 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
 // WMMAs in the same k order as `kernel`: the same bits (s23/gemm_probe11.hip, memcmp). gfx1151, M 16384, both
 // operands padded: 38.0 -> 41.3 TFLOPS (N 2560 K 6144), 38.9 -> 40.9 (N 12288 K 2560), 40.3 -> 40.4 (N 10240).
 // kernel_lo: the low-register dense GEMM.
-// !! NOT CORRECT YET !!  Gated by STRATA_PF_WMMA_LO and off by default: the first measurement gave a 720 ms (4.7%) win at
-// 19K, which is the size of gain this line needed, but the token stream is wrong (all zeros), so it must not be enabled
-// until the store or staging defect is found.  What is already ruled out: the grid, which counted pfg::BM's 128-row tiles
-// while this kernel advances 64 (fixing it doubled the time and the output stayed wrong, so the defect is inside the
-// kernel).  See docs/HEADROOM-Q4.md 6.27.  kernel_bk64 reports 248 VGPRs, which allows one wave a SIMD; the accounting is
+// CORRECT BUT SLOWER: with the staging fixed (a uint4 is 8 halves, not 16) it matches a CPU reference exactly on a minimal
+// shape, and at 19K it takes 6,784.2 ms against kernel_bk64's 3,294.6 - twice as slow, because 64x128 tiles have a quarter
+// of the arithmetic intensity of 128x256 and the weight traffic doubles.  Gated off and kept as the recorded counter-example
+// that trading reuse for occupancy does not pay on this part.  See docs/HEADROOM-Q4.md 6.28.  kernel_bk64 reports 248 VGPRs, which allows one wave a SIMD; the accounting is
 // acc[4][4] 128 + twelve uint4 staging 48 + four A fragments 32 + four B fragments 32 + ~8.  This one cuts all three at once:
 //   block 64 x 128 x 64, two buffers = 55.3 KB of the 64 KB LDS budget;
 //   acc[2][2] a wave (32 VGPR instead of 128), two A and two B fragments (32 instead of 64);
@@ -424,16 +423,23 @@ __global__ void __launch_bounds__(256) kernel_lo(const _Float16* __restrict__ X,
     for (int i = 0; i < 2; ++i)
 #pragma unroll
         for (int j = 0; j < 2; ++j) acc[i][j] = f8{0, 0, 0, 0, 0, 0, 0, 0};
-    const int sr = tid >> 2, sq = 16 * (tid & 3);            // 64 rows x 4 chunks = 256 chunks = one round
+    // A uint4 is 16 BYTES = 8 halves, not 16.  Stepping a row by 16 halves and copying 8 left every other group of eight
+    // halves unwritten, so the kernel read LDS that no one had stored to - which is where the NaNs and the wrong rows came
+    // from.  Eight chunks of eight halves cover a 64-half row; 32 rows a round, so two rounds for A and four for B.
+    const int sc = tid & 7, sr0 = tid >> 3;
     int cur = 0;
     for (int kb = 0; kb < K; kb += BKl, cur ^= 1) {
-        *reinterpret_cast<uint4*>(&sA[cur][sr][sq]) =
-            *reinterpret_cast<const uint4*>(X + (size_t) std::min(m0 + sr, M - 1) * ldx + kb + sq);
 #pragma unroll
         for (int rr = 0; rr < 2; ++rr) {
-            const int r = sr + 64 * rr;                       // 128 B rows, two rounds
-            *reinterpret_cast<uint4*>(&sB[cur][r][sq]) =
-                *reinterpret_cast<const uint4*>(W + (size_t) std::min(n0 + r, N - 1) * ldw + kb + sq);
+            const int r = sr0 + 32 * rr;                      // 64 A rows in two rounds
+            *reinterpret_cast<uint4*>(&sA[cur][r][8 * sc]) =
+                *reinterpret_cast<const uint4*>(X + (size_t) std::min(m0 + r, M - 1) * ldx + kb + 8 * sc);
+        }
+#pragma unroll
+        for (int rr = 0; rr < 4; ++rr) {
+            const int r = sr0 + 32 * rr;                      // 128 B rows in four rounds
+            *reinterpret_cast<uint4*>(&sB[cur][r][8 * sc]) =
+                *reinterpret_cast<const uint4*>(W + (size_t) std::min(n0 + r, N - 1) * ldw + kb + 8 * sc);
         }
         __syncthreads();
 #pragma unroll
