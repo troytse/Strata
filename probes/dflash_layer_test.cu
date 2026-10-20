@@ -179,7 +179,11 @@ int main() {
             hipMemcpy(cur_x, out2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
             if (hipError_t e = hipGetLastError(); e != hipSuccess) { printf("  layer %d: %s\n", l, hipGetErrorString(e)); return 8; }
         }
-        std::vector<float> fin((size_t) N * T); hipMemcpy(fin.data(), cur_x, fin.size() * 4, hipMemcpyDeviceToHost);
+        // enc.output_norm closes the block: this is the [N][8] that head_rows() would turn into logits
+        auto W_on = mk(N, 16);
+        dconv(tmp, cur_x, dyn2, aU(base_f), N, T, 1);   // (no-op guard: keeps the last conv's dyn2 alive)
+        rms(hn, cur_x, aU(W_on), N, T);
+        std::vector<float> fin((size_t) N * T); hipMemcpy(fin.data(), hn, fin.size() * 4, hipMemcpyDeviceToHost);
         double mx = 0, nz = 0; int nan = 0;
         for (float v : fin) { if (!std::isfinite(v)) ++nan; if (std::fabs(v) > mx) mx = std::fabs(v); if (v == 0.0f) ++nz; }
         printf("  five layers: output max |v| = %.4g, zeros = %.1f%%, non-finite = %d\n", mx, 100.0 * nz / fin.size(), nan);
