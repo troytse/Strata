@@ -13023,6 +13023,30 @@ layer, `layer gu_type d_type 0 blob_bytes gate_off up_off down_off`, with absolu
 owner's disk-watch instruction.  The recipe to finish is above and the tooling now produces the pack; what is missing is three
 lines of index rewriting.
 
+### 8i170. The expert index rewrite works; the engine then wants a matching dense.bin - experiment closed
+
+8i169 stopped at `native_experts.txt`.  A 20-line rewriter (read the new gguf's tensor table with gguf-py, keep every field of the
+original row except the three absolute offsets) fixed that: the engine then reported
+
+```
+native pack: /tmp/dq4k.d experts (largest blob 2.71 MB), token embedding Q4_0 in mapped host memory (341 MiB)
+```
+
+i.e. **the expert side of a re-quantized pack can be re-pointed at a new file with a 20-line script** - worth knowing.
+
+It stopped at the next layer of the same problem: `cannot open /tmp/dq4k.d/dense.bin`.  The pack is not just a gguf plus an expert
+index; the dense weights live in **`dense.bin` (1,538,035,200 bytes in the original)**, so a re-quantized dense needs a rewritten
+`dense.bin` (and `conversions.json`) too - the gguf's dense tensors are the fallback form that `weights.cpp` rejects when the index
+disagrees.
+
+**So a dense-only repack needs three writers, not one**: the gguf (done, `dense_requant.py`), `native_experts.txt` (done, the
+rewriter), and `dense.bin` + `conversions.json`.  That is a larger tooling job than the arithmetic suggested, and it was not
+attempted here.
+
+**Removed both artifacts** (`/tmp/dq4k.gguf`, `/tmp/dq4k.d`) - disk back to 713 G - rather than leave 86 GiB of unverified pack,
+per the owner's disk-watch instruction.  The arithmetic that motivates finishing it stands: dense Q6_K 3,491.2 MiB -> Q4_0
+~2,400 MiB is ~0.89 GiB less a token, which moves the decode ceiling from 55 to about 73 tok/s.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
