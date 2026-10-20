@@ -1018,8 +1018,27 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
     if (pad_on && pf_on && T >= pf_min_t && T >= 64 && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_) {
         const int64_t ldw = K + 64;
-        if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, scratch_, stream_) &&
-            strata_pf_gemm_f16_ld(X, ldx > 0 ? ldx : K, scratch_, ldw, Y, T, N, K, ldy, beta, stream_)) {
+        // STRATA_PF_DQ_TIMING=1: price the dequantisation that the GEMM timer above cannot see.  A dense-Q4_K
+        // prefill at 19K runs 1.87 G weights through dequant_f16_ld once a call, so if this is a large share of
+        // the dense block then a fused kernel that consumes the quantised blocks is the win, not a faster WMMA.
+        static const bool dq_timing = [] {
+            const char* v = std::getenv("STRATA_PF_DQ_TIMING");
+            return v != nullptr && v[0] == '1';
+        }();
+        struct DqClock {
+            bool on; hipEvent_t a, b; double ms = 0; long n = 0;
+            DqClock() : on(dq_timing) { if (on) { hipEventCreate(&a); hipEventCreate(&b); } }
+            ~DqClock() { if (on && n) std::fprintf(stderr, "prefill dequant timing: %.1f ms (%ld calls)\n", ms, n); }
+        };
+        static DqClock dq;
+        if (dq.on) (void) hipEventRecord(dq.a, (hipStream_t) stream_);
+        const bool dq_ok = strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, scratch_, stream_);
+        if (dq.on) {
+            (void) hipEventRecord(dq.b, (hipStream_t) stream_);
+            (void) hipEventSynchronize(dq.b);
+            float e = 0; (void) hipEventElapsedTime(&e, dq.a, dq.b); dq.ms += e; ++dq.n;
+        }
+        if (dq_ok && strata_pf_gemm_f16_ld(X, ldx > 0 ? ldx : K, scratch_, ldw, Y, T, N, K, ldy, beta, stream_)) {
             return;
         }
     }
