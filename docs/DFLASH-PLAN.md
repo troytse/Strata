@@ -937,3 +937,23 @@ struct Mat { const uint8_t* d; int type; int n_in, n_out; std::string nm; };
 **⇒ 结论:没有新内核、没有新打包器,只有一段"读 + 转 + 建 Mat"的加载代码(约 120 行)。**
 
 **⇒ 这同时解决第 ③ 段**:量化后的 MTP 也可以走同一条入口(只要类型受支持),不需要为每种量化造 pack。
+
+## 42. 🔴 路线 B 的一个致命细节:只换 dense 会得到"混合物"
+
+**发现**:一个层由两部分组成 —— **dense Mats**(`qkv`/`wq`/`wk`/`wv`/`wo`/`sh_*`/`eh_proj` 等)
+和 **路由专家**(`L.L` + `L.blobs`,单独装载)。
+**⇒ 若只把 dense Mats 重指到 BF16 gguf,专家仍来自旧 `mtp-rt`(Q4)** ⇒ 得到"BF16 dense + Q4 专家"的
+**混合层** ⇒ 那不是一个真实的模型,接受率数字没有意义。
+
+**⇒ 所以路线 B 必须**同时**覆盖两部分**,而专家的装载路径正是 `expert_blob()`/
+`strata::kernels::cpu::expert_layout()`(见 q36_engine.cu:2160 附近)——
+**它期望的是引擎的 expert blob 布局,不是 gguf 张量** ⇒ 又回到 §37 的 `blob_of` 问题。
+
+**⇒ 因此路线 B 的真实工作量比 §41 估计的大**:除了"读 dense + 转 Q8_0",还要
+**把 gguf 的专家张量重排成 `expert_layout()` 期望的 blob**(即 `blob_of` 的活,但可以是通用实现:
+按 `expert_layout()` 的字段定义写,而不是抄旧模型那份 Q2_0 专用代码)。
+
+**⇒ 下一轮的正确起点**:读 `expert_layout()`(它是有文档的:cpu/expert.hpp),
+按它写**通用**的 `blob_from_gguf()`,一次解决所有量化类型;dense 侧照 §41 做。
+
+**⇒ 在此之前不要提交"只换 dense"的版本** —— 它会让接受率读数失去意义。**
