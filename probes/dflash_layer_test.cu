@@ -222,6 +222,47 @@ int main() {
         if (dd > 1e-3 * (std::fabs(a) > 1.0 ? std::fabs(a) : 1.0)) ++pbad; if (dd > pworst) pworst = dd; }
     printf("  stage 3a (q before norm/rope): differ %d / %zu  worst %.4g\n", pbad, gpre.size(), pworst);
     printf("  assembly stage 3 (attention out, nrot=128): differ %d / %zu  worst %.4g\n", obad, go.size(), oworst);
+    // ---- ffn half: wo, residual, ffn_norm, the second conv pair, gate/up/silu/down, and the second residual ----
+    auto W_o_f = cvt(W_o), W_fn_f = cvt(W_fn), W_cp_f2 = cvt(W_cp_f), base_f_f = cvt(base_f), W_g_f = cvt(W_g), W_u_f = cvt(W_u), W_d_f = cvt(W_d);
+    std::vector<double> wo((size_t) N * T);        // wo from the reference attention output (go equals the GPU's, already checked)
+    for (int c = 0; c < N; ++c) for (int p = 0; p < T; ++p) {
+        double a = 0; for (int i = 0; i < NH * HD; ++i) a += W_o_f[(size_t) i * N + c] * (double) go[(size_t) p * (NH * HD) + i];
+        wo[(size_t) c * T + p] = a; }
+    std::vector<double> fi_f((size_t) N * T);
+    for (size_t i = 0; i < fi_f.size(); ++i) fi_f[i] = wo[i] + ref_x[i];
+    std::vector<double> hn2_f((size_t) N * T);
+    for (int p = 0; p < T; ++p) { double ss = 0; for (int i = 0; i < N; ++i) ss += fi_f[(size_t) i * T + p] * fi_f[(size_t) i * T + p];
+        const double r = 1.0 / std::sqrt(ss / N + 1e-6); for (int i = 0; i < N; ++i) hn2_f[(size_t) i * T + p] = fi_f[(size_t) i * T + p] * r * W_fn_f[i]; }
+    std::vector<double> dyn2_f(640 * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < 640; ++c) { double a = 0; for (int i = 0; i < N; ++i) a += W_cp_f2[(size_t) i * 640 + c] * hn2_f[(size_t) i * T + p]; dyn2_f[(size_t) c * T + p] = a; }
+    std::vector<double> c2_f((size_t) N * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < N; ++c) { const int g = c / 16; double a = 0;
+        for (int t = 0; t < 2; ++t) { const int src = p - t;
+            const double w = dyn2_f[(size_t) (g * 4 + t * 2 + 0) * T + p] + base_f_f[(size_t) 0 * N * 2 + (size_t) c * 2 + t];
+            a += w * (src >= 0 ? hn2_f[(size_t) c * T + src] : 0.0); }
+        c2_f[(size_t) c * T + p] = a; }
+    std::vector<double> gu((size_t) FF * T), ud((size_t) FF * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < FF; ++c) { double ag = 0, au = 0;
+        for (int i = 0; i < N; ++i) { const double v = c2_f[(size_t) i * T + p];
+            ag += W_g_f[(size_t) i * FF + c] * v; au += W_u_f[(size_t) i * FF + c] * v; }
+        gu[(size_t) c * T + p] = ag; ud[(size_t) c * T + p] = au; }
+    for (size_t i = 0; i < gu.size(); ++i) gu[i] = (gu[i] / (1.0 + std::exp(-gu[i]))) * ud[i];
+    std::vector<double> dn_f((size_t) N * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < N; ++c) { double a = 0; for (int i = 0; i < FF; ++i) a += W_d_f[(size_t) i * N + c] * gu[(size_t) i * T + p]; dn_f[(size_t) c * T + p] = a; }
+    std::vector<double> c3_f((size_t) N * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < N; ++c) { const int g = c / 16; double a = 0;
+        for (int t = 0; t < 2; ++t) { const int src = p - t;
+            const double w = dyn2_f[(size_t) (g * 4 + t * 2 + 1) * T + p] + base_f_f[(size_t) 1 * N * 2 + (size_t) c * 2 + t];
+            a += w * (src >= 0 ? dn_f[(size_t) c * T + src] : 0.0); }
+        c3_f[(size_t) c * T + p] = a; }
+    std::vector<float> gout((size_t) N * T); hipMemcpy(gout.data(), out, gout.size() * 4, hipMemcpyDeviceToHost);
+    int fbad = 0; double fworst = 0;
+    for (size_t i = 0; i < gout.size(); ++i) { const double rr = c3_f[i] + fi_f[i];
+        const double dd = std::fabs(rr - (double) gout[i]);
+        if (dd > 1e-3 * (std::fabs(rr) > 1.0 ? std::fabs(rr) : 1.0)) ++fbad; if (dd > fworst) fworst = dd; }
+    printf("  assembly stage 4 (ffn half + both residuals): differ %d / %zu  worst %.4g\n", fbad, gout.size(), fworst);
+    bad += fbad;
+
     bad += obad;
 
     return bad != 0;
