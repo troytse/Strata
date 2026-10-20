@@ -1123,3 +1123,33 @@ strata mtp: --mtp-q4: draft head over 106299 tokens as Q4_0 (146.0 MiB read per 
 
 **⇒ 第 ③ 段(量化选优)的前提也已具备**:打包器支持任意来源,量化参数(Q2_0/Q8_0/Q4_0)可调,
 一旦前向跑通就能直接测"质量 vs 速度"。
+
+## 49. 第 ②段:打包链路已通(830 MiB 加载),只剩一个小张量的形状
+
+**本轮进展**
+```
+strata mtp: --mtp-q4: 17 projections as Q4_0 (48.3 MiB)      ← 与可用 pack 的 17 个一致
+strata mtp: draft layer loaded, 830 MiB of VRAM (experts 675, dense 92)
+strata mtp: draft head over 106299 tokens (146.0 MiB)
+fused_gr_read_multi: invalid arguments for token 0           ← 前向第一步就失败
+```
+
+**⇒ 关键突破**:上一轮我以为"缺超连接"⇒ 实际**不缺**:现有 pack 里的
+`attn_hyper_connection.*` / `mlp_hyper_connection.*` 就是我们的 `hc_attn_*` / `hc_ffn_*`
+(名字不同、四个线性映射需要转置)⇒ **改名表补上后,17 个投影全部被识别。**
+
+**⇒ 剩余缺陷(精确)**:`attn_hyper_connection.block_inject_weight.weight` 我只写了 **16 字节(4 个 float)**,
+而它应是 `4 × 10240 = 40,960` 个值 ⇒ **`as_f32` 对 2-D BF16 张量的形状推导在
+"最后一维 ×2"这个规则上不适用于所有情况**(该张量 ne=(10240,4),数据字节数 10240×4×2=81,920)。
+
+**⇒ 修法**:`as_f32` 改为**先按 `ne` 的总元素数**校验,再 reshape:
+```python
+n = int(np.prod(ne))
+raw = np.asarray(t.data)
+if raw.dtype == np.float32 and raw.size == n: return raw.reshape(tuple(reversed(ne)))
+bits = raw.reshape(-1, 2).view(np.uint16)...          # 按 2 字节一个 BF16
+return bits.astype(np.uint32).view(np.float32).reshape(tuple(reversed(ne)))
+```
+**⇒ 这样不再依赖"最后一维 ×2"的猜测,而是用总元素数对齐 + 按 `ne` 反序 reshape。**
+
+**⇒ 下一轮**:改 `as_f32` → 重打包 → 加载 → 前向 → **测接受率(第 ②段收口)**。

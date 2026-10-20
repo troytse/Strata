@@ -27,9 +27,9 @@ BLOB = 3 * (H * FF * 18 // 64)
 
 
 
-# Our file names the draft layer the way the full model does; the engine's draft layer has its own vocabulary.  eh_proj is
-# the interesting one: its 5120 inputs are the embedding half and the hidden half concatenated, and the engine wants them as
-# two separate projections.
+# Our file names the draft layer the way the full model does; the engine's draft layer has its own vocabulary, and the
+# hyper-connection tensors - which the engine does have, under *_hyper_connection.* - differ only by name and, for the
+# four linear maps, by which axis is which.
 RENAME = {
     "nextn.enorm.weight": "pre_fc_norm_embedding.weight",
     "nextn.hnorm.weight": "pre_fc_norm_hidden.weight",
@@ -40,13 +40,30 @@ RENAME = {
     "attn_q_norm.weight": "self_attn.q_norm.weight",
     "attn_k_norm.weight": "self_attn.k_norm.weight",
     "indexer.q_proj.weight": "self_attn.indexer.index_qk_proj.weight",
+    "indexer.q_norm.weight": "self_attn.indexer.q_layernorm.weight",
+    "indexer.k_norm.weight": "self_attn.indexer.k_layernorm.weight",
     "ffn_gate_shexp.weight": "mlp.shared_expert.gate_proj.weight",
     "ffn_up_shexp.weight": "mlp.shared_expert.up_proj.weight",
     "ffn_down_shexp.weight": "mlp.shared_expert.down_proj.weight",
     "ffn_gate_inp.weight": "mlp.gate.weight",
+    "ffn_gate_inp_shexp.weight": "mlp.shared_expert_gate.weight",
+    "hc_attn_inject.weight": "attn_hyper_connection.block_inject_weight.weight",
+    "hc_attn_norm.weight": "attn_hyper_connection.hc_norm.weight",
+    "hc_attn_down.weight": "attn_hyper_connection.input_mix_weight_down.weight",
+    "hc_attn_up.weight": "attn_hyper_connection.input_mix_weight_up.weight",
+    "hc_ffn_inject.weight": "mlp_hyper_connection.block_inject_weight.weight",
+    "hc_ffn_norm.weight": "mlp_hyper_connection.hc_norm.weight",
+    "hc_ffn_down.weight": "mlp_hyper_connection.input_mix_weight_down.weight",
+    "hc_ffn_up.weight": "mlp_hyper_connection.input_mix_weight_up.weight",
+    "nextn.hc_head_norm.weight": "head_hyper_connection.hc_norm.weight",
+    "nextn.hc_head_down.weight": "head_hyper_connection.input_mix_weight_down.weight",
+    "nextn.hc_head_up.weight": "head_hyper_connection.input_mix_weight_up.weight",
 }
-DROPPED = ("hc_attn_", "hc_ffn_", "nextn.hc_head_", "indexer.k_proj", "indexer.k_norm", "indexer.q_norm",
-           "ffn_gate_inp_shexp")
+# the four mixes and the expert gate are stored with the transposed axis order in our file
+NEEDS_T = {"hc_attn_inject.weight", "hc_attn_down.weight", "hc_attn_up.weight",
+           "hc_ffn_inject.weight", "hc_ffn_down.weight", "hc_ffn_up.weight",
+           "nextn.hc_head_down.weight", "nextn.hc_head_up.weight", "ffn_gate_inp_shexp.weight"}
+DROPPED = ("indexer.k_proj",)
 
 def as_f32(t):
     """A gguf tensor as float32 with `ne`'s ordering.
@@ -165,6 +182,8 @@ def main() -> int:
                     off += len(data)
                 continue
             out_name = RENAME.get(name, name)
+            if name in NEEDS_T:
+                arr = np.ascontiguousarray(arr.T)
             arr = as_f32(t)
             if arr.ndim == 2 and arr.shape[0] % 32 == 0:
                 kind, data = "q8_0", q8_0(arr)
