@@ -96,3 +96,26 @@ dflash.context_length             = 262144
 - DFlash2 的 gguf **元数据完整可读**，架构如下（见 §1）；
 - **ROCmFPX 的实现可作参照**，但那条线本身在 `-md` 初始化上缺 `ctx_other`（另一条线的问题，不影响这里）；
 - 我们现有的 MTP 已经把 tokens/round 做到 3.02（关 Q4）/2.57（Q4），**这是 DFlash 必须超过的基线**。
+
+## 7. 兼容性校验（2026-10-20 实测）
+
+| 项 | 目标模型 `...-ple16-denseq4k.gguf` | DFlash2 | 结论 |
+|---|---|---|---|
+| `general.architecture` | `qwen4exp` | `dflash` | 不同架构（预期）|
+| `*.embedding_length` | **2560** | **2560** | ✅ 宽度一致 |
+| `general.base_model.0.name` | — | **`Qwen3.8 Flash Next`** | ✅ **草稿正是为此模型训练** |
+
+**⇒ 由 base_model 匹配 + 同宽度推断词表一致；**接线时必须再逐一比对**(vocab size、add_bos、id 5..min 的 token 文本)。**
+
+## 8. 加载路径可以复用 `--ple-gguf`
+
+Strata 已有"加载**独立第二个 gguf**"的先例——`--ple-gguf <file>`（PLE 嵌入表）：
+同一套 gguf 读取、同一套 `mat()` 权重装载。**⇒ `--dflash <file>` 应照此模式实现**，
+把工作量从"新建加载器"降到"复用 ple-gguf 路径 + 新前向 + selector"。
+
+**建议的实现顺序（风险递增）**
+1. `--dflash` 参数 + 用 ple-gguf 的路径打开并列出 81 个张量（不跑前向）⇒ **1 轮，可验证**；
+2. 按名字装载 5 层 + selector + conv 权重到 VRAM（打印总量，应与 1.2 GB 吻合）⇒ **1 轮**；
+3. selector 前向：5 份 [T][2560] → rank-256 → top-16（单测对拍）⇒ 1–2 轮；
+4. 5 层非因果块 + conv（参照 `ROCmFPX/common/speculative.cpp:910+`）⇒ 2–3 轮；
+5. 接 verify 循环 + 接受率实测 ⇒ 1–2 轮。
