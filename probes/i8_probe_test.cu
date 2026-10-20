@@ -10,8 +10,8 @@
 int main() {
     const int M = 128, N = 128, K = 512;
     std::vector<int8_t> A((size_t) M * K), B((size_t) N * K);
-    for (size_t i = 0; i < A.size(); ++i) A[i] = (int8_t) ((i * 7 + 3) % 5 - 2);   // small, overflow-free
-    for (size_t i = 0; i < B.size(); ++i) B[i] = (int8_t) ((i * 11 + 5) % 5 - 2);
+    for (size_t i = 0; i < A.size(); ++i) A[i] = (int8_t) ((i % 3) - 1);   // small, overflow-free, non-degenerate
+    for (size_t i = 0; i < B.size(); ++i) B[i] = (int8_t) ((i % 5) - 2);
     std::vector<int> R((size_t) M * N, 0), Y((size_t) M * N, 0);
     for (int r = 0; r < M; ++r)
         for (int c = 0; c < N; ++c) {
@@ -24,15 +24,15 @@ int main() {
     hipMemcpy(dA, A.data(), A.size(), hipMemcpyHostToDevice);
     hipMemcpy(dB, B.data(), B.size(), hipMemcpyHostToDevice);
     hipMemset(dY, 0, Y.size() * 4);
-    const int blocks = ((M + BM - 1) / BM) * ((N + BN - 1) / BN);
-    k_i8<true, false><<<blocks, 256>>>(dA, dB, dY, M, N, K);      // swizzle on, epilogue off
+    const dim3 blocks((M + 15) / 16, (N + 15) / 16);
+    k_i8_simple<<<blocks, 32>>>(dA, dB, dY, M, N, K);             // one wave a tile, copied from the working probe
     hipDeviceSynchronize();
     if (hipGetLastError() != hipSuccess) { std::printf("  kernel error\n"); return 1; }
     hipMemcpy(Y.data(), dY, Y.size() * 4, hipMemcpyDeviceToHost);
     int bad = 0, first = -1;
     for (size_t i = 0; i < Y.size(); ++i)
         if (Y[i] != R[i]) { ++bad; if (first < 0) first = (int) i; }
-    std::printf("  probe (swizzle on, no epilogue): %d of %zu outputs differ", bad, Y.size());
+    std::printf("  k_i8_simple (one wave a 16x16 tile): %d of %zu outputs differ", bad, Y.size());
     if (first >= 0) std::printf("   first at r=%d c=%d: kernel %d vs reference %d",
                                 first / N, first % N, Y[first], R[first]);
     std::printf("\n  %s\n", bad == 0 ? "PASS" : "FAIL");

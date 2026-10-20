@@ -74,20 +74,23 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
         for (int ks = 0; ks < BK; ks += 16) {
             i8v4 a0, a1, a2, a3, b0, b1;
             // A fragments: wave's 64 rows, 16-row tiles; lane l16 addresses row l16 of the tile
-            const int ra0 = wm * 64 + 0 * 16 + (lane & 15), ra1 = ra0 + 16, ra2 = ra0 + 32, ra3 = ra0 + 48;
-            const int rb0 = wn * 32 + 0 * 16 + (lane & 15), rb1 = rb0 + 16;
-            const int k0off = ks + 8 * (lane >> 4), k1off = ks + 16 + 8 * (lane >> 4);
-            auto frag = [&](const int8_t* rowbuf, int koff0, int koff1) {
-                const uint2 lo = *reinterpret_cast<const uint2*>(&rowbuf[koff0]);
-                const uint2 hi2 = *reinterpret_cast<const uint2*>(&rowbuf[koff1]);
-                return i8v4{(int) lo.x, (int) lo.y, (int) hi2.x, (int) hi2.y};
+            const int ra0 = wm * 64 + 0 * 16 + (lane & 15);
+            const int ra1 = ra0 + 16, ra2 = ra0 + 32, ra3 = ra0 + 48;
+            const int rb0 = wn * 32 + 0 * 16 + (lane & 15);
+            const int rb1 = rb0 + 16;
+            // 16 CONTIGUOUS bytes at k = ks + 16*hi.  This is what the register-built layout probe
+            // (probes/wmma_layout_test.cu) actually used, and it is the shape that produced a coherent result; the two
+            // 8-byte halves in native_w11_kernel are that kernel's own wt packing, not the instruction's layout.
+            const int kh = ks + 16 * (lane >> 4);   // 16 contiguous bytes; hi picks which 16 of the 32 k-values
+            auto frag = [&](const int8_t* rowbuf, int koff) {
+                return *reinterpret_cast<const i8v4*>(&rowbuf[koff]);
             };
-            a0 = frag(&sA[cur][ra0][0], swz_off<SWZ>(k0off, ra0), swz_off<SWZ>(k1off, ra0));
-            a1 = frag(&sA[cur][ra1][0], swz_off<SWZ>(k0off, ra1), swz_off<SWZ>(k1off, ra1));
-            a2 = frag(&sA[cur][ra2][0], swz_off<SWZ>(k0off, ra2), swz_off<SWZ>(k1off, ra2));
-            a3 = frag(&sA[cur][ra3][0], swz_off<SWZ>(k0off, ra3), swz_off<SWZ>(k1off, ra3));
-            b0 = frag(&sB[cur][rb0][0], swz_off<SWZ>(k0off, rb0), swz_off<SWZ>(k1off, rb0));
-            b1 = frag(&sB[cur][rb1][0], swz_off<SWZ>(k0off, rb1), swz_off<SWZ>(k1off, rb1));
+            a0 = frag(&sA[cur][ra0][0], swz_off<SWZ>(kh, ra0));
+            a1 = frag(&sA[cur][ra1][0], swz_off<SWZ>(kh, ra1));
+            a2 = frag(&sA[cur][ra2][0], swz_off<SWZ>(kh, ra2));
+            a3 = frag(&sA[cur][ra3][0], swz_off<SWZ>(kh, ra3));
+            b0 = frag(&sB[cur][rb0][0], swz_off<SWZ>(kh, rb0));
+            b1 = frag(&sB[cur][rb1][0], swz_off<SWZ>(kh, rb1));
             acc[0][0] = wmma_i8(a0, b0, acc[0][0]); acc[1][0] = wmma_i8(a1, b0, acc[1][0]);
             acc[2][0] = wmma_i8(a2, b0, acc[2][0]); acc[3][0] = wmma_i8(a3, b0, acc[3][0]);
             acc[0][1] = wmma_i8(a0, b1, acc[0][1]); acc[1][1] = wmma_i8(a1, b1, acc[1][1]);
@@ -109,20 +112,63 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
     }
     // store: this wave owns rows wm*64..+64, cols wn*32..+32; lane holds one 16x16 tile's 8 int32 for column lane_lo
     const int l16 = lane & 15, hi = lane >> 4;
+    // C layout, measured with an identity-encoding WMMA (probes/wmma_layout_test.cu): lane l16 is the output COLUMN and
+    // the eight int32 it holds are the rows 2e + hi, i.e. even rows on lanes 0-15 and odd rows on 16-31.  Both axes were
+    // transposed when this was first written from the ISA description alone.
 #pragma unroll
     for (int i = 0; i < 4; ++i)
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
-            const int r = m0 + wm * 64 + i * 16 + l16, c = n0 + wn * 32 + j * 16 + 8 * hi;
-            if (r < M && c + 7 < N) {
-                if (EPI) {
+            const int r = m0 + wm * 64 + i * 16 + 2 * 0 + hi, c = n0 + wn * 32 + j * 16 + l16;
 #pragma unroll
-                    for (int e = 0; e < 8; ++e) C[(size_t) r * N + c + e] = (int) facc[i][j][e];
-                } else {
-                    *reinterpret_cast<i8v8*>(&C[(size_t) r * N + c]) = acc[i][j];
-                }
+            for (int e = 0; e < 8; ++e) {
+                const int rr = r + 2 * e;
+                if (rr < M && c < N) C[(size_t) rr * N + c] = EPI ? (int) facc[i][j][e] : acc[i][j][e];
             }
         }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// k_i8_simple: ONE wave a block, ONE 16x16 output tile a block, the fragment construction copied verbatim from
+// probes/wmma_layout_test.cu - the only int8 WMMA code in this tree that has ever produced a coherent, explainable
+// result (lane l16 is the output column; the eight int32 are the rows 2e + hi).  It is deliberately slow (a block a
+// tile, no LDS reuse beyond one 32-value chunk); it exists to be CORRECT first, and the tiling gets rebuilt on top of
+// it only once probes/i8_probe_test.cu is green.
+__global__ void k_i8_simple(const int8_t* __restrict__ A, const int8_t* __restrict__ B, int* __restrict__ C,
+                            int M, int N, int K) {
+    __shared__ __align__(16) int8_t sA[16][32];
+    __shared__ __align__(16) int8_t sB[16][32];
+    const int lane = threadIdx.x & 31, l16 = lane & 15, hi = lane >> 4;
+    const int ti = blockIdx.x, tj = blockIdx.y;               // tile indices
+    const int m0 = ti * 16, n0 = tj * 16;
+    i8v8 acc = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
+    for (int kb = 0; kb < K; kb += 32) {
+        // stage: 16 rows x 32 k for A and for B; lane holds 16 bytes of one row
+        for (int t = 0; t < 16; ++t) {
+            const int k = kb + 16 * hi + t;
+            sA[l16][16 * hi + t] = A[(size_t) (m0 + l16) * K + k];
+            sB[l16][16 * hi + t] = B[(size_t) (n0 + l16) * K + k];
+        }
+        __syncthreads();
+        // ONE 32-k stage needs TWO WMMAs: the int8 form takes 16 bytes a lane over 32 lanes = 16 rows x 32 k, so the two
+        // k-halves are two separate issues.  Sending one dropped exactly half of every dot product (the test read 1 where
+        // 2 was due, on all 256 outputs).
+        int8_t a0[16], b0[16], a1[16], b1[16];
+        for (int t = 0; t < 16; ++t) { a0[t] = sA[l16][t]; b0[t] = sB[l16][t]; }
+        for (int t = 0; t < 16; ++t) { a1[t] = sA[l16][16 + t]; b1[t] = sB[l16][16 + t]; }
+        i8v4 av0, bv0, av1, bv1;
+        __builtin_memcpy(&av0, a0, 16); __builtin_memcpy(&bv0, b0, 16);
+        __builtin_memcpy(&av1, a1, 16); __builtin_memcpy(&bv1, b1, 16);
+        acc = wmma_i8(av0, bv0, acc);
+        acc = wmma_i8(av1, bv1, acc);
+        __syncthreads();
+    }
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const int r = m0 + 2 * e + hi, c = n0 + l16;
+        if (r < M && c < N) C[(size_t) r * N + c] = acc[e];
+    }
 }
 
 #ifndef I8_PROBE_NO_MAIN
