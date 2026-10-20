@@ -957,3 +957,33 @@ struct Mat { const uint8_t* d; int type; int n_in, n_out; std::string nm; };
 按它写**通用**的 `blob_from_gguf()`,一次解决所有量化类型;dense 侧照 §41 做。
 
 **⇒ 在此之前不要提交"只换 dense"的版本** —— 它会让接受率读数失去意义。**
+
+## 43. 🎯 决定性好消息:编译期专家布局与新文件的 MTP 形状**完全一致**
+
+`include/strata/kernels/cpu/expert.hpp:38-49`:
+```cpp
+inline constexpr int NE = 512;
+static_assert(H == kCompiledGeometry.n_embd && FF == kCompiledGeometry.n_ff, ...);
+inline constexpr int QK = 64;    // QK2_0: weights per fp16 scale
+inline constexpr int BB = 18;    // 2 fp16-scale + 16 codes per 64-weight block
+inline constexpr size_t BLOB = 3ull * (H * FF * BB / QK);   // 1,382,400 bytes per expert
+```
+
+**与新文件的实测形状对照**
+| 常量 | 引擎 | 新文件 MTP 层 | |
+|---|---|---|---|
+| `H`(n_embd) | 2560 | gate ne0 = **2560** | ✅ |
+| `FF`(n_ff) | 640 | gate ne1 = **640** | ✅ |
+| `NE` | **512** | gate ne2 = **512** | ✅ |
+
+**⇒ ⇒ 所以**形状不需要任何改动**;唯一缺的是**量化格式**:引擎的专家必须 Q2_0,
+而新文件里是别的类型(§35 实测 uint8 存储)。
+
+**⇒ 因此第 ② 段的工作量收敛成"写一个 Q2_0 量化器"**:
+对每 64 个权重 ⇒ 1 个 fp16 scale + 16 字节的 2-bit codes(= 18 字节块);
+布局按 `BLOB`:`gate/up` 行交错(2r = gate r、2r+1 = up r),再 `down` 行,各自"codes 平面 + scales 平面"
+(见 `mtp_rt.py` 的 docstring 对 `experts.bin` 的描述)。
+
+**⇒ 这是**格式转换**,不是逆向架构** —— 有文档、有 `BLOB` 常量、有 `expert_layout()` 的字段定义可依。
+**⇒ 下一轮**:写 Q2_0 量化器(约 80 行 Python 或 C++),把新文件的 `ffn_{gate,up,down}_exps` 转成
+`experts.bin`;dense 侧按 §41(BF16 → Q8_0)。两部分同源后测接受率。
