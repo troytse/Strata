@@ -76,12 +76,13 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
             // A fragments: wave's 64 rows, 16-row tiles; lane l16 addresses row l16 of the tile
             const int ra0 = wm * 64 + 0 * 16 + (lane & 15), ra1 = ra0 + 16, ra2 = ra0 + 32, ra3 = ra0 + 48;
             const int rb0 = wn * 32 + 0 * 16 + (lane & 15), rb1 = rb0 + 16;
-            a0 = *reinterpret_cast<const i8v4*>(&sA[cur][ra0][swz_off<SWZ>(ks, ra0)]);
-            a1 = *reinterpret_cast<const i8v4*>(&sA[cur][ra1][swz_off<SWZ>(ks, ra1)]);
-            a2 = *reinterpret_cast<const i8v4*>(&sA[cur][ra2][swz_off<SWZ>(ks, ra2)]);
-            a3 = *reinterpret_cast<const i8v4*>(&sA[cur][ra3][swz_off<SWZ>(ks, ra3)]);
-            b0 = *reinterpret_cast<const i8v4*>(&sB[cur][rb0][swz_off<SWZ>(ks, rb0)]);
-            b1 = *reinterpret_cast<const i8v4*>(&sB[cur][rb1][swz_off<SWZ>(ks, rb1)]);
+            const int kh = ks + 16 * (lane >> 4);          // lanes 16-31 carry the high 16 bytes of the same rows
+            a0 = *reinterpret_cast<const i8v4*>(&sA[cur][ra0][swz_off<SWZ>(kh, ra0)]);
+            a1 = *reinterpret_cast<const i8v4*>(&sA[cur][ra1][swz_off<SWZ>(kh, ra1)]);
+            a2 = *reinterpret_cast<const i8v4*>(&sA[cur][ra2][swz_off<SWZ>(kh, ra2)]);
+            a3 = *reinterpret_cast<const i8v4*>(&sA[cur][ra3][swz_off<SWZ>(kh, ra3)]);
+            b0 = *reinterpret_cast<const i8v4*>(&sB[cur][rb0][swz_off<SWZ>(kh, rb0)]);
+            b1 = *reinterpret_cast<const i8v4*>(&sB[cur][rb1][swz_off<SWZ>(kh, rb1)]);
             acc[0][0] = wmma_i8(a0, b0, acc[0][0]); acc[1][0] = wmma_i8(a1, b0, acc[1][0]);
             acc[2][0] = wmma_i8(a2, b0, acc[2][0]); acc[3][0] = wmma_i8(a3, b0, acc[3][0]);
             acc[0][1] = wmma_i8(a0, b1, acc[0][1]); acc[1][1] = wmma_i8(a1, b1, acc[1][1]);
@@ -119,6 +120,7 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
         }
 }
 
+#ifndef I8_PROBE_NO_MAIN
 int main(int argc, char** argv) {
     const bool swz = argc > 1 && argv[1][0] == '1';
     const int shapes[][3] = {{19000, 2560, 2560}, {19000, 2560, 6144}, {19000, 10240, 2560}};
@@ -146,3 +148,4 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+#endif  // I8_PROBE_NO_MAIN
