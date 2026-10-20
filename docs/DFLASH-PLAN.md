@@ -1064,3 +1064,36 @@ ffn_down_exps: .data (512, 2560, 1280) ; ne (640, 2560, 512)
 
 **⇒ 已交付的可复用产物**:`mtp_pack_q2.py`(通用 Q2_0 打包器 + BF16 读取)、
 以及"包能被引擎读、只差 schema 映射"这个确定的结论。
+
+## 47. 修正如 §46:是**同族超连接变体**,不是另一种架构
+
+**完整的 32 张量表**(`blk.48`)把结构讲清楚了:
+```
+nextn.enorm (2560)   nextn.hnorm (10240)   nextn.eh_proj (5120, 2560)   <-- 引擎的 MTP 三件套
+attn_q (2560,12288)  attn_k (2560,512)  attn_v (2560,512)  attn_output (6144,2560)
+attn_q_norm (256)    attn_k_norm (256)
+indexer.q_proj (2560,512)  indexer.k_proj (2560,128)  indexer.k_norm/q_norm (128)
+ffn_gate_exps/up_exps (2560,640,512)  ffn_down_exps (640,2560,512)
+ffn_gate_inp (2560,512)  ffn_gate_inp_shexp (2560,1)
+ffn_gate_shexp/up_shexp (2560,640)  ffn_down_shexp (640,2560)
+hc_attn_inject (10240,4)  hc_attn_norm (10240)  hc_attn_down (10240,320)  hc_attn_up (320,10240)
+hc_ffn_* (同构)            nextn.hc_head_norm/down/up (10240 / 10240,320 / 320,10240)
+```
+
+**映射结论**
+| 引擎期望 | 本文件 | 说明 |
+|---|---|---|
+| `pre_fc_norm_embedding` | `nextn.enorm` | 直接对应 |
+| `pre_fc_norm_hidden` | `nextn.hnorm` | 直接对应(都是 10240) |
+| `fc_embedding` + `fc_hidden` | **`nextn.eh_proj` (5120, 2560)** | **引擎的两半 = 这一张按行拆开** |
+| `self_attn.*` | `attn_q/k/v/output` | 同构(q 是 12288 = 24 头 × 512) |
+| 专家 / 共享专家 | `ffn_*_exps` / `ffn_*_shexp` | 同构 |
+| **无对应** | **`hc_*` + `nextn.hc_head_*`** | **超连接:本文件的前向路径,**必须**参与,不能忽略 |
+| 无对应 | `indexer.*` | QSA indexer |
+
+**⇒ 所以第 ②段的真实工作量 = 三块:(1) 名字映射 + `eh_proj` 拆半(小);
+(2) **超连接的装载与前向**(中,引擎的 MTP 层没有这个);
+(3) indexer(若无则会与主模型的 QSA 语义不一致)。**
+
+**⇒ 判断**:这不是"容器问题",也不是"完全不同的架构",而是**同一族的一个更复杂的变体**。
+值不值得做,取决于第 (2) 块的规模 —— **而它的规模与 DFlash 那次相当,DFlash 的结局是 0.14 接受率。**
