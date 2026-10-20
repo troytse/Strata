@@ -275,3 +275,47 @@ coeff = conv_proj(hidden) reshape [n_groups=160, 2 taps, 2 sides, T]，每侧沿
 
 **⇒ 只差一个决定：非因果注意力的实现方式（8 个位置全可见 ⇒ 一个 8×8 的小注意力，
 可用现有的 `k_attn_prep`/decode 路径改造，或写一个 8 行的专用小内核 —— 后者更简单）。**
+
+## 17. 单层组装的直译骨架（现成件 + 已验证内核）
+
+**已验证的三个新内核**（都在 `probes/` 里，逐元素通过）：
+| 内核 | 文件 | 验证 |
+|---|---|---|
+| selector gate / 双线性打分 / argmax | `dflash_sel_test.cu`、`dflash_sel2_test.cu` | 0/256、0/16、pick MATCH |
+| 动态深度卷积（2 侧、k=2、零填充） | `dflash_conv_test.cu` | **0 / 20480** |
+| 非因果 GQA 注意力 | `dflash_attn_test.cu` | **0 / 32768** |
+
+**每层的组装（可直接翻成 C++，`W` 是该层权重、`xn` 是当前隐状态 [2560][8]）**：
+
+```cpp
+// ---- attention ----
+rms_norm(hn, xn, W.attn_norm);                       // 现成: k_rms
+matmul(dyn, W.attn_conv_proj, hn);                   // 现成: mm()  → [640][8]
+dconv(hn, hn, dyn, W.attn_conv_base, side=0);        // 已验证: dflash_conv_kernel
+matmul(q, W.attn_q, hn);                             // → [4096][8]  (32 头 × 128)
+matmul(k, W.attn_k, hn);                             // → [1024][8]  (8 头 × 128)
+matmul(v, W.attn_v, hn);                             // → [1024][8]
+rms_norm_per_head(q, W.attn_q_norm);                 // 现成: 每头 128 维归一化
+rms_norm_per_head(k, W.attn_k_norm);
+rope(q, k, pos=块内位置 0..7);                        // 现成: k_attn_prep 的 rope 部分
+attn_non_causal(o, q, k, v);                         // 已验证: dflash_attn_kernel
+matmul(cur, W.attn_output, o);                       // → [2560][8]
+dconv(cur, cur, dyn, W.attn_conv_base, side=1);      // 已验证: 同一组 dyn
+add(ffn_inp, cur, xn);                               // 残差
+// ---- ffn ----
+rms_norm(cur, ffn_inp, W.ffn_norm);
+matmul(dyn2, W.ffn_conv_proj, cur);                  // → [640][8]
+dconv(cur, cur, dyn2, W.ffn_conv_base, side=0);
+matmul(gate, W.ffn_gate, cur); matmul(up, W.ffn_up, cur);
+silu_mul(cur, gate, up);                             // 现成: SILU + 并行
+matmul(down, W.ffn_down, cur);                       // → [2560][8]
+dconv(cur, cur, dyn2, W.ffn_conv_base, side=1);
+add(xn_next, down, ffn_inp);                         // 残差
+```
+
+**5 层之后**：`rms_norm(t, xn, W.output_norm)` ⇒ **`head_rows(t, 8, logits, picks)`**（现成，用目标模型的 `output.weight`）
+⇒ 8 行 logits ⇒ 每行 argmax 得 8 个草稿 token。
+
+**⇒ 结论：新代码只有三个内核（都已完成并验证），其余全是引擎已有的原语。**
+**⇒ 下一步：把这段骨架落成 `src/qwen35/dflash.cu`（新文件），先做**单层的独立对拍**（随机权重 + CPU 参考，T=8），
+再进引擎做主循环。**
