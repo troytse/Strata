@@ -13047,6 +13047,38 @@ attempted here.
 per the owner's disk-watch instruction.  The arithmetic that motivates finishing it stands: dense Q6_K 3,491.2 MiB -> Q4_0
 ~2,400 MiB is ~0.89 GiB less a token, which moves the decode ceiling from 55 to about 73 tok/s.
 
+### 8i171. Dense-only Q4_0 works end to end and buys +18.5% decode - but the output collapses
+
+The owner's instruction was to change only the dense tensors; the existing tool chain can do that once its two bugs are fixed, and
+it needs the pack to be rebuilt rather than hand-indexed:
+
+```
+dense_requant.py --pack-types 14 --target Q4_0     ->  520 from BF16 at Q4_0, 719 copied  (86 GiB gguf)
+iq_pack.py --gguf ... --compat-bf16               ->  460 tensors converted, 364 BF16, expert and PLE bytes unchanged
+```
+
+**Measured on that pack** (1K prompt, 300 generated tokens, `--seed 42`):
+
+| | baseline | dense Q4_0 |
+| --- | --- | --- |
+| **decode** | 52.0 | **61.64 (+18.5%)** |
+| prefill 1K | 2,455-2,646 ms | 2,517.4 ms (flat) |
+
+**The byte arithmetic is confirmed** - less dense per token really does buy decode nearly in proportion - **but the output is
+garbage**: the model emits `220 16 11 18 24 735 220 16 11 19 20 24 735 ...`, a loop with a monotonic counter.  Q4_0 carries one
+scale per 32 weights and no minimum, and the attention projections do not survive it, so **the result is rejected on quality
+alone** despite the speed.
+
+Two follow-ups were tried at the edges of this session:
+- **Q4_1** (same 4.5 bpw but with scale *and* minimum - the obvious precision fix): the pack builds, and then the engine reports
+  `blk.0.attn_gate.weight: this pack holds the tensor only in its GGUF form`, i.e. `iq_pack.py` needs the same "this type is a
+  GGUF-served type" teaching that Q4_0 needed in 8i138.  Not done here.
+- **A subset with `--only`**: the tool takes a comma list of tensor kinds, so quantizing only the big, least sensitive dense tensors
+  (the FFN projections) while keeping q/k/v/gate at Q6_K is a one-flag experiment - and the most likely way to keep quality while
+  still cutting bytes.
+
+Both artifacts were removed (disk back to 713 G).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
