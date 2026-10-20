@@ -903,6 +903,12 @@ bool Verifier::dflash_open(const std::string& path, int64_t n_embd, int max_t, s
     }
 }
 
+bool Verifier::copy_dflash_states(float* host, int t, int slots) const {
+    if (dflash_states_ == nullptr || dflash_N_ == 0) return false;
+    const size_t n = (size_t) std::min(slots, 5) * (size_t) t * dflash_N_ * sizeof(float);
+    return cudaMemcpy(host, dflash_states_, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+}
+
 bool Verifier::copy_dflash_rows(float* host, int rows) const {
     if (dflash_out_ == nullptr || dflash_N_ == 0) return false;
     const size_t n = (size_t) std::min(rows, 8) * dflash_N_ * sizeof(float);
@@ -1793,6 +1799,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 
     for (int grp = 0; grp < G; ++grp)
         if (!pre(lb_, grp)) return false;
+    static bool diag_once = false;
+    if (!diag_once) {
+        diag_once = true;
+        std::fprintf(stderr, "strata verify: DIAG window layers %lld..%lld, groups %d, T %d\n", (long long) lb_, (long long) le_, (int) G, T);
+    }
     for (int64_t l = lb_; l < le_; ++l)
         for (int grp = 0; grp < G; ++grp) {
             if (!post(l, grp)) return false;

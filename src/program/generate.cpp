@@ -13849,6 +13849,17 @@ int main(int argc, char** argv) {
                     if (shown < 2) {
                         ++shown;
                         float row[8 * 2560];
+                        static std::vector<float> st;
+                        st.resize((size_t) 5 * 8 * 2560);   // dflash_T_ is max(o.spec, 8); reading 16 over-ran the buffer
+                        if (ver.copy_dflash_states(st.data(), 8, 5)) {
+                            std::string m;
+                            for (int k = 0; k < 5; ++k) {
+                                float mx = 0;
+                                for (size_t i = 0; i < (size_t) 8 * 2560; ++i) mx = std::max(mx, std::fabs(st[(size_t) k * 8 * 2560 + i]));
+                                m += " s" + std::to_string(k) + "=" + std::to_string((int) mx);
+                            }
+                            std::fprintf(stderr, "strata dflash: state maxima%s\n", m.c_str());
+                        }
                         if (ver.copy_dflash_rows(row, 8)) {   // [row][N]
                             std::fprintf(stderr, "strata dflash: eight rows, first values %.4f %.4f %.4f\n", row[0], row[1], row[2]);
                         }
