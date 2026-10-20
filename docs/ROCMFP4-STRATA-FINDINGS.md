@@ -13369,6 +13369,20 @@ bad library call, and the gate stays available but off by default (no default ch
 yet improved), the dense f16 GEMM 3.19 s (84% of the WMMA peak), the BF16 projections' GEMM (the hipBLASLt/S23 split above), HC
 up-mix 0.93 s, PLE 1.0 s, startup 1.45 s - and no idle time to reclaim, because the kernel sum equals the wall clock at both lengths.
 
+### 8i184. CORRECTION: hipBLASLt is serving f16 dense GEMMs that S23 declined, not the BF16 projections
+
+8i183 attributed the trace's 6,660 hipBLASLt launches (838.6 ms, 30% of a 1K prefill) to "the BF16 projections": the 460 tensors
+`iq_pack.py` converts.  **That is wrong.**  A shape counter added to `Gemm::bf16` (`STRATA_PF_BF16_REPORT=1`, prints every (T,N,K) it
+saw and how often, at exit) **never printed** - the function is not called at all in a prefill.
+
+Where the calls do come from is `Gemm::f16`, which has its own `try_hipblaslt(..., InputType::f16, ...)` after the S23 attempt.  The
+trace's split - `pfg::kernel_bk64` 3,412 launches against hipBLASLt's 6,660 - is consistent with that: S23 takes the shapes its guard
+accepts and the rest fall through to the library.  That also explains why `STRATA_NO_HIPBLASLT=1` was only 1-3% faster: it moves the
+same work to the WMMA path rather than removing it.
+
+**What this changes**: the 838 ms is the f16 dense GEMM segment that S23 does not cover.  Closing it means widening S23's coverage
+(the same conclusion 8i166 reached from the other direction), not batching BF16 projections.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 

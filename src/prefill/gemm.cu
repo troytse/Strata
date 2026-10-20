@@ -660,6 +660,35 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
         return;
     }
 #endif
+    // STRATA_PF_BF16_REPORT=1: which shapes the BF16 projections actually call, and how often.  A runtime trace put
+    // hipBLASLt (which serves them) at 6,660 launches / 838.6 ms in a 1K prefill - 139 a layer - so whether they are
+    // many small products worth batching is the question this answers.
+    {
+        static const bool rep = [] {
+            const char* v = std::getenv("STRATA_PF_BF16_REPORT");
+            return v != nullptr && v[0] != '0' && v[0] != '\0';
+        }();
+        if (rep) {
+            struct Key { int64_t T, N, K; bool operator==(const Key& o) const { return T == o.T && N == o.N && K == o.K; } };
+            struct H { size_t operator()(const Key& k) const { return (size_t) (k.T * 31 + k.N * 7 + k.K); } };
+            static std::mutex mu;
+            static std::unordered_map<Key, long, H> counts;
+            std::lock_guard<std::mutex> lk(mu);
+            ++counts[Key{T, N, K}];
+            static const bool once = [] {
+                std::atexit([] {
+                    std::fprintf(stderr, "prefill bf16 shapes:");
+                    for (const auto& kv : counts)
+                        std::fprintf(stderr, " (%lld,%lld,%lld)x%ld", (long long) kv.first.T, (long long) kv.first.N,
+                                     (long long) kv.first.K, kv.second);
+                    std::fprintf(stderr, "\n");
+                });
+                return true;
+            }();
+            (void) once;
+        }
+    }
+
     const float alpha = 1.0f;
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
     // STRATA_NO_HIPBLASLT=1: skip the library for the BF16 projections so the WMMA path measures against it.  At a 1K
