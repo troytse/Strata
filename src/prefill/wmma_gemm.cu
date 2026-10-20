@@ -701,6 +701,16 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
         pfg::kernel_bk64<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
                                               (int) ldy, acc, (int) ldx, (int) ldw);
     } else if (N >= 1024) {
+        // STRATA_PF_BN128=1: the same BK-32 double-buffered kernel on a 128-column tile.  LDS is then
+        // 128x40x2 + 128x40x2 = 20.5 KB a stage, i.e. 41 KB for the two buffers, against 61.4 KB at BN 256 - the first
+        // configuration that leaves real headroom under the 64 KB budget (docs/HEADROOM-Q4.md 6.20-6.21).
+        static const bool bn128 = [] { const char* v = std::getenv("STRATA_PF_BN128"); return v && v[0] == '1'; }();
+        if (bn128) {
+            const unsigned grid = (unsigned) (mt * ((N + 127) / 128));
+            pfg::kernel<128, 64><<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
+                                                      (int) ldy, acc, (int) ldx, (int) ldw);
+            return hipGetLastError() == hipSuccess;
+        }
         const unsigned grid = (unsigned) (mt * ((N + 255) / 256));
         pfg::kernel<256, 64><<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
                                                   (int) ldy, acc, (int) ldx, (int) ldw);
