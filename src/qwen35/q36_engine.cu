@@ -1422,6 +1422,9 @@ struct Engine {
     /// One layer for T rows: x (the residual) += mixer(h); then MoE; x += moe; `hout` = rms(x) * wn (the next norm).
     /// `li` indexes the layer's state; positions *dpos .. + T - 1 (device), p0 the same on the host (eager grids);
     /// `verify`: a verify window - the GDN state is read, not written (commit() writes it for the kept rows).
+    static constexpr int kDflashLayers[5] = {6, 16, 26, 36, 46};
+    float* dflash_states = nullptr;   // [5][T][N] capture for the DFlash2 draft, set by whoever wants a draft
+    int dflash_T = 0;
     void layer(const Layer& L, size_t li, int T, int64_t p0, const int32_t* dpos, bool graph_mode, bool verify,
                const float* wn, float* hout) {
         const auto& g = m->g;
@@ -1610,6 +1613,13 @@ struct Engine {
             const bool last = l + 1 == m->layers.size();
             layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
                   last ? hmain : h);
+            // DFlash2 reads the hidden states of layers 6, 16, 26, 36 and 46 (docs/DFLASH-PLAN.md 1).  They go into five
+            // contiguous slots laid out [slot][T][N], which is the order forward() expects.
+            if (dflash_states != nullptr && dflash_T == T) {
+                for (int k = 0; k < 5; ++k)
+                    if ((int) l == kDflashLayers[k])
+                        CK(cudaMemcpyAsync(dflash_states + (size_t) k * T * N, h, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
+            }
         }
         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
     }
