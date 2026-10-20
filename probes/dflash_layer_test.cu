@@ -97,7 +97,7 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *qT, *kT, *vT, *oT, *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *c2_gpu, *g1_raw, *qT, *kT, *vT, *oT, *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
     hipMalloc(&hn_after_conv, (size_t) N * T * 4);
     hipMalloc(&qT, (size_t) NH * HD * T * 4); hipMalloc(&kT, (size_t) NKV * HD * T * 4); hipMalloc(&vT, (size_t) NKV * HD * T * 4); hipMalloc(&oT, (size_t) NH * HD * T * 4);
     hipMalloc(&q_pre, (size_t) NH * HD * T * 4); hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
@@ -105,7 +105,7 @@ int main() {
     // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
     for (auto** p : {&x, &hn, &tmp, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
     hipMalloc(&o, (size_t) NH * HD * T * 4);   // the attention output is n_head*hd wide, not n_embd
-    hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
+    hipMalloc(&c2_gpu, (size_t) N * T * 4); hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&g1_raw, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
     hipMalloc(&dyn, (size_t) 640 * T * 4); hipMalloc(&dyn2, (size_t) 640 * T * 4);
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
     std::vector<float> xh((size_t) N * T); for (size_t i = 0; i < xh.size(); ++i) xh[i] = (float) ((int) (i % 17) - 8) * 0.0625f;
@@ -140,7 +140,9 @@ int main() {
     rms(hn2, fi, aU(W_fn), N, T);
     mm(dyn2, aU(W_cp_f), hn2, N, 640, T);
     dconv(tmp2, hn2, dyn2, aU(base_f), N, T, 0); hipMemcpy(hn2, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+    hipMemcpy(c2_gpu, hn2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);   // the ffn pre-gate conv, unverified so far
     mm(g1, aU(W_g), hn2, N, FF, T); mm(u1, aU(W_u), hn2, N, FF, T);
+    hipMemcpy(g1_raw, g1, (size_t) FF * T * 4, hipMemcpyDeviceToDevice);   // gate before the silu, for the comparison
     k_silu_mul<<<(FF * T + 255) / 256, 256>>>(g1, u1, FF * T);
     mm(dn, aU(W_d), g1, FF, N, T);
     dconv(tmp2, dn, dyn2, aU(base_f), N, T, 1); hipMemcpy(dn, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
@@ -260,6 +262,17 @@ int main() {
     for (size_t i = 0; i < gout.size(); ++i) { const double rr = c3_f[i] + fi_f[i];
         const double dd = std::fabs(rr - (double) gout[i]);
         if (dd > 1e-3 * (std::fabs(rr) > 1.0 ? std::fabs(rr) : 1.0)) ++fbad; if (dd > fworst) fworst = dd; }
+    { std::vector<float> gg((size_t) FF * T); hipMemcpy(gg.data(), g1_raw, gg.size() * 4, hipMemcpyDeviceToHost);
+      int gbad = 0; double gworst = 0;
+      for (size_t i = 0; i < gg.size(); ++i) { const double dd = std::fabs(gu[i] - (double) gg[i]);
+          if (dd > 1e-3 * (std::fabs(gu[i]) > 1.0 ? std::fabs(gu[i]) : 1.0)) ++gbad; if (dd > gworst) gworst = dd; }
+      printf("  stage 4a (gate before silu): differ %d / %zu  worst %.4g\n", gbad, gg.size(), gworst); }
+      std::vector<float> c2g((size_t) N * T); hipMemcpy(c2g.data(), c2_gpu, c2g.size() * 4, hipMemcpyDeviceToHost);
+      int cbad = 0; double cworst = 0;
+      for (size_t i = 0; i < c2g.size(); ++i) { const double dd = std::fabs(c2_f[i] - (double) c2g[i]);
+          if (dd > 1e-3 * (std::fabs(c2_f[i]) > 1.0 ? std::fabs(c2_f[i]) : 1.0)) ++cbad; if (dd > cworst) cworst = dd; }
+      printf("  stage 4b (ffn pre-gate conv): differ %d / %zu  worst %.4g\n", cbad, c2g.size(), cworst);
+
     printf("  assembly stage 4 (ffn half + both residuals): differ %d / %zu  worst %.4g\n", fbad, gout.size(), fworst);
     bad += fbad;
 
