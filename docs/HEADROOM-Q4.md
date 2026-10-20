@@ -694,3 +694,31 @@ strata dense i8: weight upload 30.1 ms over 252 tensors
 
 **⇒ 至此 F16 稠密的内核维度全部试完**（瓦片 3 种 × 缓冲 2 种 × BN 2 种 + PAD + OCC + 数据类型），
 **`kernel_bk64`（BK=64/BN=256/单缓冲/248 VGPR）在 34.7 TFLOP/s 上没有被超越。**
+
+### 6.26 VGPR 账算到根上：248 = 累加器 128 + staging 48 + 片段 64 + 8
+
+| 项 | 数量 x 宽度 | VGPR |
+|---|---|---|
+| `acc[4][4]`（`f8` = 8 float）| 16 x 8 | **128** |
+| staging `ra0..ra3, rb0..rb7`（`uint4`）| 12 x 4 | 48 |
+| A 片段 `a0..a3`（`h16`）| 4 x 8 | 32 |
+| B 片段 `b0..b3`（`h16`）| 4 x 8 | 32 |
+| 地址/索引 | — | ~8 |
+| **合计** | | **248** ✅ 与 code object 的 `.vgpr_count: 248` 精确吻合 |
+
+**⇒ 要 2 waves / SIMD 必须 ≤128 ⇒ 现在 248，几乎全是"累加器 + 片段"。**
+**⇒ 这解释了 6.23/6.25 两次失败为什么必然失败：它们只改瓦片（BN 或 BK），**累加器与预取寄存器没动** ⇒ VGPR 仍 248 ⇒ 既没拿到第二个 wave，又丢了权重复用。**
+
+### 新内核（`kernel_lo`）的规格：同时削三处
+
+| 参数 | 值 | VGPR 变化 |
+|---|---|---|
+| 每 block | **BM=64 / BN=128 / BK=64** | LDS 27.6 KB/stage ⇒ **双缓冲 55.3 KB ✓**（64 KB 预算内）|
+| 每 wave | **32 行 × 32 列**（8 wave = 2 行组 × 4 列组）| `acc[2][2]` = **32**（−96）|
+| 片段 | `a[2]` + `b[2]` | **32**（−32）|
+| staging | **去掉 12 个 `uint4` 寄存器预取**，直接写 LDS | **0**（−48）|
+| **预计** | | **~84** ⇒ 2 waves/SIMD 有余量 |
+
+**验收链**：① 与 `kernel_bk64` 同输入**逐位一致**（同算术、同 K 顺序）；② `llvm-readobj --notes` 核对 `.vgpr_count` ≤128；
+③ 1K/19K 双长度；④ `native_expert_parity --synthetic` + `gr_parity`；⑤ 19K 衰减 <5%。
+**新文件 `src/prefill/wmma_lo.cu`，不动 `wmma_gemm.cu`，门控 `STRATA_PF_WMMA_LO=1`（默认关）。**
