@@ -465,3 +465,31 @@ Q4_K 的 scale 是**每 32 值一个**，不能折进每行一个。两条路：
 3. 在 `apply()` 后面补上静态 `quant_rows_i8()`（草稿里已写好，逐行 max → scale → `lround`）。
 
 **判据**：`STRATA_PF_GEMM_TIMING=1` 下稠密块 < 2.9 s；`i8_hits_` 应等于该长度的稠密调用数（19K 时约 300）。
+
+### 6.16 INT8 稠密集成的现状（第 46 轮；内核已证清白，卡在引擎胶水层）
+
+**已确证成立的（都有工具结果）**
+
+| 项 | 证据 |
+|---|---|
+| 内核逐元素正确 | `probes/i8_probe_test.cu`：128x128x512 vs CPU 参考 **0/16384** |
+| 每行 scale 路径 | `probes/i8_rowscale_test.cu`（已改指向 `src/prefill/dense_i8.cu::run_i8`）：**相对误差 0** |
+| 吞吐 | 真实稠密形状 **36–41 TOP/s**；引擎形状（T=1023 N=6144 K=2560，384 块）独立复跑**无错误** |
+| 权重包 | `tools/dense_i8_pack.py` → 519 张量 / 3.83 GB；`Source` 按名+形状命中 |
+| 门控接线 | `prefill.cpp native_proj()` + `STRATA_PF_DENSE_I8=1`；日志 `dense i8: weight source open (519 tensors)` **会打印** |
+| 单张量 | `STRATA_PF_DENSE_I8_LIMIT=1`（attn_qkv，N=10240）**通过不崩** |
+| 二分 | `LIMIT=2` ⇒ 第 2 个张量 `attn_gate`（N=6144 K=2560）**abort** |
+| **内核是否肇事** | **否** —— 同一形状独立跑 `kernel error: no error` |
+
+**因此剩下的问题只有一个**：引擎把 `Y`/`ldy`/scratch arena 交给内核的方式与内核的写法不匹配。按可能性：
+
+1. **`Y` 的行跨度**：内核按 `ldy = w->ne1` 写；若引擎实际给的是 padded 跨度（`ldx`/`ldy` 参数非 0 的场景），写会越界并写坏 arena；
+2. **arena 容量**：`T x N x 4` 每张量（1K 时 25 MB），与 F16 路径共享同一 region；
+3. **`run_i8` 的 `K % 32 != 0` 守卫**在 `K=2560` 下不会命中，可排除。
+
+**下一轮的具体动作**：在命中处打印 `Y`、`ldy`、`w->ne0`、`w->ne1`、`region`、`region_bytes`，
+判断 `Y + T*ldy*4` 是否越过 region 末尾 —— 这一步就能定案，不需要再猜。
+
+**判断**：这条线的**技术风险已经清楚**（胶水层，不是算法），但**收益上界只有 −0.43 s**（6.13）。
+如果在接下来 2-3 轮内仍不能跑通全量，建议按 6.11 的退路处理：保留已验证的内核、打包工具与权重源作为资产，
+把 prefill 的方向转到 F16 内核调优（58% -> 70%，−0.55 s，逐位可比、零数值风险）。

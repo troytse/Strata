@@ -1,8 +1,7 @@
 // M3 layer 1: per-row scaled int8.  Activations and weights are quantised to int8 with ONE scale a row, so the whole K
 // accumulator can be scaled once at the end (element-wise ax[r] * bx[c]).  This is the layer that proves the scale path
 // works before the Q4_K block scales - which vary every 32 values and therefore cannot be folded this way - are added.
-#define I8_PROBE_NO_MAIN
-#include "i8_gemm_probe.cu"
+#include "../src/prefill/dense_i8.cu"   // the file under test (step 1 of the integration spec)
 #include <cstdio>
 #include <vector>
 #include <cmath>
@@ -39,13 +38,13 @@ int main() {
     hipMemcpy(dB, B8.data(), B8.size(), hipMemcpyHostToDevice);
     hipMemcpy(dax, ax.data(), M * 4, hipMemcpyHostToDevice);
     hipMemcpy(dbx, bx.data(), N * 4, hipMemcpyHostToDevice);
-    const int nblk = ((M + 127) / 128) * ((N + 127) / 128);
-    k_i8_tiled<<<nblk, 256>>>(dA, dB, dC, M, N, K, dax, dbx, dY);
+    setenv("STRATA_PF_DENSE_I8", "1", 1);
+    if (!strata::prefill::dense_i8::run_i8(dA, dax, dB, dbx, dY, M, N, K, N, nullptr)) { std::printf("  run_i8 declined\n"); return 1; }
     hipDeviceSynchronize();
     hipMemcpy(Y.data(), dY, Y.size() * 4, hipMemcpyDeviceToHost);
     double worst = 0, scale = 0;
     for (size_t i = 0; i < Y.size(); ++i) { worst = std::max(worst, (double) std::fabs(Y[i] - R[i])); scale = std::max(scale, (double) std::fabs(R[i])); }
-    std::printf("  per-row scaled int8: max|kernel - reference| = %.6g   (scale %.6g, relative %.3g)\n", worst, scale, worst / scale);
+    std::printf("  dense_i8.cu::run_i8 (per-row scaled int8): max|kernel - reference| = %.6g   (scale %.6g, relative %.3g)\n", worst, scale, worst / scale);
     std::printf("  %s\n", worst / scale < 1e-6 ? "PASS" : "FAIL");
     return 0;
 }

@@ -1009,6 +1009,30 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
 
 void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                   int64_t ldy, float beta, int64_t ldx) {
+    // STRATA_PF_GEMM_TRACE=1: which (T,N,K) shapes the dense GEMM actually serves, and how many of each.  This exists
+    // because three attempts to hook the INT8 path each picked the wrong call site - the count settles it.
+    {
+        static const bool tr = std::getenv("STRATA_PF_GEMM_TRACE") != nullptr;
+        if (tr) {
+            struct Key { long long T, N, K; };
+            static std::vector<std::pair<Key, long long>> shapes;
+            static long long total = 0;
+            bool found = false;
+            for (auto& e : shapes)
+                if (e.first.T == T && e.first.N == N && e.first.K == K) { ++e.second; found = true; break; }
+            if (!found) shapes.push_back({Key{T, N, K}, 1});
+            ++total;
+            static const bool once = [] {
+                std::atexit([] {
+                    std::fprintf(stderr, "prefill gemm trace: %lld calls\n", total);
+                    for (auto& e : shapes)
+                        std::fprintf(stderr, "  T %6lld N %6lld K %5lld x %lld\n", e.first.T, e.first.N, e.first.K, e.second);
+                });
+                return true;
+            }();
+            (void) once;
+        }
+    }
 #ifdef STRATA_USE_HIP
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory

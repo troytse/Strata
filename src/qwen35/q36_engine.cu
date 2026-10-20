@@ -24,6 +24,8 @@
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/prefill/gemm.hpp"
+#include "strata/prefill/dense_i8.hpp"
+#include "strata/prefill/dense_i8_source.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #include "strata/qwen35/engine.hpp"
 #if defined(STRATA_Q36_CPU_POOL)
@@ -727,6 +729,7 @@ struct Mat {
     const uint8_t* d = nullptr;   // device, GGUF blocks
     int type = -1;
     int n_in = 0, n_out = 0;
+    std::string nm;               // tensor name: the key the int8 weight source is indexed by
 };
 
 struct Layer {
@@ -892,6 +895,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         size_t s = 0;
         const strata::TensorInfo* t = find(name, s);
         Mat w;
+        w.nm = name;
         w.type = (int) t->type;
         w.n_in = (int) t->shape[0];
         w.n_out = (int) t->shape[1];
@@ -1316,7 +1320,56 @@ struct Engine {
         if (T > kGemmT) k_to_f16<<<grid1((int64_t) n * T), kThreads, 0, st>>>(xin, x16, (int64_t) n * T);
         else quant(xin, n, T, q);
     }
+    // INT8 WMMA dense path state.  The source is opened once when the gate is on; the scratch is grown on demand.
+    strata::prefill::dense_i8::Source i8src_;
+    std::vector<int8_t> i8a_;
+    std::vector<float> i8ax_;
+    long long i8_hits_ = 0;
+    bool i8_opened_ = false;
+
+    // f16 rows -> int8 with ONE scale a row, which is what lets the kernel fold the accumulator once at the end.
+    static void quant_rows_i8(const _Float16* x, long long T, long long K, int8_t* q8, float* sx) {
+        for (long long r = 0; r < T; ++r) {
+            const _Float16* row = x + (size_t) r * K;
+            float amax = 0.0f;
+            for (long long k = 0; k < K; ++k) amax = std::max(amax, std::fabs((float) row[k]));
+            const float sc = amax > 0.0f ? amax / 127.0f : 0.0f;
+            const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+            int8_t* d = q8 + (size_t) r * K;
+            for (long long k = 0; k < K; ++k) d[k] = (int8_t) std::lround((float) row[k] * inv);
+            sx[r] = sc;
+        }
+    }
+
     void apply(const Mat& w, const void* q, float* out, int T) {
+        // INT8 WMMA dense path, off by default (STRATA_PF_DENSE_I8=1).  Kernel and weight source are each verified in
+        // isolation, so what is under test here is only the wiring; i8_hits_ counts what actually took it.
+        if (!i8_opened_) {
+            i8_opened_ = true;
+            if (strata::prefill::dense_i8::enabled()) {
+                const char* f = std::getenv("STRATA_PF_DENSE_I8_FILE");
+                std::string err;
+                if (!i8src_.open(f ? f : "/models/Qwen3.8-Flash-Next/dense_i8.bin", err))
+                    std::fprintf(stderr, "strata dense i8: %s (falling back to the F16 path)\n", err.c_str());
+                else
+                    std::fprintf(stderr, "strata dense i8: weight source open (%d tensors)\n", i8src_.n_tensors());
+            }
+        }
+        if (i8src_.ok() && T > kGemmT && !w.nm.empty()) {
+            const float* bx = nullptr;
+            const int8_t* b8 = i8src_.weights(w.nm.c_str(), w.n_out, w.n_in, bx);
+            if (b8 != nullptr) {
+                const size_t need = (size_t) T * w.n_in;
+                if (i8a_.size() < need) i8a_.resize(need);
+                if (i8ax_.size() < (size_t) T) i8ax_.resize((size_t) T);
+                quant_rows_i8((const _Float16*) x16, T, w.n_in, i8a_.data(), i8ax_.data());
+                if (strata::prefill::dense_i8::run_i8(i8a_.data(), i8ax_.data(), b8, bx, out, T, w.n_out, w.n_in,
+                                                      w.n_out, st)) {
+                    ++i8_hits_;
+                    return;
+                }
+            }
+        }
         if (T > kGemmT) gemm.native((const uint16_t*) x16, w.type, w.d, out, T, w.n_out, w.n_in);
         else mmq(w, q, out, T);
     }

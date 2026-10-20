@@ -35,6 +35,12 @@
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/prefill/gemm.hpp"
+#include <hip/hip_fp16.h>
+#include "strata/prefill/dense_i8.hpp"
+#include "strata/prefill/dense_i8_source.hpp"
+#include <cstdlib>
+#include <cstdio>
+#include <vector>
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/moe_fused_iq.hpp"
 #include "strata/prefill/moe_mmq.hpp"
@@ -1986,9 +1992,70 @@ const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::s
     if (!r) err = v.name(suffix) + " is missing";
     return r;
 }
+
+namespace {
+// INT8 WMMA dense path state, process wide: the weight source is an mmap of tools/dense_i8_pack.py's file and the scratch
+// is grown on demand.  Off unless STRATA_PF_DENSE_I8=1.
+strata::prefill::dense_i8::Source& dense_i8_source() {
+    static strata::prefill::dense_i8::Source src;
+    static bool once = false;
+    if (!once) {
+        once = true;
+        const char* f = std::getenv("STRATA_PF_DENSE_I8_FILE");
+        std::string e;
+        if (src.open(f ? f : "/models/Qwen3.8-Flash-Next/dense_i8.bin", e))
+            std::fprintf(stderr, "strata dense i8: weight source open (%d tensors)\n", src.n_tensors());
+        else if (strata::prefill::dense_i8::enabled())
+            std::fprintf(stderr, "strata dense i8: %s (falling back to the F16 path)\n", e.c_str());
+    }
+    return src;
+}
+void quant_rows_i8(const uint16_t* X, int64_t T, int64_t K, int8_t* q8, float* sx) {
+    for (int64_t r = 0; r < T; ++r) {
+        const __half* row = reinterpret_cast<const __half*>(X + r * K);
+        float amax = 0.0f;
+        for (int64_t k = 0; k < K; ++k) amax = std::fmax(amax, std::fabs(__half2float(row[k])));
+        const float sc = amax > 0.0f ? amax / 127.0f : 0.0f;
+        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+        int8_t* d = q8 + r * K;
+        for (int64_t k = 0; k < K; ++k) d[k] = (int8_t) std::lround(__half2float(row[k]) * inv);
+        sx[r] = sc;
+    }
+}
+}  // namespace
 bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                  std::string& err, int64_t ldy = 0, int64_t ldx = 0) {
     if (!w->native_data) { err = "prefill: " + name + " has no native GGUF blocks (run with --native)"; return false; }
+    // INT8 WMMA path (goal: replace the F16 materialisation).  Only taken when the gate is on AND the weight file has this
+    // exact tensor, so the default path is byte-for-byte what it was.
+    static long long i8_used = 0;
+    static const long long i8_limit = [] {
+        // Limit=n: only the first n dense tensors take the int8 path, the rest stay on F16.  This is how the abort that
+        // shows up on the full run gets bisected to one shape.
+        const char* v = std::getenv("STRATA_PF_DENSE_I8_LIMIT");
+        if (v != nullptr) return (long long) std::atoll(v);
+        return (std::getenv("STRATA_PF_DENSE_I8_ONCE") != nullptr) ? 1LL : (long long) 1e18;
+    }();
+    if (strata::prefill::dense_i8::enabled() && T >= 64 && i8_used < i8_limit) {
+        auto& src = dense_i8_source();
+        const float* bx = nullptr;
+        const int8_t* b8 = src.ok() ? src.weights(name.c_str(), w->ne1, w->ne0, bx) : nullptr;
+        if (b8 != nullptr) {
+            static std::vector<int8_t> q8;
+            static std::vector<float> sx;
+            if (q8.size() < (size_t) (T * w->ne0)) q8.resize((size_t) (T * w->ne0));
+            if (sx.size() < (size_t) T) sx.resize((size_t) T);
+            quant_rows_i8(X, T, w->ne0, q8.data(), sx.data());
+            if (strata::prefill::dense_i8::run_i8(q8.data(), sx.data(), b8, bx, Y, T, w->ne1, w->ne0,
+                                                  ldy > 0 ? ldy : w->ne1, gm.stream())) {
+                ++i8_used;
+                if (i8_limit < 1000)
+                    std::fprintf(stderr, "strata dense i8: %s  T=%lld N=%lld K=%lld ldy=%lld (first and only)\n",
+                                 name.c_str(), (long long) T, (long long) w->ne1, (long long) w->ne0, (long long) ldy);
+                return true;
+            }
+        }
+    }
     gm.native(X, w->native_type, w->native_data, Y, T, w->ne1, w->ne0, ldy, 0.0f, ldx);
     return true;
 }
