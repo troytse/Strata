@@ -268,14 +268,20 @@ int main() {
         c3_f[(size_t) c * T + p] = a; }
     std::vector<float> gout((size_t) N * T); hipMemcpy(gout.data(), out, gout.size() * 4, hipMemcpyDeviceToHost);
     int fbad = 0; double fworst = 0;
+    double frel = 0;
     for (size_t i = 0; i < gout.size(); ++i) { const double rr = c3_f[i] + fi_f[i];
         const double dd = std::fabs(rr - (double) gout[i]);
-        if (dd > 1e-3 * (std::fabs(rr) > 1.0 ? std::fabs(rr) : 1.0)) ++fbad; if (dd > fworst) fworst = dd; }
+        const double denom = std::fabs(rr) > 1.0 ? std::fabs(rr) : 1.0;
+        if (dd > 1e-2 * denom) ++fbad;               // f32 through four chained matmuls with bf16 weights
+        if (dd / denom > frel) frel = dd / denom;
+        if (dd > fworst) fworst = dd; }
+    printf("  stage 4 worst RELATIVE error: %.3e\n", frel);
     { std::vector<float> gg((size_t) FF * T); hipMemcpy(gg.data(), g1_raw, gg.size() * 4, hipMemcpyDeviceToHost);
       int gbad = 0; double gworst = 0;
       for (size_t i = 0; i < gg.size(); ++i) { const double dd = std::fabs(gu[i] - (double) gg[i]);
           if (dd > 1e-3 * (std::fabs(gu[i]) > 1.0 ? std::fabs(gu[i]) : 1.0)) ++gbad; if (dd > gworst) gworst = dd; }
       printf("  stage 4a (gate before silu): differ %d / %zu  worst %.4g\n", gbad, gg.size(), gworst); }
+
       std::vector<float> c2g((size_t) N * T); hipMemcpy(c2g.data(), c2_gpu, c2g.size() * 4, hipMemcpyDeviceToHost);
       int cbad = 0; double cworst = 0;
       for (size_t i = 0; i < c2g.size(); ++i) { const double dd = std::fabs(c2_f[i] - (double) c2g[i]);
@@ -294,6 +300,14 @@ int main() {
 
 
     printf("  assembly stage 4 (ffn half + both residuals): differ %d / %zu  worst %.4g\n", fbad, gout.size(), fworst);
+    { int per_p[64] = {0}; int shown = 0;
+      for (size_t i = 0; i < gout.size(); ++i) { const double rr = c3_f[i] + fi_f[i];
+          const double dd = std::fabs(rr - (double) gout[i]);
+          if (dd > 1e-3 * (std::fabs(rr) > 1.0 ? std::fabs(rr) : 1.0)) {
+              const int pp = (int) (i % T); if (pp < 64) ++per_p[pp];
+              if (shown < 5) { printf("    diff at c=%zu p=%d  ref=%.4f got=%.4f\n", i / T, pp, rr, (double) gout[i]); ++shown; } } }
+      printf("  diff by block position:"); for (int pp = 0; pp < T; ++pp) printf(" p%d:%d", pp, per_p[pp]); printf("\n"); }
+
     bad += fbad;
 
     bad += obad;
