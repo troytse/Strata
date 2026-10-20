@@ -426,3 +426,36 @@ MTP 之后,并受 `--spec-min-p` / draft_policy 约束)。**DFlash 的 8 个草�
 | 双长度 | 1K 与 19K 各 ≥6 次中位 |
 | 闸门 | `native_expert_parity` 0 failures |
 | prefill | 19K ≤15.4 s |
+
+## 22. 🔴 移植清单:引擎侧代码在错误的类里(实测确认)
+
+**事实**:我把 `dflash_states` / `dflash_open` / `forward_dflash_draft` / 捕获钩子加进了
+`src/qwen35/q36_engine.cu` 的 **`struct Engine`**(第 1074 行),那是 `strata::qwen35::run` 的内部实现。
+
+**但真实执行路径用的是 `strata::core::Verifier`**(`include/strata/core/verify.hpp:78`),
+它的前向是 **`bool run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err)`**,
+内部是 pimpl(隐藏的 `Impl`,实现在 `src/core/verify*.cpp`)。
+
+**⇒ 所以当前状态**:
+- `--dflash` 的**加载**是真的(在 `generate.cpp`,已实测 `81 tensors, 1206.4 MB resident`,同一次运行 decode 31.90 tok/s);
+- **捕获、前向、草稿**都在**不活跃**的 `Engine` 里。
+
+**移植清单(照 q36_engine.cu 里已写好的代码搬)**
+| # | 搬什么 | 落到 |
+|---|---|---|
+| 1 | `dflash_states` / `dflash_out` / `dflash_T` / `have_dflash` / `dflash_w` 成员 | `Verifier::Impl` |
+| 2 | `dflash_open(path)`(arena + name map + 5 状态缓冲) | `Verifier` 公开方法 ⇒ 由 `generate.cpp` 在 `ver.init(...)` 之后调用(替换现在直接写 `g_weights` 的那段) |
+| 3 | 捕获钩子(`l ∈ {6,16,26,36,46}` ⇒ 拷 `h`) | `Impl` 的层循环,`run()` 之内 |
+| 4 | `forward_dflash_draft(T, draft)` | `Verifier` 公开方法 |
+| 5 | 草稿接入 | `generate.cpp` 的 decode 循环,`ver.run(...)` 之后 |
+
+**⇒ 为什么这次不再"边读边改"**:`Verifier` 是生产 decode 的**唯一路径**(有 watchdog、图捕获、pipeline windows、
+`run_slot_rows`/`batch_poll` 等多个入口)。在没有完整读一遍 `Impl` 的层循环之前改它,**风险是打断生产 decode**,
+而本项目纪律是"生产面保持未动直到验收通过"。
+
+**⇒ 下一轮的正确顺序**:① 读 `src/core/verify.cpp` 的 `Impl::run` 层循环(找 `l` 的迭代);② 在那里加捕获(10 行);
+③ 把 `dflash_open`/`forward_dflash_draft` 以 `Verifier` 方法暴露;④ `generate.cpp` 调用;⑤ 先"只加载不用"验输出不变;
+⑥ 再接草稿测接受率。
+
+**⇒ 已可复用的资产**:`dflash_kernels.cu`(10 个内核,全部逐元素验证)、`dflash.hpp`(`Weights` + `forward` 声明)、
+`g_weights`(加载后的 name→ptr map,已在真实路径上填好)、以及 §17 的层组装骨架。
