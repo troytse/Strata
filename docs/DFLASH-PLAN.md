@@ -509,3 +509,58 @@ inj_ / inj2_ = b.take<float>(T * HC);   // 每 token 的 HC 个注入系数
 **⇒ 判定方式不变:两种变体各跑一次比接受率,不做更多静态推断。**
 
 **⇒ 插入点(§23)与读法(本节)都已确定,下一轮就是 10 行代码 + 一次对拍。**
+
+## 25. 移植补丁(可直接应用;本轮写成文档而非半成品代码)
+
+**我试写了这两处,但捕获引用了 `Impl` 里尚不存在的成员(`have_dflash`/`dflash_states`/`dflash_T`/`kDflashLayers`)
+⇒ 会破坏构建 ⇒ 已 `git checkout` 回退,树保持干净(`grep -c dflash src/core/verify.cpp include/.../verify.hpp` = 0/0)。
+**下面是要点,按顺序加就能一次编过。**
+
+### 25.1 `Impl` 的成员(加在 `Verifier::Impl` 里,与 `R_`/`bo_`/`mixed_` 并列)
+```cpp
+static constexpr int kDflashLayers[5] = {6, 16, 26, 36, 46};
+static constexpr int kDflashRows = 8;
+float* dflash_states = nullptr;   // [5][T][N]
+float* dflash_out = nullptr;      // [T][N]
+int    dflash_T = 0;
+bool   have_dflash = false;
+strata::dflash::Weights dflash_w;
+std::string dflash_open(const std::string&, std::string&);
+bool forward_dflash_draft(int, std::string&);
+```
+(需要 `#include "strata/qwen35/dflash.hpp"`,并确认 `Impl` 的定义所在头/源文件里能见到它。)
+
+### 25.2 `Verifier` 的两个公开转发(照 `copy_logits` 的写法)
+```cpp
+bool Verifier::dflash_open(const std::string& path, std::string& err) { err.clear(); return p_->dflash_open(path, err); }
+bool Verifier::forward_dflash_draft(int t, std::string& err) { err.clear(); return p_->forward_dflash_draft(t, err); }
+```
+
+### 25.3 捕获(`record_window` 的层循环内,`post(l, grp)` 之后)
+```cpp
+if (p_->have_dflash && grp + 1 == G && p_->dflash_states != nullptr && (int64_t) T <= p_->dflash_T)
+    for (int k = 0; k < 5; ++k)
+        if (l == Impl::kDflashLayers[k])
+            copy_from_mapped(p_->dflash_states + (size_t) k * T * N, mixed_, (int64_t) T * N, cs);
+```
+**⇒ 关键**:`mixed_` 是"每 token 的单份隐状态"([T][N]),不是 `R_`([T][HC][N])——见 §24。
+
+### 25.4 `Impl::dflash_open` 的实现
+把 `q36_engine.cu` 里已写好的 `Engine::dflash_open` 原样搬过来(arena + name map + 5 状态缓冲),
+只把 `m->g.n_embd` 换成 `g_->n_embd`、`CK()` 换成文件里已有的错误处理风格。
+
+### 25.5 `Impl::forward_dflash_draft` 的实现
+```cpp
+bool forward_dflash_draft(int t, std::string&) {
+    if (!have_dflash) return true;
+    if (dflash_out == nullptr && cudaMalloc(&dflash_out, (size_t) kDflashRows * dflash_T * g_->n_embd * 4) != cudaSuccess) return false;
+    return strata::dflash::forward(dflash_w, dflash_states, dflash_out, t, (void*) 0);   // 第 5 参传 0 = 默认流
+}
+```
+**⇒ 注意**:`strata::dflash::forward` 的 `stream` 参数要传**图捕获用的流**(`cs`),否则会逃出捕获。**这一处必须在实现时确认。**
+
+### 25.6 接线与验收
+1. `generate.cpp` 在 `ver.init(...)` 之后 `ver.dflash_open(o.dflash, err)`(替换现在直填 `g_weights` 的那段);
+2. 先**只加载不用**,跑一次与基线逐字节对比;
+3. 再接草稿:`ver.forward_dflash_draft(T, err)` 取 8 个 pick,接入 §21 的草稿合并点;
+4. 测接受率 vs MTP 3.02(§21 的验收链)。
