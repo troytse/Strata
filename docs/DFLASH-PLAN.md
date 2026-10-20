@@ -1,0 +1,98 @@
+# DFlash2 接入 Strata 的实施规格（2026-10-20，Session 066 调研）
+
+## 0. 为什么值得做
+
+| 项 | MTP（现状） | DFlash2 |
+|---|---|---|
+| 起草方式 | **顺序**，每步一层 | **一次前向出 8 个 token**（非因果 + block 并行）|
+| 每轮草稿数 | 2–3（`--mtp-max-t 2`）| **8**（`dflash.block_size = 8`）|
+| 接受率（我们实测）| 0.833（Q4）/ 0.870（关 Q4），tokens/round 2.57 / **3.02** | 未知 ⇒ **必须实测** |
+| 起草开销 | 3.024 ms/轮 | 未知（8 个一次算，理论上摊薄）|
+
+**⇒ 若 DFlash2 的接受率接近 MTP 而 tokens/round 到 4–6，decode 从 ~70 tok/s 有翻倍空间。**
+**⇒ 前提：先接通并实测接受率；接受率低于 0.5 则不值得。**
+
+## 1. DFlash2 的架构（实测自 gguf 元数据，`scripts/gguf_arch.py`）
+
+```
+general.architecture              = dflash
+dflash.block_count                = 5
+dflash.block_size                 = 8
+dflash.embedding_length           = 2560
+dflash.feed_forward_length        = 7680
+dflash.attention.head_count       = 32
+dflash.attention.head_count_kv    = 8
+dflash.attention.key_length       = 128
+dflash.attention.value_length     = 128
+dflash.attention.causal           = 0          ← 非因果：8 个位置互相可见
+dflash.attention.sliding_window   = 2048
+dflash.attention.sliding_window_pattern = [1,1,1,1,1]
+dflash.attention.layer_norm_rms_epsilon = 1e-6
+dflash.rope.freq_base             = 10000.0
+dflash.conv_kernel_size           = 2
+dflash.conv_group_size            = 16
+dflash.selector_rank              = 256
+dflash.selector_top_k             = 16
+dflash.target_layers              = [6, 16, 26, 36, 46]
+dflash.context_length             = 262144
+张量数 81（5 层 × 若干 + selector + conv）
+```
+
+**⇒ 数据流（推断，需按张量名核对）**：
+1. 取目标模型第 `[6,16,26,36,46]` 层的隐状态（各 [T][2560]）；
+2. **selector**：把 5 个状态经 rank-256 投影 + 每 token top-16 选择，压成一段序列；
+3. **5 层非因果 transformer**：embedding 2560、ffn 7680、GQA 32/8、head_dim 128、RoPE base 1e4、sliding window 2048、每层带 conv(k=2, group=16)；
+4. 输出 8 个位置的 logits（词表与目标模型相同）⇒ 8 个草稿 token。
+
+## 2. 在 Strata 里的接线点
+
+| 需要的东西 | Strata 里现成的位置 |
+|---|---|
+| 逐层隐状态出口 | `q36_engine.cu` 的 `layer(...)` 末尾把 `hout`（= 下一层的 `attn_norm` 输入）传出；`forward()` 的层循环在 **1577 行**，可在循环里按 `l ∈ {6,16,26,36,46}` 保存 5 份 |
+| 草稿前向的模板 | `forward_mtp(...)`（`q36_engine.cu:1611` 起）：加载 `m->mtp.*` 的权重、跑一层、`head_rows(..., 1, logits_m, pick_m)` 出草稿 token |
+| 草稿权重的加载 | `mat(name)` + `mm()`（decode 走 `mmq → native_mmvq`）|
+| graph 包装 | `graph_run(gm1, [&]{ forward_mtp(...); })`（1915 行）|
+| 命令行 | `--mtp <dir>` / `--spec T` / `--mtp-max-t` / `--spec-min-p`（`generate.cpp`）|
+| 验证闭环 | `--spec` 的 verify 窗口 + `commit()`（已支持任意 T 的 verify）|
+
+**⇒ 因此最小侵入的实现路径**：
+1. 新增 `--dflash <gguf>`（与 `--mtp` 互斥或可共存）；
+2. 加载 5 层权重 + selector + conv（按 gguf 张量名）；
+3. `forward()` 里保存 5 个 target 层隐状态（新增 5 个 [T][2560] 缓冲）；
+4. 新增 `forward_dflash(T)`：selector + 5 层非因果块 ⇒ 8 个 logits 行；
+5. 接到现有 verify 循环：草稿 8 个 ⇒ `graph_run(gv[9])` 一次验证 ⇒ `commit()`。
+
+## 3. 验收链（与既有纪律一致）
+
+1. **正确性**：DFlash 的输出与参考实现（llama.cpp 的 `draft-dflash`，注意它在 ROCmFPX 里需要 `ctx_other`，
+   属另一条线）逐元素对比；或先在**单 token 输入**上与手算对比；
+2. **接受率**：`drafts accepted X of Y (Z), N tokens per round`（引擎已有打印）
+   ⇒ **与 MTP 的 3.02 对比**；低于 2.5 则不值得继续；
+3. **tok/s**：1K 与 19K prompt 各 ≥6 次取中位；
+4. **闸门**：`native_expert_parity` 0 failures；`gr_parity`；
+5. **prefill 不劣化**：19K ≤15.4 s（DFlash 不影响 prefill，但要复验）；
+6. **磁盘**：DFlash2 1.2 GB，`/models` 只读，无大中间产物。
+
+## 4. 风险与判停条件
+
+| 风险 | 判停 |
+|---|---|
+| 词表不匹配 | 先离线校验：vocab size、add_bos、id 5..min 的 token 文本逐一相等 |
+| 接受率低（<2.5 tokens/round）| **停**，不值得继续 |
+| 8 个草稿的 verify 窗口 T=9 太贵 | 实测 t2 最优的先验说明"更多草稿更慢" ⇒ 若 DFlash 的 8 个也这样，则**只取前 3–4 个草稿** |
+| 非因果 + conv 的实现错误 | 用 llama.cpp 的 `common_speculative_impl_draft_dflash` 作参照（`ROCmFPX/common/speculative.cpp:910+`）|
+
+## 5. 工作量估计
+
+- 权重加载 + selector：1–2 轮
+- 5 层非因果块 + conv：2–3 轮
+- 接到 verify 循环 + 首轮正确性：1–2 轮
+- 调参与验收：2 轮
+**⇒ 合计 6–9 轮**，且中途任何一步接受率不达标就停。
+
+## 6. 前置结论（本会话已确证）
+
+- Strata **没有任何 DFlash 代码**（`grep -rli dflash src include` 零结果）⇒ 属于**新增模块**，不是接线；
+- DFlash2 的 gguf **元数据完整可读**，架构如下（见 §1）；
+- **ROCmFPX 的实现可作参照**，但那条线本身在 `-md` 初始化上缺 `ctx_other`（另一条线的问题，不影响这里）；
+- 我们现有的 MTP 已经把 tokens/round 做到 3.02（关 Q4）/2.57（Q4），**这是 DFlash 必须超过的基线**。
