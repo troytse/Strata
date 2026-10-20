@@ -13231,6 +13231,28 @@ unattributed here rather than guessed at.
 efficiency it would be ~1 s, which is most of the 2.9 s that 1,500 tok/s needs - so it remains the most valuable unattributed block,
 and the honest statement is that its limiter is unknown, not that it is launches.
 
+### 8i179. What the expert phase's 3.8 s is made of: the block decode is 1.38 s, the barriers are nothing
+
+8i178 left the expert phase unattributed.  The kernel carries two timing-only ablations from the earlier 8hf work
+(`STRATA_NAT_ABLATION_DECODE`, `STRATA_NAT_ABLATION_BARRIER`, compile-time, results wrong in both arms), and running them at 19K
+on the dense-Q4_K pack prices the two suspects:
+
+| arm | 19K prefill | against 15,347.6 ms |
+| --- | --- | --- |
+| baseline | 15,347.6 ms | - |
+| **DECODE off** (the pass that decodes the pack's blocks into `wt`) | **13,969.3 ms** | **-1,378 ms (-9%)** |
+| BARRIER off (the per-K-stage `__syncthreads`) | 15,329.4 ms | -18 ms (nothing) |
+
+**So the block-decode pass is 1.38 s, 36% of the 3.83 s expert phase, and the barriers cost nothing** - the opposite of what 8hf's
+note guessed.  The remaining ~2.4 s is the fetch/LDS/epilogue/MMA, where 8bx had already taken the epilogue's 21.4%.
+
+**The decode is not redundant work**: each work item is a distinct (tile, feature-block) pair and decodes a different weight slice,
+so hoisting it out of the loop is not available.  What remains is to make it cheaper per value - the same treatment AGENTS §5.9
+describes for another kernel (a table load instead of the per-bit unpacking in `convert<WT>`, `moe_fused_iq.cu:971`).
+
+**Value**: 1.38 s of a 15.3 s prefill, i.e. if it halved, ~0.7 s off the 19K path (1,238 -> ~1,295 tok/s).  Not the whole 2.9 s the
+target needs, but the largest single item that has now been measured rather than guessed.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
