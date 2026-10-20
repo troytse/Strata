@@ -13142,6 +13142,40 @@ plus kernel change, not two lines in a script.
 **What would still work**: llama.cpp's quantiser to produce Q4_K/Q5_K *and* an engine that accepts those types on the dense path.
 The byte arithmetic behind it remains measured, not assumed: 4.5 bpw of dense is worth +18.5% decode.
 
+### 8i176. Dense Q4_K: +41% decode, because the dense path dequantises to F16 once a call and decode cannot amortise it
+
+**The pack.** `llama-quantize --allow-requantize --tensor-type-file <519 dense names>=Q4_K` on the original GGUF with base type
+`copy`: 92,497,595,840 bytes against 93,484,237,760 (the ~1.1 GiB the dense block loses), then `iq_pack.py --compat-bf16`.  The
+experts (Q4_K gate/up, Q4_0_ROCMFP4_FAST down) and the PLE tables are byte-identical - the only change is the dense block.
+Landed as `Qwen3.8-Flash-Next-ROCmFP4-FAST-v2-ple16-denseq4k.gguf` + `pack/qwen38-denseq4k/`, with `start-q4.sh`.
+
+**Measured** (1,024-token prompt, 300 tokens, `--seed 42`, interleaved 5+5): decode **52.70/51.56/52.74/52.38/52.44 (median 52.44)
+against 74.30/54.39/75.54/74.12/73.74 (median 74.12)**, i.e. **+41%**; 19K prefill 15.34-16.24 s against 15.54-15.86 s, inside
+the noise.
+
+**Where the gain is NOT**: the dense GEMM is timed (`STRATA_PF_GEMM_TIMING`) and it is the same for both packs - prefill 3,210.9
+ms against 3,212.3 ms over 300 calls, and across a 1K+300-token run `pf` 549.8/34,078 against 563.6/33,962, `wmma` 371.7/11,382
+against 361.2/11,334.  So the GEMM cost does not move with the dense type.
+
+**Where it is**: `Gemm::f16` materialises the weights as F16 in a scratch and then runs the F16 WMMA kernel (`gemm.cu:962`:
+`dequant_f16_ld(ggml_type, W_blocks, ...)` then `strata_pf_gemm_f16_ld(..., scratch_, ...)`), and that dequantisation is **outside**
+the timed GEMM calls.  In a **prefill** the dequant is paid once and amortised over thousands of rows, so Q6_K and Q4_K look the
+same; in a **decode** the row count is one, so the dequant plus the F16 materialisation is the step's dominant cost and the cheaper
+Q4_K unpacking shows up as +41%.
+
+**Which is why the experts are immune**: `moe_fused_iq.cu` and `iq_kernels.cu` unpack the quantised blocks **inside** the dot
+product, so no F16 copy is ever made.  The dense projections, the lm_head and the MTP draft matrices all go through `Gemm::f16` and
+pay it.
+
+**The real fix** is therefore a dense kernel that consumes the quantised blocks, the way the expert kernels do.  The engine already
+has the machinery (`STRATA_DENSE_MMQ=1` runs llama.cpp's MMQ, q8_1 x quantised blocks, no F16 copy), but it is off by default and
+does not engage for this pack; a ROCmFP4 dense MMQ does engage and measures **51.2 tok/s** - slower than the F16 path, because its
+codebook lookup plus E4M3 scale decode per block costs more than the bytes it saves.
+
+**Quality, first pass**: greedy arithmetic (`17*3, +25, /4`) gives `51,76,19` on both packs; a prose prompt about decode bandwidth
+gives equally correct answers; on a five-probe tool-calling suite both packs emitted tools, but the Q4_K pack twice used the wrong
+parameter name (`cmd` for `command`) - a signal worth a larger suite, not yet a verdict.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
