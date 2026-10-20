@@ -119,3 +119,44 @@ Strata 已有"加载**独立第二个 gguf**"的先例——`--ple-gguf <file>`�
 3. selector 前向：5 份 [T][2560] → rank-256 → top-16（单测对拍）⇒ 1–2 轮；
 4. 5 层非因果块 + conv（参照 `ROCmFPX/common/speculative.cpp:910+`）⇒ 2–3 轮；
 5. 接 verify 循环 + 接受率实测 ⇒ 1–2 轮。
+
+## 9. 张量清单（实测 81 个，`gguf_arch.py` + 自写解析器）——架构已完全确定
+
+```
+selector_hidden.weight          [2560, 256]
+selector_predecessor.weight     [256, 248320]      <- 248320 = 目标词表  => 词表一致的直接证据
+selector_successor.weight       [256, 248320]
+fc.weight                       [12800, 2560]      <- 12800 = 5 x 2560  => 5 层拼接后降维
+enc.output_norm.weight          [2560]
+每层 (x5):
+  attn_conv_proj [2560,640]   attn_conv_base [2560,2,2]     <- 块内位置卷积, k=2
+  ffn_conv_proj  [2560,640]   ffn_conv_base  [2560,2,2]
+  attn_q [2560,4096] (32x128)  attn_k [2560,1024]  attn_v [2560,1024] (8x128)
+  attn_q_norm [128]  attn_k_norm [128]  attn_output [4096,2560]
+  ffn_gate [2560,7680]  ffn_up [2560,7680]  ffn_down [7680,2560]
+  attn_norm [2560]  ffn_norm [2560]
+张量类型 t30 = BF16(与文件名一致)
+```
+
+**推定数据流**
+1. 目标层 `[6,16,26,36,46]` 的隐状态（各 [T][2560]）拼成 [T][12800] ⇒ `fc` 降到 [T][2560]；
+2. `selector_hidden` + **前/后一个 token 的嵌入**（`selector_predecessor`/`selector_successor`，词表 248320）
+   算出 rank-256 的软选择权重（`selector_top_k = 16`）；
+3. 5 层非因果块，每层 `attn(+attn_conv) → ffn(+ffn_conv)`，conv 在块内 8 个位置上做 k=2、group=16；
+4. 输出 8 个位置的全词表 logits ⇒ 8 个草稿 token。
+
+**⇒ 词表已直接确认（248320）**，不再需要推断。
+
+## 10. 下一步的可执行清单（按张量名）
+
+| 步 | 动作 | 验收 |
+|---|---|---|
+| 1 | 用 ple-gguf 路径打开 dflash gguf，按名查这 81 个张量 | 81/81 命中、类型 t30=BF16 |
+| 2 | 装载到 VRAM（BF16） | 总量 ≈1.2 GB |
+| 3 | `fc` + `selector_*` 前向（一支单测：随机 [T][12800] → [T][2560] → rank-256 权重） | 与手算一致 |
+| 4 | 单层「attn + attn_conv」前向（非因果掩码 + k=2 conv） | 与参照实现一致 |
+| 5 | 5 层堆叠 + `enc.output_norm` ⇒ 8 行 logits | 端到端最小形状对拍 |
+| 6 | 接 verify 循环（草稿 8 ⇒ `graph_run(gv[9])`） | 接受率 vs MTP 基线 3.02 |
+
+**⇒ 参照实现：`ROCmFPX/common/speculative.cpp:910+`（`common_speculative_impl_draft_dflash`），
+注意它读 `dflash.block_size` 并区分 `is_dflash2`，与本文件的 `block_size = 8` 对应。**
