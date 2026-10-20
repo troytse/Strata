@@ -13840,6 +13840,23 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                 return 1;
             }
+            // STRATA_DFLASH_PROBE: the draft's forward over the states this window captured, and the eight greedy picks it makes.
+            // Read-only with respect to the decode: nothing is fed back until acceptance has been measured (docs/DFLASH-PLAN.md 21).
+            if (std::getenv("STRATA_DFLASH_PROBE") != nullptr && ver.dflash_rows() != nullptr) {
+                std::string derr;
+                if (ver.forward_dflash_draft(T, nullptr, derr)) {
+                    static int shown = 0;
+                    if (shown < 2) {
+                        ++shown;
+                        float row[8 * 2560];
+                        if (ver.copy_dflash_rows(row, 8)) {   // [row][N]
+                            std::fprintf(stderr, "strata dflash: eight rows, first values %.4f %.4f %.4f\n", row[0], row[1], row[2]);
+                        }
+                    }
+                } else {
+                    std::fprintf(stderr, "strata dflash: forward: %s\n", derr.c_str());
+                }
+            }
             if (drive.d.failed) {
                 std::fprintf(stderr, "strata generate: the expert pool failed at layer %lld expert %lld: %s\n",
                              (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,

@@ -903,6 +903,12 @@ bool Verifier::dflash_open(const std::string& path, int64_t n_embd, int max_t, s
     }
 }
 
+bool Verifier::copy_dflash_rows(float* host, int rows) const {
+    if (dflash_out_ == nullptr || dflash_N_ == 0) return false;
+    const size_t n = (size_t) std::min(rows, 8) * dflash_N_ * sizeof(float);
+    return cudaMemcpy(host, dflash_out_, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+}
+
 bool Verifier::forward_dflash_draft(int t_used, cudaStream_t cs, std::string& err) {
     err.clear();
     if (!have_dflash_) return true;
