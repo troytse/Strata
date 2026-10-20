@@ -62,14 +62,35 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--layer", type=int, default=None, help="read the draft from blk.<layer> of a full model")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     r = gguf.GGUFReader(a.gguf)
     tens = {t.name: t for t in r.tensors}
-    gu = np.asarray(tens["mtp.layers.0.mlp.experts.gate_up_proj"].data)
-    dn = np.asarray(tens["mtp.layers.0.mlp.experts.down_proj"].data)
-    assert gu.shape == (NE, 2 * FF, 720) and dn.shape == (NE, H, 180), (gu.shape, dn.shape)
+    if a.layer is not None:
+        # a full model: the draft is layer `a.layer`, experts separate and gate/up not yet merged
+        pre = f"blk.{a.layer}."
+        src = {n[len(pre):]: t for n, t in tens.items() if n.startswith(pre)}
+        g = np.asarray(src["ffn_gate_exps.weight"].data)
+        u = np.asarray(src["ffn_up_exps.weight"].data)
+        d = np.asarray(src["ffn_down_exps.weight"].data)
+        gu = np.empty((g.shape[0], g.shape[1] * 2) + g.shape[2:], dtype=g.dtype)
+        gu[:, 0::2] = g
+        gu[:, 1::2] = u
+        dn = d
+        tens = {"mtp.layers.0.mlp.experts.gate_up_proj": type("T", (), {"data": gu})(),
+                "mtp.layers.0.mlp.experts.down_proj": type("T", (), {"data": dn})()}
+        for k, t in src.items():
+            if k not in ("ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"):
+                tens["mtp.layers.0." + k] = t
+    else:
+        gu = np.asarray(tens["mtp.layers.0.mlp.experts.gate_up_proj"].data)
+        dn = np.asarray(tens["mtp.layers.0.mlp.experts.down_proj"].data)
+    # the dimensions come from the tensors: the old model had 720 = n_embd and 180 = n_embd / 4 baked in here
+    assert gu.shape[0] == NE and dn.shape[0] == NE, (gu.shape, dn.shape)
+    n_in = gu.shape[2]
+    assert dn.shape[2] * 4 == n_in, (gu.shape, dn.shape)   # down's input is a quarter of the gate's, as in the old model
     with open(out / "experts.bin", "wb") as f:
         for e in range(NE):
             f.write(blob_of(gu[e], dn[e]))
