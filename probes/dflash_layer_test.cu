@@ -71,6 +71,8 @@ __global__ void k_dconv(const float* hid, const float* coeff, const unsigned sho
         out[(size_t) c * T + p] = a;
     }
 }
+__global__ void k_tr(const float* src, float* dst, int n, int T) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n * T) { const int c = i / T, p = i % T; dst[(size_t) p * n + c] = src[(size_t) c * T + p]; } }
+__global__ void k_tr_back(const float* src, float* dst, int n, int T) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n * T) { const int p = i / n, c = i % n; dst[(size_t) c * T + p] = src[(size_t) p * n + c]; } }
 __global__ void k_silu_mul(float* g, const float* u, int n) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) g[i] = (g[i] / (1.0f + expf(-g[i]))) * u[i]; }
 __global__ void k_add(float* y, const float* a, const float* b, int n) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = a[i] + b[i]; }
 
@@ -95,8 +97,9 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *qT, *kT, *vT, *oT, *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
     hipMalloc(&hn_after_conv, (size_t) N * T * 4);
+    hipMalloc(&qT, (size_t) NH * HD * T * 4); hipMalloc(&kT, (size_t) NKV * HD * T * 4); hipMalloc(&vT, (size_t) NKV * HD * T * 4); hipMalloc(&oT, (size_t) NH * HD * T * 4);
     hipMalloc(&q_pre, (size_t) NH * HD * T * 4); hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
     // g1/u1 hold the gate/up projections, which are n_ff wide - they need their own size, not N.  Allocating them at N*T and
     // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
@@ -118,14 +121,20 @@ int main() {
     hipMemcpy(hn_after_conv, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     mm(q, aU(W_q), hn, N, NH * HD, T); mm(k, aU(W_k), hn, N, NKV * HD, T); mm(v, aU(W_v), hn, N, NKV * HD, T);
     hipMemcpy(q_pre, q, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);   // the raw wq output, before any norm or rope
-    rms_head(q, aU(W_qn), NH, HD, T); rms_head(k, aU(W_kn), NKV, HD, T);
-    k_rope<<<dim3(T, NH), 128>>>(q, k, NH, NKV, HD, T, 10000.0f, 128);   // n_rot defaults to the head length
+    // mm writes [n_out][T]; the per-head norm, rope and attention all index [T][head][dim], so transpose once here
+    k_tr<<<(NH * HD * T + 255) / 256, 256>>>(q, qT, NH * HD, T);
+    k_tr<<<(NKV * HD * T + 255) / 256, 256>>>(k, kT, NKV * HD, T);
+    k_tr<<<(NKV * HD * T + 255) / 256, 256>>>(v, vT, NKV * HD, T);
+    if (hipError_t e = hipGetLastError(); e != hipSuccess) { printf("  transpose: %s\n", hipGetErrorString(e)); return 7; }
+    rms_head(qT, aU(W_qn), NH, HD, T); rms_head(kT, aU(W_kn), NKV, HD, T);
+    k_rope<<<dim3(T, NH), 128>>>(qT, kT, NH, NKV, HD, T, 10000.0f, 128);   // n_rot defaults to the head length
     if (hipError_t e = hipGetLastError()) { printf("  rope launch: %s\n", hipGetErrorString(e)); return 9; }
-    hipMemcpy(q_rope, q, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
-    k_attn<<<NH, 128, T * 4>>>(q, k, v, o, T, NH, NKV, HD);
+    hipMemcpy(q_rope, qT, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
+    k_attn<<<NH, 128, T * 4>>>(qT, kT, vT, o, T, NH, NKV, HD);
     if (hipError_t e = hipGetLastError()) { printf("  attn launch: %s\n", hipGetErrorString(e)); return 9; }
     hipMemcpy(o_attn, o, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
-    mm(cur, aU(W_o), o, NH * HD, N, T);
+    k_tr_back<<<(NH * HD * T + 255) / 256, 256>>>(o, oT, NH * HD, T);   // and back for the output projection
+    mm(cur, aU(W_o), oT, NH * HD, N, T);
     dconv(tmp, cur, dyn, aU(base_a), N, T, 1); hipMemcpy(cur, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     k_add<<<(N * T + 255) / 256, 256>>>(fi, cur, x, N * T);
     rms(hn2, fi, aU(W_fn), N, T);
