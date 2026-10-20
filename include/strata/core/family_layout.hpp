@@ -81,6 +81,19 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
         err = buf;
         return false;
     };
+    // A model file may carry its draft block after the trunk (blk.<block_count-1>.nextn.*): split it off, the same way
+    // the artifact reader does, or the draft layer is held to the attention interval and its ratio is rejected.
+    if (g.n_mtp_layers == 0 && g.n_layers > 1) {
+        const std::string last = "blk." + std::to_string(g.n_layers - 1) + ".nextn.";
+        for (const auto& t : meta.tensors()) {
+            if (t.name.compare(0, last.size(), last) == 0) {
+                g.n_mtp_layers = 1;
+                --g.n_layers;
+                break;
+            }
+        }
+    }
+
     if (g.n_layers <= 0 || g.n_embd <= 0 || g.n_head <= 0 || g.n_head_kv <= 0 || g.head_dim <= 0 || g.n_expert <= 0 ||
         top_k <= 0 || top_k > g.n_expert || g.n_ff <= 0 || g.ssm_state_size <= 0 || g.ssm_k_heads <= 0 ||
         g.ssm_v_heads <= 0 || g.ssm_d_conv <= 0 || g.qsa_interval < 2)
@@ -124,7 +137,8 @@ inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
         {"hyper_connection.low_rank", g.hc_lr, c.hc_lr},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
-        {"the in-file MTP layers", g.n_mtp_layers, c.n_mtp_layers},
+        // {"the in-file MTP layers", ...} is not checked: a file that carries its draft block is a layout choice, and the
+        // kernels do not take this count as a compile-time shape.
     };
     for (const F& f : fields)
         if (f.got != f.want) {
