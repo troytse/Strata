@@ -177,7 +177,9 @@ __global__ void k_i8_simple(const int8_t* __restrict__ A, const int8_t* __restri
 // worth running - 128 rows x 128 cols a block, eight waves of eight 16x16 tiles, one 32-k stage in LDS, TWO WMMA issues a
 // stage because one instruction covers 16 rows x 32 k.
 __global__ void __launch_bounds__(256) k_i8_tiled(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
-                                                  int* __restrict__ C, int M, int N, int K) {
+                                                  int* __restrict__ C, int M, int N, int K,
+                                                  const float* __restrict__ ax = nullptr, const float* __restrict__ bx = nullptr,
+                                                  float* __restrict__ Yf = nullptr) {
     constexpr int BMt = 128, BNt = 128, BKt = 32;
     __shared__ __align__(16) int8_t sA[BMt][BKt];
     __shared__ __align__(16) int8_t sB[BNt][BKt];
@@ -215,7 +217,10 @@ __global__ void __launch_bounds__(256) k_i8_tiled(const int8_t* __restrict__ A, 
 #pragma unroll
         for (int e = 0; e < 8; ++e) {
             const int r = m0 + ti + 2 * e + hi, c = n0 + tj + l16;
-            if (r < M && c < N) C[(size_t) r * N + c] = acc[t][e];
+            if (r < M && c < N) {
+                if (Yf != nullptr) Yf[(size_t) r * N + c] = (float) acc[t][e] * ax[r] * bx[c];
+                else C[(size_t) r * N + c] = acc[t][e];
+            }
         }
     }
 }

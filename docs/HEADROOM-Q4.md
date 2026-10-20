@@ -308,3 +308,34 @@ K=6144 那一档目前只有 34.2（58%），若调到 42 则 13.8 s = 1,375 tok
 
 **下一步（M3）**：把 q8_1 激活量化与 Q4_K 解码叠到这个已正确的内核上 —— 注意 6.5 的教训：**epilogue 的
 scale 是按行/按列分别变化的，不能折成标量**；每加一层都要跑一次参考对比。
+
+### 6.10 ✅ M3 第一层：每行 scale 的 int8 路径逐位精确
+
+`probes/i8_rowscale_test.cu`（A、B 都是"每行一个 scale"的 int8，参考 = 同一批码的反量化乘积）：
+
+```
+per-row scaled int8: max|kernel - reference| = 0   (scale 7.15674, relative 0)     PASS
+```
+
+**⇒ scale 通路（含 `ax[r] * bx[c]` 的逐元素缩放）现在是**零误差**的。M1/M2/M3a 三层都过了参考对比。**
+
+### 6.11 剩下的唯一难点与选定方案
+
+Q4_K 的 scale 是**每 32 值一个**，不能折进每行一个。两条路：
+
+| 方案 | 做法 | 代价 | 判断 |
+|---|---|---|---|
+| **A（选定）** | 打包期把稠密权重预量化成 **int8 + 每行 scale**（新增 `dense_i8.bin`，约 1.87 GB + 每行 4 B）| 精度略降（每行 vs 每 32 值），需质量套件确认 | **内核 `k_i8_tiled` 原封不动、42.7 TOP/s 直接可用** |
+| B | 保留 Q4_K 块 scale，每 32-k 阶段排空到 float | 内核复杂、epilogue 成本未知；精度最高 | 留作 A 不过质量关时的退路 |
+
+**选 A 的理由**：内核已经**既有正确性证明又有吞吐实测**，把它冻住；剩下的只是打包期的一次性工程
+（`llama-quantize` + `iq_pack.py` 的链路已经跑通过，且 dense-Q4_K 包就是这么造出来的）。
+
+**A 的施工步骤**：
+1. 写 `tools/dense_i8_pack.py`：读 `dense.bin` 的 Q4_K 张量 → 反量化 → 每行量化成 int8 + 每行 scale → 写 `dense_i8.bin`
+   （布局：每张量 `[N][K]` int8 + `[N]` float scale + 头部索引）；
+2. 引擎侧加一个 `dense_i8` 权重源（与现有 pack 并列，`--pack-i8 <file>` 或 pack 内新增文件）；
+3. `Gemm::f16` 的量化分支：若 i8 源存在且 `STRATA_PF_DENSE_I8=1`，走 `k_i8_tiled`；否则原路径；
+4. 闸门：`native_expert_parity` / `gr_parity` + 1K/19K + agent 质量套件。
+
+**注意（6.5 的教训）**：`ax` 是**每行**、`bx` 是**每列**，逐元素相乘 —— 不能折成标量。这一点 `k_i8_tiled` 已经实现并通过验证。
