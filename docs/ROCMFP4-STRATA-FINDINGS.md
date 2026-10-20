@@ -13461,6 +13461,26 @@ possible: `llama-quantize`'s per-tensor overrides now apply before every "may th
 **What not to retry**: the dense MMQ above 2048 rows (it loses, 8i177), `STRATA_NO_HIPBLASLT` (1-3%, inside the noise, 8i183),
 int8, BN 512 or expert tiles above 96, the PLE's second, dense Q4_0 (quality), a ROCmFP4 dense MMQ (51.2 tok/s).
 
+### 8i188. The speculation settings are already at their optimum, and decode's run-to-run spread is +-8%
+
+8i185/8i186's ~19,310 tiny T=1..5 GEMMs a step are not a per-layer anomaly: a decode step under speculation runs many forward passes
+(the draft plus the verify windows), which is where the count comes from.  That makes the number of passes the lever, and it is set by
+the drafter's knobs - which the project already holds at their optimum.  Re-checked here on the dense-Q4_K pack, interleaved:
+
+| rep | `--mtp-max-t 2` | `--mtp-max-t 4` |
+| --- | --- | --- |
+| 1 | 72.61 | 62.12 |
+| 2 | **86.81** | 69.55 |
+| 3 | 81.72 | 67.54 |
+| **median** | **81.72** | **67.54** |
+
+**So 2 stays** (a single t4 sample had read 80.34 earlier; the interleaved run puts it clearly below).
+
+**The other thing this measures is the noise**: the *same* configuration read 72.61, 86.81 and 81.72 tok/s, i.e. **+-8% run to run**.
+That is the reason several single-sample readings in this line disagreed, and it is why every claim of a gain here is a median of at
+least three interleaved repetitions.  The 81.0 tok/s certification in 8i182 sits inside this spread, so the honest statement of the
+decode result is **81 +- 4 tok/s at 1K, against 52.3 +- 0.4 before** - the improvement is well outside the noise either way.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
