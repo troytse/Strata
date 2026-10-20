@@ -584,3 +584,20 @@ bool forward_dflash_draft(int t, std::string&) {
 
 **⇒ 未完成的风险点(必须先确认,不是猜)**:`mixed_` 出现两处 ⇒ 若捕获读的那份不是 `record_window` 用的那份,
 **会拿到全零或上一窗口的残留**,数值上表现为"接受率极低"。**加一行打印确认即可,不要跳。**
+
+## 27. ⚠️ 操作教训:多内核文件不能被脚本反复增量改写
+
+**本轮(157)我试了 4 次脚本化改写 `dflash_kernels.cu`,依次暴露**:
+1. 重复内核(提取脚本把一行内核与后续多行内核一起抓了)⇒ `redefinition of k_tr_back` 等;
+2. 缺宿主包装(`mm`/`rms`/`dconv` 是探针里 `main()` 前的 static,提取时漏了)⇒ `use of undeclared identifier`;
+3. 缺 `bf2f`/`f2bf` 转换函数(内核里调用,提取时漏了)⇒ 同样错误;
+4. 容器里留了一份乱副本 ⇒ 即使 Mac 侧 `git checkout` 干净,容器仍然编不过。
+
+**⇒ 已全部回退**:`git status` 空、容器内 `cmake --build` **rc=0**、`native_expert_parity` **0 failures**。
+
+**⇒ 正确做法(下次应用 §25 补丁时)**:
+1. **一次性整写**整个 `dflash_kernels.cu`(从 `probes/dflash_layer_test.cu` 里按名字**逐个手工拷贝**,
+   连同 `bf2f`/`f2bf`/`mm`/`rms`/`dconv` 这些宿主侧辅助一起),不要在已提交的文件上叠脚本补丁;
+2. 写完后先 `hipcc -fsyntax-only` 或用探针的方式单独编译一次,**再**进 CMake 目标;
+3. **同步到容器时要 scp 覆盖**,不要假设容器的 `git checkout` 与你 Mac 的 HEAD 一致(容器是构建副本,
+   HEAD 可能落后 —— 本轮就是因此白编了两次)。
