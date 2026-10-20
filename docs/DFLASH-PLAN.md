@@ -384,3 +384,45 @@ dflash.cpp:  res->t_embd = cur;                       // 5 层 + output_norm 之
 **⇒ 先做①;若接受率明显低于 MTP 的 3.02,再试②。** 这样最多两次测量就能定,不需要读更多代码。
 
 **⇒ 注意**:这直接影响"能否用",所以必须在报接受率**之前**解决;否则会拿一个语义错配的数字下结论。
+
+## 21. 第 ⑥ 步的集成规格(实测确认的落点)
+
+**执行路径已确认是 `generate.cpp`,不是 `qwen35::run`**(判据:`--mtp <目录>` 在后者打印 "ignoring",而真实运行成功加载 MTP)。
+**因此 `--dflash` 的加载在 `generate.cpp`,`g_weights`(name→ptr)在其全局可见** —— 已实测:`strata dflash: 81 tensors, 1206.4 MB resident`
+与同一次运行 `decode 8 tokens -> 31.90 tok/s`。
+
+**草稿源的接口形状(照现有 `SuffixDrafter`)**
+```cpp
+// include/strata/spec/suffix_drafter.hpp
+int propose(int max_k, int32_t* out);          // CPU、基于 token 历史
+int propose_after(const int32_t* extra, int n_extra, int max_k, int32_t* out);
+```
+
+**DFlash 的草稿源与它有两处本质差别**
+1. **需要 GPU 前向**:`fc → selector → 5 层 → output_norm → head_rows`,不是纯 CPU 查表;
+2. **依赖"刚跑完的 verify pass"**:输入是那 5 个目标层隐状态,**必须在 forward 之后、下一个 forward 之前取**。
+
+⇒ **所以不能直接实现成 `SuffixDrafter` 的姐妹类**,而应在 decode 循环里**显式插入**:
+```
+gv[T](forward, 填 dflash_states)          // 现有 verify pass
+  ↓
+forward_dflash_draft(8, true)             // 已实现:8 行 logits → pick_m
+  ↓
+把 pick_m 的 8 个 token 填进草稿缓冲      // 待接:与 MTP/lookup 的草稿合并策略
+  ↓
+下一次 gv[9](verify 8 草稿)               // 现有窗口,支持任意 T
+```
+
+**待接的那一处是"草稿合并策略"**:现有代码里 MTP 与 lookup-chain 已经有一套合并(`--lookup-chain` 把 lookup 接在
+MTP 之后,并受 `--spec-min-p` / draft_policy 约束)。**DFlash 的 8 个草稿应当作为第三条源接入同一处**,
+而不是另开一条并行路径 —— 否则三者的接受率统计会不一致。
+
+**验收(按 §3)**
+| 项 | 判据 |
+|---|---|
+| 正确性 | 先跑 `--dflash` 且**不启用**它的草稿(只加载),确认输出与基线逐字节相同 |
+| 接受率 | `drafts accepted X of Y` ⇒ **X/Y per round vs MTP 的 3.02**;低于 2.5 即停 |
+| 语义 | 若接受率异常低,按 §20 换"原始 block 输出"再测一次 |
+| 双长度 | 1K 与 19K 各 ≥6 次中位 |
+| 闸门 | `native_expert_parity` 0 failures |
+| prefill | 19K ≤15.4 s |
