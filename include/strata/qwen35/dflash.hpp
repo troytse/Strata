@@ -20,5 +20,7 @@ struct Scratch;
 /// states5: [5][T][n_embd] (target layers 6, 16, 26, 36, 46); out: [T][n_embd] (the rows head_rows() turns into logits).
 /// Returns false if a weight is missing or a launch fails.
 bool forward(const Weights& w, const float* states5, float* out, int T, void* stream);
+/// The live map, filled by whoever loads the draft (generate.cpp) and read by the forward.
+inline Weights* g_weights = nullptr;
 }  // namespace dflash
 }  // namespace strata

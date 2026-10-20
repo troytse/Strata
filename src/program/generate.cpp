@@ -105,6 +105,7 @@
 #endif
 
 #include <cuda_runtime.h>
+#include "strata/qwen35/dflash.hpp"
 #if defined(STRATA_GPU_METAL)
 namespace strata::metal_engine { void set_model_shard(const char* shard1); }   // metal/src/engine/window.cpp
 #endif
@@ -2564,7 +2565,30 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
         return 2;
     }
-    // --dflash is handled by the qwen35 path (strata::qwen35::run), which owns the draft
+    // --dflash: bring the DFlash2 draft across and keep the arena + name map for the decode path (docs/DFLASH-PLAN.md).
+    // This is the execution path that actually runs, so the load belongs here rather than in qwen35::run.
+    if (!o.dflash.empty()) {
+        try {
+            strata::GgufFile df(o.dflash);
+            const auto& ts = df.tensors();
+            if (strata::dflash::g_weights == nullptr) strata::dflash::g_weights = new strata::dflash::Weights();
+            size_t total = 0;
+            for (const auto& t : ts) total += (size_t) strata::tensor_payload_bytes(t);
+            uint8_t* arena = nullptr;
+            if (cudaMalloc((void**) &arena, total) != cudaSuccess) throw std::runtime_error("cudaMalloc failed");
+            size_t off = 0;
+            for (const auto& t : ts) {
+                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+                if (cudaMemcpy(arena + off, df.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess)
+                    throw std::runtime_error("copy of " + t.name + " failed");
+                strata::dflash::g_weights->p[t.name] = arena + off;
+                off += nb;
+            }
+            std::fprintf(stderr, "strata dflash: %zu tensors, %.1f MB resident\n", ts.size(), (double) total / 1e6);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata dflash: %s\n", e.what());
+        }
+    }
 
     strata::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
