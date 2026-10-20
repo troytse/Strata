@@ -2564,79 +2564,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
         return 2;
     }
-    // --dflash: step 1 of docs/DFLASH-PLAN.md.  Opens the DFlash2 draft gguf with the same reader --ple-gguf uses and checks
-    // that every tensor the forward will need is present, then exits: the forward itself is not wired yet, so this cannot
-    // change any existing path.
-    if (!o.dflash.empty()) {
-        try {
-            strata::GgufFile df(o.dflash);
-            const auto& ts = df.tensors();
-            std::fprintf(stderr, "strata dflash: %s -> %zu tensors\n", o.dflash.c_str(), ts.size());
-            std::vector<std::string> want = {"selector_hidden.weight", "selector_predecessor.weight",
-                                             "selector_successor.weight", "fc.weight", "enc.output_norm.weight"};
-            for (int l = 0; l < 5; ++l) {
-                for (const char* n : {"attn_conv_base", "attn_conv_proj.weight", "attn_norm.weight", "ffn_down.weight",
-                                      "ffn_gate.weight", "ffn_up.weight", "ffn_conv_base", "ffn_conv_proj.weight",
-                                      "ffn_norm.weight", "attn_k_norm.weight", "attn_k.weight", "attn_output.weight",
-                                      "attn_q_norm.weight", "attn_q.weight", "attn_v.weight"})
-                    want.push_back("blk." + std::to_string(l) + "." + n);
-            }
-            int hit = 0, miss = 0;
-            for (const auto& w : want) {
-                const strata::TensorInfo* t = df.find(w);
-                if (t == nullptr) {
-                    if (miss < 8) std::fprintf(stderr, "strata dflash: MISSING %s\n", w.c_str());
-                    ++miss;
-                } else {
-                    ++hit;
-                }
-            }
-            std::fprintf(stderr, "strata dflash: %d of %zu expected tensors present, %d missing\n", hit, want.size(), miss);
-            const strata::MetaValue* bs = df.get("dflash.block_size");
-            const strata::MetaValue* bc = df.get("dflash.block_count");
-            if (bs != nullptr)
-                std::fprintf(stderr, "strata dflash: block_size %llu, block_count %llu\n",
-                             (unsigned long long) bs->u, (unsigned long long) (bc ? bc->u : 0));
-            if (hit != (int) want.size()) return 1;
-            // step 2 of docs/DFLASH-PLAN.md: bring the weights across and check the total against the file size.  One arena,
-            // tensors packed in directory order, so the forward can address them by name later.
-            size_t total = 0;
-            for (const auto& t : ts) total += (size_t) strata::tensor_payload_bytes(t);
-            uint8_t* arena = nullptr;
-            if (cudaMalloc((void**) &arena, total) != cudaSuccess) {
-                std::fprintf(stderr, "strata dflash: cudaMalloc %.1f MB failed\n", (double) total / 1e6);
-                return 3;
-            }
-            size_t off = 0;
-            for (const auto& t : ts) {
-                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
-                if (cudaMemcpy(arena + off, df.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess) {
-                    std::fprintf(stderr, "strata dflash: copy of %s (%.2f MB) failed\n", t.name.c_str(), (double) nb / 1e6);
-                    return 3;
-                }
-                off += nb;
-            }
-            std::fprintf(stderr, "strata dflash: loaded %zu tensors, %.1f MB into VRAM at %p\n", ts.size(),
-                         (double) total / 1e6, (void*) arena);
-            // The address map the engine needs: each tensor's offset in the arena, its type and its dimensions.  Printed only
-            // when asked, so a normal run stays quiet.
-            if (std::getenv("STRATA_DFLASH_MAP") != nullptr) {
-                size_t o = 0;
-                for (const auto& t : ts) {
-                    const size_t nb = (size_t) strata::tensor_payload_bytes(t);
-                    std::string dims;
-                    for (size_t i = 0; i < t.shape.size(); ++i) dims += (i ? "x" : "") + std::to_string(t.shape[i]);
-                    std::fprintf(stderr, "  %-44s type %-3d %-18s off %9zu  %7.2f MB\n", t.name.c_str(), (int) t.type,
-                                 dims.c_str(), o, (double) nb / 1e6);
-                    o += nb;
-                }
-            }
-            return 0;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata dflash: %s: %s\n", o.dflash.c_str(), e.what());
-            return 2;
-        }
-    }
+    // --dflash is handled by the qwen35 path (strata::qwen35::run), which owns the draft
+
     strata::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
     // up to 2 tokens longer; the draft policy (strata/spec/draft_policy.hpp) takes one only where it pays. Code

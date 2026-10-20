@@ -1621,7 +1621,7 @@ struct Engine {
                   last ? hmain : h);
             // DFlash2 reads the hidden states of layers 6, 16, 26, 36 and 46 (docs/DFLASH-PLAN.md 1).  They go into five
             // contiguous slots laid out [slot][T][N], which is the order forward() expects.
-            if (dflash_states != nullptr && dflash_T == T) {
+            if (dflash_states != nullptr && T <= dflash_T) {
                 for (int k = 0; k < 5; ++k)
                     if ((int) l == kDflashLayers[k])
                         CK(cudaMemcpyAsync(dflash_states + (size_t) k * T * N, h, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
@@ -1651,6 +1651,35 @@ struct Engine {
         k_rms<<<T, kThreads, 0, st>>>(x, m->mtp.attn_norm, h, N, m->eps);
         layer(m->mtp, m->layers.size(), T, p0, pos0_m, graph_mode, false, m->mtp_shnorm, hmtp);
         if (draft) head_rows(hmtp + (size_t) (T - 1) * N, 1, logits_m, pick_m);
+    }
+
+    /// Bring the DFlash2 draft across: one arena, a name -> pointer map, and the five-state capture buffer.  Returns an empty
+    /// string on success.  Called once at start-up when --dflash is given.
+    std::string dflash_open(const std::string& path, int tmax) {
+        try {
+            strata::GgufFile f(path);
+            const auto& ts = f.tensors();
+            size_t bytes = 0;
+            for (const auto& t : ts) bytes += (size_t) strata::tensor_payload_bytes(t);
+            uint8_t* arena = nullptr;
+            CK(cudaMalloc((void**) &arena, bytes));
+            size_t off = 0;
+            for (const auto& t : ts) {
+                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+                CK(cudaMemcpy(arena + off, f.tensor_data(t), nb, cudaMemcpyHostToDevice));
+                dflash_w.p[t.name] = arena + off;
+                off += nb;
+            }
+            const int N = (int) m->g.n_embd;
+            dflash_T = std::min(tmax, N_MAX_DFLASH_T);
+            CK(cudaMalloc((void**) &dflash_states, (size_t) 5 * dflash_T * N * 4));
+            CK(cudaMemset(dflash_states, 0, (size_t) 5 * dflash_T * N * 4));
+            have_dflash = true;
+            std::fprintf(stderr, "strata-q36: dflash: %zu tensors, %.1f MB, %d rows a draft\n", ts.size(), (double) bytes / 1e6, dflash_T);
+            return std::string();
+        } catch (const std::exception& e) {
+            return e.what();
+        }
     }
 
     /// The DFlash2 draft over the five captured states: eight hidden rows, and their greedy picks when drafting.  The states come
@@ -2461,6 +2490,7 @@ int serve(Engine& E) {
 
 int strata::qwen35::run(int argc, char** argv) {
     std::string model, tokens, force, dump_full;
+    std::string dflash_path;   // --dflash: the DFlash2 draft gguf, opened after the model loads
     int ctx = 32768, chunk = 0, n_gen = 64, bench_pp = 0, bench_tg = 0, mtp_d = 0, cpu_threads = 0, hybrid_rows = 128;
     double expert_vram = -1.0;
     bool warm = true;
@@ -2497,6 +2527,7 @@ int strata::qwen35::run(int argc, char** argv) {
             else std::fprintf(stderr, "strata-q36: ignoring --mtp %s (this family's MTP is the GGUF's own block: --mtp N "
                                       "drafts)\n", v.c_str());
         }
+        else if (a == "--dflash") dflash_path = next();   // the DFlash2 draft gguf (docs/DFLASH-PLAN.md)
         else if (a == "--expert-vram") expert_vram = std::atof(next().c_str());   // GiB for the routed experts
         else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
         else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
@@ -2537,6 +2568,10 @@ int strata::qwen35::run(int argc, char** argv) {
     }
     Engine E;
     E.use_graph = graph;
+    if (!dflash_path.empty()) {   // the DFlash2 draft, opened once the model's dimensions are known
+        const std::string derr = E.dflash_open(dflash_path, 16);
+        if (!derr.empty()) std::fprintf(stderr, "strata-q36: dflash: %s\n", derr.c_str());
+    }
     if (chunk == 0) {
         // auto: 512 with every expert in VRAM; 2048 when they will not all fit (a prompt chunk streams every layer's
         // experts over PCIe once, so a bigger chunk pays that once for more tokens)
