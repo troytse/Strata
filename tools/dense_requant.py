@@ -53,7 +53,14 @@ def main() -> int:
     a = ap.parse_args()
 
     only = {s.strip() for s in a.only.split(",") if s.strip()}
-    pack_types = {s.strip() for s in a.pack_types.split(",") if s.strip()}
+    # the pack's ROCmFPX types come back from gguf-py as bare numbers (14 = Q6_K), so accept both spellings
+    pack_types = set()
+    for tok in (t.strip() for t in a.pack_types.split(",")):
+        if not tok:
+            continue
+        pack_types.add(tok)
+        if tok.isdigit():
+            pack_types.add(int(tok))
     target = getattr(QT, a.target)
     t0 = time.time()
 
@@ -95,7 +102,10 @@ def main() -> int:
         # 1-D tensors cannot take the [row bytes] convention (the reader counts the single dim as ELEMENTS),
         # so they keep their stored form; they are a few KB each.
         quantizable = len(shp_probe) >= 2 and shp_probe[0] % GGML_QUANT_SIZES[target][0] == 0
-        if stem(t.name) not in only or t.tensor_type.name not in pack_types or not quantizable:
+        # an empty --only means "no kind filter"; a non-empty one must match
+        name_ok = (stem(t.name) in only) if only else True
+        type_ok = bool({t.tensor_type.name, t.tensor_type.value} & pack_types)
+        if not (name_ok and type_ok and quantizable):
             if not a.dry_run:
                 w.add_tensor(t.name, t.data, raw_dtype=t.tensor_type)
             copied += 1
