@@ -363,3 +363,24 @@ DFlash2 的元数据里**没有** `*.rope.dimension_count` ⇒ **应取 128**。
 1. **逐 launch 检查 `hipGetLastError()`**,定位 `invalid argument` 是哪一个 kernel(`k_rms_head` 的 `dim3(T, nh)` 与
    `k_rope` 的 `dim3(T, nh)` 都是二维 grid,需确认没有超限或参数错位);
 2. **把 nrot 改成 128**(与 `hparams.n_rot()` 的默认一致)后重跑组装对拍。
+
+## 20. 捕获语义:一个待实测判定的分歧
+
+**参照实现里 selector 的输入是 draft 自己的 `t_embd`**:
+```
+dflash.cpp:  res->t_embd = cur;                       // 5 层 + output_norm 之后
+             gate = build_lora_mm(selector_hidden, res->t_embd);   // 后置
+```
+⇒ **selector 不是输入路径的一部分,`fc [12800, 2560]` 才是 5 个目标层状态的入口。**
+
+**分歧点**:5 层状态该取"原始 block 输出"还是"已归一化的下一层输入"?
+- 参照 llama.cpp 的通用结构:`inpL` 是**原始** block 输出,`build_norm(inpL, attn_norm)` 在下一层内部做
+  ⇒ 捕获应为**原始**;
+- Strata 的 `layer(..., hout)` 里 `hout` 收到的是 `k_moe_out` 的输出,即 **`norm(attn_out + resid, 下一层 attn_norm)`**
+  ⇒ 我目前的钩子拿到的是**已归一化**的值。
+
+**⇒ 判定方式(可靠、便宜):两种变体各跑一次,比接受率。** 跑法:①现状(归一化后);②在 `layer()` 内
+`k_moe_out` 之前把 `attn_out + resid` 拷出来(需要在内核侧分流,约 10 行)。
+**⇒ 先做①;若接受率明显低于 MTP 的 3.02,再试②。** 这样最多两次测量就能定,不需要读更多代码。
+
+**⇒ 注意**:这直接影响"能否用",所以必须在报接受率**之前**解决;否则会拿一个语义错配的数字下结论。
