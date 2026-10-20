@@ -13079,6 +13079,30 @@ Two follow-ups were tried at the edges of this session:
 
 Both artifacts were removed (disk back to 713 G).
 
+### 8i172. Subset B (attn_qkv kept at Q6_K): slower AND still garbage - Q4_0 for the dense is closed
+
+The dense Q6_K block decomposes into eleven kinds; `attn_qkv` is the largest single one (36 tensors, 738.3 MiB) and the obvious
+guess for what broke in 8i171.  So the next pack kept it at Q6_K and lowered the other ten kinds (444 tensors re-quantized, 795
+copied):
+
+| | baseline | dense Q4_0 (all) | **subset B** |
+| --- | --- | --- | --- |
+| decode | 52.0 | 61.64 | **45.33** |
+| output | correct | a monotonic loop | **still a loop** |
+| prefill 1K | 2,455-2,646 ms | 2,517.4 | 2,401.7 |
+
+**Two things are now settled.**  First, `attn_qkv` was not the culprit - the loop survives keeping it at Q6_K, so Q4_0 damages
+something in the remaining dense tensors too.  Second, the speed is not monotone in the bytes removed: converting *more* tensors
+gave 61.64 while converting fewer gave 45.33, i.e. the Q4_0 kernel path is slower per byte than the Q6_K one (consistent with
+8i142's finding that only `Q4_0_ROCMFP4_FAST` matched Q6_K's throughput), and the full-pack gain came from the byte reduction
+outweighing that.
+
+**Conclusion: Q4_0 is closed for the dense weights** - it neither preserves the model's output nor reliably gains speed.  Reaching
+decode 70 through the dense would need a scaled format (Q4_K or Q5_K), which `gguf-py` does not implement, so it needs llama.cpp's
+quantiser or a hand-written one; that is the only remaining route and it is a tooling project, not a flag.
+
+Artifacts removed (disk back to 713 G).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
