@@ -833,3 +833,27 @@ gub = gu.reshape(2 * FF, H // 64, 18)     # 18 字节 = Q2_0 的块大小,H//64 
 **⇒ 推荐 1 先试**(最小改动、可能一步通),不行再 3。
 
 **⇒ 本轮到此为止**:已把问题从"不知道卡在哪"收窄成"三个候选路线 + 各自的代价",并留下可复用的 `--layer` 参数化版本。
+
+## 38. 第 ②段的根因与一行修法(路线 1 的具体化)
+
+**校验规则**(`include/strata/artifact/gguf_reader.hpp:783-793`):
+```
+对每层 l: (ratio[l] != 0) 必须等于 is_qsa_layer(g, l)
+is_qsa_layer(g, l) = (l % qsa_interval == qsa_interval - 1)      // geometry.hpp:75
+```
+**所以全注意力层是 3, 7, 11, ..., 47(共 12 层);第 48 层按此规则**不是**全注意力层,却带了 ratio=4 ⇒ 报错。**
+
+**根本原因**:`g.n_layers` 被读成 **49**(gguf 的 `block_count` 把 MTP 层算进去了),
+而引擎的布局是 **48 主干 + 1 个 MTP 块**(`geometry.hpp:25` 注释:"an in-file MTP block is counted ...";
+`:60` 有专门的 `n_mtp_layers`)。⇒ 第 48 层被当成"主干第 49 层"去套交替规则 ⇒ 必然不匹配。
+
+**修法(一处)**:读 geometry 时,若文件里存在 `blk.<block_count-1>.nextn.*` 张量,
+则 `n_layers = block_count - 1`、`n_mtp_layers = 1`。
+`n_mtp_layers` 字段已经在 `geometry.hpp:60`,所以这是**赋值**而不是新增机制;
+`qwen35` 家族已经用它(`m.has_mtp = g.n_mtp_layers > 0`)。
+
+**⇒ 影响面**:只影响"文件内含 MTP 层"的 gguf(即业主新下的这两个);现有生产路径(Q4 包 + `--mtp <dir>`)
+的 `n_layers` 本就是 48,不受影响。**⇒ 修它是安全的。**
+
+**⇒ 修完后**:可以直接用 `--native mtp-...-BF16.gguf` 跑(§36 的尝试),得到 BF16 MTP 的接受率
+—— **第 ②段的核心问题就答了**,不需要造运行时包。
