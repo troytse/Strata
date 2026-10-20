@@ -97,7 +97,7 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *c2_gpu, *g1_raw, *qT, *kT, *vT, *oT, *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *wo_gpu, *fi_gpu, *c2_gpu, *g1_raw, *qT, *kT, *vT, *oT, *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
     hipMalloc(&hn_after_conv, (size_t) N * T * 4);
     hipMalloc(&qT, (size_t) NH * HD * T * 4); hipMalloc(&kT, (size_t) NKV * HD * T * 4); hipMalloc(&vT, (size_t) NKV * HD * T * 4); hipMalloc(&oT, (size_t) NH * HD * T * 4);
     hipMalloc(&q_pre, (size_t) NH * HD * T * 4); hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
@@ -105,7 +105,7 @@ int main() {
     // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
     for (auto** p : {&x, &hn, &tmp, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
     hipMalloc(&o, (size_t) NH * HD * T * 4);   // the attention output is n_head*hd wide, not n_embd
-    hipMalloc(&c2_gpu, (size_t) N * T * 4); hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&g1_raw, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
+    hipMalloc(&wo_gpu, (size_t) N * T * 4); hipMalloc(&fi_gpu, (size_t) N * T * 4); hipMalloc(&c2_gpu, (size_t) N * T * 4); hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&g1_raw, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
     hipMalloc(&dyn, (size_t) 640 * T * 4); hipMalloc(&dyn2, (size_t) 640 * T * 4);
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
     std::vector<float> xh((size_t) N * T); for (size_t i = 0; i < xh.size(); ++i) xh[i] = (float) ((int) (i % 17) - 8) * 0.0625f;
@@ -135,8 +135,10 @@ int main() {
     hipMemcpy(o_attn, o, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
     k_tr_back<<<(NH * HD * T + 255) / 256, 256>>>(o, oT, NH * HD, T);   // and back for the output projection
     mm(cur, aU(W_o), oT, NH * HD, N, T);
+    hipMemcpy(wo_gpu, cur, (size_t) N * T * 4, hipMemcpyDeviceToDevice);   // the output projection, before the post-attn conv
     dconv(tmp, cur, dyn, aU(base_a), N, T, 1); hipMemcpy(cur, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     k_add<<<(N * T + 255) / 256, 256>>>(fi, cur, x, N * T);
+    hipMemcpy(fi_gpu, fi, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     rms(hn2, fi, aU(W_fn), N, T);
     mm(dyn2, aU(W_cp_f), hn2, N, 640, T);
     dconv(tmp2, hn2, dyn2, aU(base_f), N, T, 0); hipMemcpy(hn2, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
@@ -230,8 +232,15 @@ int main() {
     for (int c = 0; c < N; ++c) for (int p = 0; p < T; ++p) {
         double a = 0; for (int i = 0; i < NH * HD; ++i) a += W_o_f[(size_t) i * N + c] * (double) go[(size_t) p * (NH * HD) + i];
         wo[(size_t) c * T + p] = a; }
+    // the layer applies the POST-attention conv (side 1) to the wo output before the residual; the reference must too
+    std::vector<double> wo_conv((size_t) N * T);
+    for (int p = 0; p < T; ++p) for (int c = 0; c < N; ++c) { const int g = c / 16; double a = 0;
+        for (int t = 0; t < 2; ++t) { const int src = p - t;
+            const double w = dyn_f[(size_t) (g * 4 + t * 2 + 1) * T + p] + base_a_f[(size_t) 1 * N * 2 + (size_t) c * 2 + t];
+            a += w * (src >= 0 ? wo[(size_t) c * T + src] : 0.0); }
+        wo_conv[(size_t) c * T + p] = a; }
     std::vector<double> fi_f((size_t) N * T);
-    for (size_t i = 0; i < fi_f.size(); ++i) fi_f[i] = wo[i] + ref_x[i];
+    for (size_t i = 0; i < fi_f.size(); ++i) fi_f[i] = wo_conv[i] + ref_x[i];
     std::vector<double> hn2_f((size_t) N * T);
     for (int p = 0; p < T; ++p) { double ss = 0; for (int i = 0; i < N; ++i) ss += fi_f[(size_t) i * T + p] * fi_f[(size_t) i * T + p];
         const double r = 1.0 / std::sqrt(ss / N + 1e-6); for (int i = 0; i < N; ++i) hn2_f[(size_t) i * T + p] = fi_f[(size_t) i * T + p] * r * W_fn_f[i]; }
@@ -272,6 +281,17 @@ int main() {
       for (size_t i = 0; i < c2g.size(); ++i) { const double dd = std::fabs(c2_f[i] - (double) c2g[i]);
           if (dd > 1e-3 * (std::fabs(c2_f[i]) > 1.0 ? std::fabs(c2_f[i]) : 1.0)) ++cbad; if (dd > cworst) cworst = dd; }
       printf("  stage 4b (ffn pre-gate conv): differ %d / %zu  worst %.4g\n", cbad, c2g.size(), cworst);
+      std::vector<float> wg((size_t) N * T), fg((size_t) N * T);
+      hipMemcpy(wg.data(), wo_gpu, wg.size() * 4, hipMemcpyDeviceToHost);
+      hipMemcpy(fg.data(), fi_gpu, fg.size() * 4, hipMemcpyDeviceToHost);
+      int wbad = 0, ibad = 0; double wworst = 0, iworst = 0;
+      for (size_t i = 0; i < wg.size(); ++i) { const double dd = std::fabs(wo[i] - (double) wg[i]);
+          if (dd > 1e-3 * (std::fabs(wo[i]) > 1.0 ? std::fabs(wo[i]) : 1.0)) ++wbad; if (dd > wworst) wworst = dd; }
+      for (size_t i = 0; i < fg.size(); ++i) { const double dd = std::fabs(fi_f[i] - (double) fg[i]);
+          if (dd > 1e-3 * (std::fabs(fi_f[i]) > 1.0 ? std::fabs(fi_f[i]) : 1.0)) ++ibad; if (dd > iworst) iworst = dd; }
+      printf("  stage 4c (wo projection): differ %d / %zu  worst %.4g\n", wbad, wg.size(), wworst);
+      printf("  stage 4d (ffn input = post-conv + x): differ %d / %zu  worst %.4g\n", ibad, fg.size(), iworst);
+
 
     printf("  assembly stage 4 (ffn half + both residuals): differ %d / %zu  worst %.4g\n", fbad, gout.size(), fworst);
     bad += fbad;
