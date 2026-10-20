@@ -192,3 +192,28 @@ rank = 256 把 248320 维的嵌入压到 256 ⇒ **一次 matmul 就能算**，�
 第 3 步不再是"写一个前向"，而是三小块：①`gate = selector_hiddenᵀ × embd`（1 个 matmul）；
 ②`score = successorᵀ × (predecessor ⊙ gate)`（2 次查表 + 1 个 matmul）；③`+unary` 后取 argmax。
 **⇒ 单测可以用随机权重 + 手工算一遍对照，不需要真实数据。**
+
+## 13. conv 的确切公式（读自参照实现 `ROCmFPX/src/models/dflash.cpp:405-450`）
+
+**结论：这是"动态权重的深度卷积"（depthwise conv），不是普通卷积。**
+
+```
+n_groups = n_embd / conv_group_size = 2560 / 16 = 160
+conv_proj [n_embd=2560, 640]  ⇒ 640 = n_groups(160) × kernel(2) × sides(2)
+每侧 side ∈ {0, 1}：
+  coeffs      = conv_proj 输出 reshape [160, 2, 2, n_tokens] 后取 [.., side]
+  coeff_all   = coeffs 沿组广播到 group_size=16 → [16, 160, 2, n_tokens]
+  base_side   = conv_base[16, 160, 2]（该侧）
+  weight_all  = coeff_all + base_side                      ← 动态系数 + 静态基
+  result     += weight_all[tap] ⊙ blocks[pos - tap]        ← 在块内位置上 k=2 深度卷积
+```
+
+**⇒ 关键点**
+1. **`conv_base` 是 `[n_embd, kernel, 2]` = `[2560, 2, 2]`**，按 `[group_size, n_groups, kernel]` 重排后与动态系数**相加**；
+2. **滤波器是动态的**（由 `conv_proj` 从当前隐状态算出）⇒ 这层不是固定卷积，是"输入相关的卷积"；
+3. **两侧（sides）**分别卷积后（推测）相加或拼接 —— 参照实现在 `side ∈ {0,1}` 上循环，具体合并方式需读 450 行之后；
+4. 卷积方向是**块内位置维**（block_size = 8），不是通道维 ⇒ 每个通道独立、只跨位置。
+
+**⇒ 第 4 步实现顺序**：① `conv_proj` 的 matmul（2560→640）；② reshape/广播成动态滤波器；
+③ 加 `conv_base`；④ 跨 8 个位置做 k=2；⑤ 两侧合并（待读 450+ 确认）。
+**⇒ 单测仍用随机权重 + CPU 参考，T = block_size = 8。**
