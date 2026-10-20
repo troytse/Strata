@@ -13383,6 +13383,31 @@ same work to the WMMA path rather than removing it.
 **What this changes**: the 838 ms is the f16 dense GEMM segment that S23 does not cover.  Closing it means widening S23's coverage
 (the same conclusion 8i166 reached from the other direction), not batching BF16 projections.
 
+### 8i185. Decode is 19,310 tiny T=1 GEMMs a token, and S23's T>=64 guard sends every one to hipBLASLt
+
+8i184 showed the hipBLASLt calls are f16 dense GEMMs that S23 declines.  Instrumenting S23's *early* guard (`T >= 64, N >= 512,
+K % 32 == 0`, which returned silently before the decline print) names them:
+
+```
+1755  T=1 N=2560 K=640      1755  T=1 N=1280 K=2560
+ 900  T=2 N=2560 K=640       900  T=2 N=1280 K=2560
+ 655  T=3 ...                486  T=5 ...
+total 19,310 rejections in one 1K-prompt run
+```
+
+**Every one is a decode-step shape** - T=1 for the token step, 2/3/5 for the MTP draft's verify windows.  S23's tile needs 64 rows, so
+**the whole decode dense path goes to hipBLASLt**, and it does so **19,310 times a step** (~400 a layer).
+
+**That is the structure of decode**: each call is (T=1, N=2560, K=640) = 1.6 M MAC, i.e. ~0.33 us of work at 10 TFLOP/s, against
+~0.6 us of launch cost - **launch-dominated, not compute- or bandwidth-dominated**.  It also explains why the dense-Q4_K pack's byte
+reduction showed up so strongly in decode: the only thing that mattered there was making each of those tiny calls cheaper.
+
+**The lever this exposes**: batch the per-layer projections so one call covers what currently takes ~400.  A 50x cut in launches
+would attack the dominant cost of a decode step, and unlike the prefill work it is not bounded by any measured floor.
+
+**What it does not change**: the prefill (T >= 1024) is untouched by this, because there S23 already takes the shapes - which is why
+the 1K prefill's hipBLASLt time (838.6 ms in the trace) was decode steps, not prompt rows.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 

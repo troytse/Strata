@@ -680,7 +680,12 @@ bool strata_pf_gemm_f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t 
 
 bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
                            int64_t N, int64_t K, int64_t ldy, float beta, void* stream) {
-    if (!X || !W || !Y || T < 64 || N < 512 || K % pfg::BK != 0 || K < pfg::BK) return false;
+    if (!X || !W || !Y || T < 64 || N < 512 || K % pfg::BK != 0 || K < pfg::BK) {
+        static const bool d = [] { const char* v = std::getenv("STRATA_PF_GEMM_DEBUG"); return v && v[0] != '0'; }();
+        if (d) std::fprintf(stderr, "s23 guard: T=%lld N=%lld K=%lld (needs T>=64, N>=512, K%%32==0)\n",
+                            (long long) T, (long long) N, (long long) K);
+        return false;
+    }
     if (beta != 0.0f && beta != 1.0f) return false;
     if (ldy <= 0) ldy = N;
     if (ldx < K || ldw < K || ldx % 8 != 0 || ldw % 8 != 0 || ldx > (1LL << 30) || ldw > (1LL << 30)) return false;
