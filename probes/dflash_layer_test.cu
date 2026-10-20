@@ -95,9 +95,9 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *q_pre, *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
     hipMalloc(&hn_after_conv, (size_t) N * T * 4);
-    hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
+    hipMalloc(&q_pre, (size_t) NH * HD * T * 4); hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
     // g1/u1 hold the gate/up projections, which are n_ff wide - they need their own size, not N.  Allocating them at N*T and
     // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
     for (auto** p : {&x, &hn, &tmp, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
@@ -117,6 +117,7 @@ int main() {
     dconv(tmp, hn, dyn, aU(base_a), N, T, 0);  hipMemcpy(hn, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     hipMemcpy(hn_after_conv, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     mm(q, aU(W_q), hn, N, NH * HD, T); mm(k, aU(W_k), hn, N, NKV * HD, T); mm(v, aU(W_v), hn, N, NKV * HD, T);
+    hipMemcpy(q_pre, q, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);   // the raw wq output, before any norm or rope
     rms_head(q, aU(W_qn), NH, HD, T); rms_head(k, aU(W_kn), NKV, HD, T);
     k_rope<<<dim3(T, NH), 128>>>(q, k, NH, NKV, HD, T, 10000.0f, 128);   // n_rot defaults to the head length
     if (hipError_t e = hipGetLastError()) { printf("  rope launch: %s\n", hipGetErrorString(e)); return 9; }
@@ -202,6 +203,14 @@ int main() {
         for (int d = 0; d < HD; ++d) { double a = 0; for (int kp = 0; kp < T; ++kp) a += sc[kp] / sum * vf[((size_t) kp * NKV + kv) * HD + d];
             const size_t i = ((size_t) p * NH + h) * HD + d; const double dd = std::fabs(a - (double) go[i]);
             if (dd > 1e-3 * (std::fabs(a) > 1.0 ? std::fabs(a) : 1.0)) ++obad; if (dd > oworst) oworst = dd; } }
+    std::vector<float> gpre((size_t) NH * HD * T); hipMemcpy(gpre.data(), q_pre, gpre.size() * 4, hipMemcpyDeviceToHost);
+    int pbad = 0; double pworst = 0;
+    for (int h = 0; h < NH; ++h) for (int p = 0; p < T; ++p) for (int d = 0; d < HD; ++d) {
+        const size_t i = ((size_t) p * NH + h) * HD + d;
+        double a = 0; for (int k2 = 0; k2 < N; ++k2) a += W_q_f[(size_t) k2 * (NH * HD) + h * HD + d] * conv_f[(size_t) k2 * T + p];
+        const double dd = std::fabs(a - (double) gpre[i]);
+        if (dd > 1e-3 * (std::fabs(a) > 1.0 ? std::fabs(a) : 1.0)) ++pbad; if (dd > pworst) pworst = dd; }
+    printf("  stage 3a (q before norm/rope): differ %d / %zu  worst %.4g\n", pbad, gpre.size(), pworst);
     printf("  assembly stage 3 (attention out, nrot=128): differ %d / %zu  worst %.4g\n", obad, go.size(), oworst);
     bad += obad;
 
