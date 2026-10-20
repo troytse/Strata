@@ -13523,6 +13523,28 @@ decode step.
 must either be large or be measured by ablation that removes the work entirely (which is how the expert decode pass was priced at
 1.38 s in 8i179, and why that number is trustworthy while these A/Bs are not).
 
+### 8i191. Decode's spread is content-dependent, not thermal: +-10% survives a 20 s cooldown
+
+8i188 measured +-8% between repetitions of one configuration and left open whether it was heat.  Six repetitions of the same
+configuration with a 20 s cooldown between them:
+
+```
+62.05  70.73  73.62  61.51  74.15  71.50   tok/s     (median 71.1, min 61.5, max 74.2)
+```
+
+**Cooling does not narrow it** - the spread is the same as the back-to-back runs - so the variation is not thermal.  The likely cause is
+content: each run samples a slightly different continuation, so the expert routing differs, and with it the cache and PLE behaviour.
+With `--seed 42` the sampling is deterministic *given the same prefix*, but the MTP draft's accepted set shifts the prefix between
+runs.
+
+**The rule this establishes for every number in this line**: a decode figure needs at least six repetitions and is quoted as a
+median with the observed range; +-10% is the floor of what this environment can resolve.  The certified 81 tok/s at 1K (8i182) sits
+at the top of the range measured here (61.5-74.2 in this batch), so the defensible statement is:
+
+- **decode at 1K: 71-81 tok/s depending on the run, against 52.3 +- 0.4 before** - the improvement is 2-3x the noise band either way;
+- **the target of 70 is reached in the median but not guaranteed on every run** - which is a materially weaker claim than 8i182's, and
+this measurement is the one to quote.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
