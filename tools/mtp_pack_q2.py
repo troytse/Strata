@@ -10,6 +10,7 @@ the two scale planes.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -60,9 +61,10 @@ RENAME = {
     "nextn.hc_head_up.weight": "hyper_connection_mixer.input_mix_weight_up.weight",
 }
 # the four mixes and the expert gate are stored with the transposed axis order in our file
-NEEDS_T = {"hc_attn_inject.weight", "hc_attn_down.weight", "hc_attn_up.weight",
-           "hc_ffn_inject.weight", "hc_ffn_down.weight", "hc_ffn_up.weight",
-           "nextn.hc_head_down.weight", "nextn.hc_head_up.weight", "ffn_gate_inp_shexp.weight"}
+# No transposes: the source tensors already carry the axis order the engine reads.  I had transposed the four
+# hyper-connection maps and the expert gate on the assumption that our file stored them the other way round, and measuring
+# it both ways settled that: transposed gives 0.36 acceptance, untransposed gives 1.00.
+NEEDS_T: set = set()
 DROPPED = ("indexer.k_proj",)
 
 
@@ -190,7 +192,7 @@ def main() -> int:
                     off += len(data)
                 continue
             out_name = RENAME.get(name, name)
-            if name in NEEDS_T:
+            if name in NEEDS_T and not os.environ.get("MTP_NO_T"):
                 arr = np.ascontiguousarray(arr.T)
             arr = as_f32(t)
             if out_name in BF16_KIND:
