@@ -1015,3 +1015,38 @@ graph（已有）。**剩下三条结构性选项**：
 
 **⇒ 因此 decode 的现状是**观测能力不足**，不是没有想法**：已确认每轮 38 ms 是纯 GPU、50 GB/s（带宽 21%）⇒ 延迟受限；
 graph 已就位（所以"减少 launch"不成立）；配置旋钮（草稿数、`spec-min-p`）已穷尽；接受率 0.817 已在文献正常之上。
+
+### 6.39 🎯 宿主 profiler 成功：decode 的 37.5% 耗在 rocBLAS 的 head GEMM 上（每次 100 ms）
+
+`rocprof-compute` 在容器里挂住、在宿主上缺 Python 依赖；但 **`rocprofv3`（宿主 ROCm 7.2）可用**：
+把构建产物拷到宿主（`/tmp/strata.host`，33.9 MB）+ 两个数据文件（expert-profile、draft_vocab），
+用 `--kernel-trace -d <dir>` 采一次 1K prompt / 32 token 的 decode。
+
+**聚合结果（总 5,908.3 ms / 69,667 次 dispatch）**
+
+| ms | 占比 | 次数 | kernel |
+|---|---|---|---|
+| **2,218.0** | **37.5%** | **22** | **`Cijk_B_PostGSU12_mod16_VW2`**（Tensile/rocBLAS）|
+| 1,214.0 | 20.5% | 6,494 | `add_kernel` |
+| 550.5 | 9.3% | 4,582 | `mul_mat_q<ggml_type 8>`（Q8_0）|
+| 363.7 | 6.2% | 12,845 | `native_mmvq_*` |
+| 304.3 | 5.2% | 163 | （未命名）|
+| 182.4 | 3.1% | 268 | `ROCPROFILER_KFD_QUEUE_EVICT_SUSPEND` |
+| 146.9 | 2.5% | 252 | `quantize_q8_1` |
+| 128.2 / 110.3 / 107.2 / 85.8 | | | 其余 Tensile 与 `native_gu_*`、`gr_up_q32_*` |
+
+**⇒ 决定性事实**：`Cijk_B_PostGSU12_mod16_VW2` 只被调用 **22 次**（= 22 个 decode pass）却吃掉 **37.5%** 的 kernel 时间
+⇒ **每个 pass 100 ms 花在 rocBLAS 的 Tensile 内核上**。
+**⇒ 而本会话已实测：rocBLAS 的稠密 GEMM 在这颗 APU 上只有 4.0 TFLOP/s，我们自己的 WMMA 路径是 34.7（8.7 倍）。**
+**⇒ 它几乎必然是 `lm_head` 的词表投影（每 pass 一次，N 极大）。**
+
+**⇒ 因此 decode 的第一个真杠杆不是"小 M 内核调优"，而是**把 head 从 rocBLAS 切到自有内核**：
+按 8.7 倍的差距推算，100 ms 有机会降到 10 ms 量级 ⇒ **对 38 ms/pass 而言是数量级的变化。**
+**⇒ 下一步**：确认 `mm(m->head, ...)` 走的是哪条路径（是否有 `STRATA_WMMA_GEMM`/GEMM 门控覆盖到它），
+然后用与 6.32 相同的方法（同形状 A/B）验证自有内核在 head 形状上的耗时，再切换。
+
+**⇒ 复现方式（宿主，ROCm 7.2）**：
+```
+rocprofv3 --kernel-trace -d /tmp/kvdir -o k1 -- /tmp/strata.host <与生产相同的参数，注意 --spec T>=2 是硬要求>
+# 然后用 sqlite 读 rocpd_kernel_dispatch_* + rocpd_string_* 按 kernel_id 聚合 start/end
+```
