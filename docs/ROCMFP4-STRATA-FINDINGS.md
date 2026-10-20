@@ -13285,6 +13285,33 @@ The `continue` for 64-row tiles inside an earlier item's TR rows (`(row0 - tb.of
 **Expected: 270 GB -> 68 GB of weight traffic, i.e. 1.38 s -> ~0.35 s, about 1 s off the 19K prefill (1,238 -> ~1,330 tok/s), and the
 same path serves short prompts.**  Needs `native_expert_parity --synthetic`, both lengths, and a byte-identical greedy output.
 
+### 8i181. The feature-block-outer reorder: slower, reverted - L2 was already absorbing the repeat reads
+
+8i180 predicted the expert decode pass's 1.38 s would drop by re-reading each expert's weights once instead of four times, and the
+cheapest version of that idea is a work-index swap (feature block outer, tile inner) with no other change:
+
+```cpp
+const int2 tl = tb.tiles[t0 + w % n_tiles];        // was: t0 + w / NFB
+const int fb = (w / n_tiles) % NFB;                // was: w % NFB
+```
+
+It built, `native_expert_parity --synthetic` passed with **0 failures**, and it measured **worse**:
+
+| | 19K prefill |
+| --- | --- |
+| baseline | 15,347.6 ms |
+| feature-block-outer | **16,011.8 / 15,933.6 ms (+4%)** |
+
+**So the reorder buys nothing, and that tells us something about where the 1.38 s is**: if the four passes over one expert's weights
+were each a DRAM read, making them adjacent would have helped; it did not, so **those repeat reads were already being served by L2**
+(the expert blob for one work item is ~2.75 MB / NFB, well inside it).  The cost is therefore the decode's own ALU/LDS work per
+work item, not the traffic - which is what 8i179 originally said and 8i180 over-corrected.
+
+**Reverted** (`moe_fused_iq.cu` back at HEAD, rebuilt, md5 `558e2744934588d5997e6dd79d83fd57`).  The remaining route for that 1.38 s
+is the one AGENTS §5.9 describes - fewer instructions per decoded value in `convert<WT>` (a table load instead of the per-word shift
+and mask) - and the Q4_K path there is already two instructions per four values, so the headroom is in the LDS stores and the
+scale/min extraction rather than in the nibble split.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
