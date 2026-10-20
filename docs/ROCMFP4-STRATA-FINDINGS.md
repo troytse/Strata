@@ -13408,6 +13408,23 @@ would attack the dominant cost of a decode step, and unlike the prefill work it 
 **What it does not change**: the prefill (T >= 1024) is untouched by this, because there S23 already takes the shapes - which is why
 the 1K prefill's hipBLASLt time (838.6 ms in the trace) was decode steps, not prompt rows.
 
+### 8i186. The decode-step rejects are the shared-expert FFN shapes; the caller is per-layer and not yet named
+
+Following 8i185's shape list, the pack's index identifies the (N=2560, K=640) shape as **`ffn_gate_shexp` / `ffn_up_shexp`** - the
+shared expert's up/gate, one of each a layer.  The `hc_*` family is ruled out: `hc_attn_up` and `hc_ffn_up` are **320 x 10240**, not
+what the guard reported.
+
+**What is established**: a decode step issues **1,755** calls of (T=1, N=2560, K=640) and **1,755** of (T=1, N=1280, K=2560), plus
+their T=2/3/5 MTP variants, i.e. **19,310 S23-rejected calls a step, ~36 a layer for the 2560x640 shape**.
+
+**What is not**: which tensor the (1280, 2560) shape belongs to - no `blk.*` tensor in the index has it - and **why the 2560x640
+shape is issued ~36 times a layer when there is one shared expert a layer**.  Naming the caller needs a tensor name at the
+`Gemm::f16` boundary, which it does not receive today; that is the next instrumentation step, and until it is done this stays a
+count rather than a lever.
+
+**What does not change from 8i185**: the decode dense path is launch-dominated (0.33 us of work against ~0.6 us of launch a call),
+which is why the dense-Q4_K byte reduction showed up so strongly there, and why batching those calls is the remaining decoder lever.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
