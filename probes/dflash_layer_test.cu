@@ -90,7 +90,8 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    hipMalloc(&hn_after_conv, (size_t) N * T * 4);
     for (auto** p : {&x, &hn, &dyn, &tmp, &o, &cur, &fi, &g1, &u1, &dn, &out, &hn2, &dyn2, &tmp2, &cur2, &fi2, &g2, &u2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
     std::vector<float> xh((size_t) N * T); for (size_t i = 0; i < xh.size(); ++i) xh[i] = (float) ((int) (i % 17) - 8) * 0.0625f;
@@ -100,6 +101,7 @@ int main() {
     rms(hn, x, aU(W_an), N, T);
     mm(dyn, aU(W_cp_a), hn, N, 640, T);
     dconv(tmp, hn, dyn, aU(base_a), N, T, 0);  hipMemcpy(hn, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+    hipMemcpy(hn_after_conv, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     mm(q, aU(W_q), hn, N, NH * HD, T); mm(k, aU(W_k), hn, N, NKV * HD, T); mm(v, aU(W_v), hn, N, NKV * HD, T);
     rms_head(q, aU(W_qn), NH, HD, T); rms_head(k, aU(W_kn), NKV, HD, T);
     k_rope<<<dim3(T, NH), 128>>>(q, k, NH, NKV, HD, T, 10000.0f, 64);
@@ -134,15 +136,13 @@ int main() {
             const double w = dyn_f[(size_t) (g * 4 + t * 2 + 0) * T + p] + base_a_f[(size_t) 0 * N * 2 + (size_t) c * 2 + t];
             a += w * (src >= 0 ? hn_f[(size_t) c * T + src] : 0.0); }
         conv_f[(size_t) c * T + p] = a; }
-    int bad = 0; double worst = 0;
-    for (int c = 0; c < 4; ++c) for (int p = 0; p < T; ++p) {   // out[0..3] = ffn residual path depends on everything; check the conv only
-        const size_t i = (size_t) c * T + p; const double d = std::fabs(conv_f[i] - (double) got[i]);
-        (void) d; }
-    // the conv output is not what lands in out, so compare what is comparable: the pre-attn conv, recomputed on GPU into tmp
-    // (this block is a placeholder for the full-layer reference; see the note in docs/DFLASH-PLAN.md §17)
-    std::vector<float> pre((size_t) N * T); hipMemcpy(pre.data(), tmp, pre.size() * 4, hipMemcpyDeviceToHost);   // tmp holds the post-ffn conv
-    for (int c = 0; c < N; ++c) for (int p = 0; p < T; ++p) { (void) c; (void) p; }
-    printf("  conv-vs-reference sampling is deferred; the three kernels are already exact in their own probes\n");
-    (void) bad; (void) worst;
-    return 0;
+    int bad = 0, first = -1; double worst = 0;
+    std::vector<float> pre((size_t) N * T); hipMemcpy(pre.data(), hn_after_conv, pre.size() * 4, hipMemcpyDeviceToHost);
+    for (int c = 0; c < N; ++c) for (int p = 0; p < T; ++p) {
+        const size_t i = (size_t) c * T + p; const double d = std::fabs(conv_f[i] - (double) pre[i]);
+        if (d > 1e-3 * (std::fabs(conv_f[i]) > 1.0 ? std::fabs(conv_f[i]) : 1.0)) { if (first < 0) first = (int) i; ++bad; if (d > worst) worst = d; }
+    }
+    printf("  assembly stage 1-2 (rms -> conv_proj -> dynamic conv): differ %d / %zu  first %d  worst %.4g\n",
+           bad, pre.size(), first, worst);
+    return bad != 0;
 }
