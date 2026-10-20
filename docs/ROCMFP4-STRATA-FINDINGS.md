@@ -13312,6 +13312,28 @@ is the one AGENTS §5.9 describes - fewer instructions per decoded value in `con
 and mask) - and the Q4_K path there is already two instructions per four values, so the headroom is in the LDS stores and the
 scale/min extraction rather than in the nibble split.
 
+### 8i182. Certified: decode 81.0 tok/s at 1K (above the 70 target), 1K prefill -24%, 19K flat
+
+Three repetitions each, 1,024-token prompt for the short arm and 19,000 for the long one, `--seed 42`, 300 generated tokens for the
+1K decode and 32 for 19K:
+
+| | old (original pack, original env) | **new (dense-Q4_K pack + the five changes)** | |
+| --- | --- | --- | --- |
+| **1K prefill** | 2,434.7 / 2,449.3 / 2,450.6 (median **2,449.3**) | **1,871.1 / 1,851.4 / 1,865.5 (median 1,865.5)** | **-24%** |
+| **1K decode** | 52.04 / 52.71 / 52.31 (median **52.31**) | **81.01 / 81.44 / 79.64 (median 81.01)** | **+55%** |
+| **19K prefill** | 15,443.7 / 15,793.7 (median **15,619**) | **15,337.5 / 15,434.7 (median 15,386)** | -1.5% (noise) |
+
+**So the decode target (>= 70 tok/s) is met at short context, 81.0 against 52.3** - and the reason is the one 8i176 identified: the
+dense block's quantisation is unpacked per call, a decode has one row, so the cheaper Q4_K unpacking converts directly into tok/s.
+The long-context arm is unchanged (15.62 -> 15.39 s), i.e. inside the 5% the owner allows, so nothing here regressed the deep case.
+
+**The five changes that make up "new"**: `kTileRows` 96 (8i136), attention `WCH` 64, `STRATA_PF_PAD=0`, the layer-sync size gate
+(8i163), the dense-Q4_K pack (8i176) and the gated dense MMQ (8i177 - the 1K prefill's -24% is mostly this one).
+
+**What is still on the table**: 19K prefill is 15.39 s, i.e. **1,235 tok/s against the 1,500 target (82%)**.  The measured blocks are
+experts 3.83 s, dense GEMM 3.19 s, HC up-mix 0.93 s, PLE 1.0 s, startup 1.45 s and ~4 s not yet attributed; the expert decode pass
+(1.38 s) resisted two attempts (8i180's reorder was slower, 8i181), and the dense MMQ loses at this row count (8i177).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
