@@ -13103,6 +13103,24 @@ quantiser or a hand-written one; that is the only remaining route and it is a to
 
 Artifacts removed (disk back to 713 G).
 
+### 8i173. gguf-py can only quantise the generic formats - the engine's fast-path types are decode-only there
+
+`gguf-py` defines classes for `Q4_0_ROCMI4`, `Q5_0_ROCMFPX`, `Q6_0_ROCMFPX`, `Q7_0_ROCMFPX` and `Q8_0_ROCMFPX` alongside Q2_K..Q8_0,
+which looked like the answer to 8i172 (the engine's own formats have both the fast kernels and the scaling).  It is not: those
+classes exist for **dequantisation only** - asking `dense_requant.py` for `--target Q4_0_ROCMI4` raises `NotImplementedError` from
+`quantize_blocks`, exactly as `Q4_K` did.
+
+**So the set gguf-py can actually produce is Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 (plus F32/F16/BF16).**  Of those:
+- **Q4_0** was measured: 61.64 tok/s but a repeating loop (8i171), and on a subset 45.33 with the same loop (8i172) - closed.
+- **Q4_1** (scale *and* minimum, same 4.5 bpw) is the obvious remaining candidate, and it is blocked only by `iq_pack.py`, which
+  reports `blk.0.attn_gate.weight: this pack holds the tensor only in its GGUF form` - i.e. it needs the same "this type is served
+  from the GGUF" teaching that Q4_0 needed in 8i138.  **That is a small, well-defined change and it is the next step.**
+- **Q5_0/Q5_1** (5.5 bpw) would save only ~0.55 GiB a token but go through the generic kernel path, which 8i142 and 8i172 both
+  show is slower per byte than Q6_K.
+
+**Net**: the dense-only route is not closed, but it cannot be finished with a flag - it needs either `iq_pack.py` to learn Q4_1, or
+llama.cpp's quantiser for the K-quants.  The byte arithmetic (+18.5% measured at 4.5 bpw) still stands behind it.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
