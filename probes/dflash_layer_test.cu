@@ -90,9 +90,14 @@ int main() {
     auto base_a = mk((size_t) 2 * N * 2, 14), base_f = mk((size_t) 2 * N * 2, 15);
     auto up = [](const std::vector<unsigned short>& v) { unsigned short* d; hipMalloc(&d, v.size() * 2); hipMemcpy(d, v.data(), v.size() * 2, hipMemcpyHostToDevice); return d; };
     // device buffers
-    float *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
+    float *q_rope, *o_attn, *hn_after_conv, *x, *hn, *dyn, *tmp, *q, *k, *v, *o, *cur, *fi, *g1, *u1, *dn, *out, *hn2, *dyn2, *tmp2, *cur2, *fi2, *g2, *u2, *dn2, *out2;
     hipMalloc(&hn_after_conv, (size_t) N * T * 4);
-    for (auto** p : {&x, &hn, &dyn, &tmp, &o, &cur, &fi, &g1, &u1, &dn, &out, &hn2, &dyn2, &tmp2, &cur2, &fi2, &g2, &u2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
+    hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
+    // g1/u1 hold the gate/up projections, which are n_ff wide - they need their own size, not N.  Allocating them at N*T and
+    // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
+    for (auto** p : {&x, &hn, &tmp, &o, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
+    hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
+    hipMalloc(&dyn, (size_t) 640 * T * 4); hipMalloc(&dyn2, (size_t) 640 * T * 4);
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
     std::vector<float> xh((size_t) N * T); for (size_t i = 0; i < xh.size(); ++i) xh[i] = (float) ((int) (i % 17) - 8) * 0.0625f;
     hipMemcpy(x, xh.data(), xh.size() * 4, hipMemcpyHostToDevice);
@@ -107,8 +112,12 @@ int main() {
     hipMemcpy(hn_after_conv, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     mm(q, aU(W_q), hn, N, NH * HD, T); mm(k, aU(W_k), hn, N, NKV * HD, T); mm(v, aU(W_v), hn, N, NKV * HD, T);
     rms_head(q, aU(W_qn), NH, HD, T); rms_head(k, aU(W_kn), NKV, HD, T);
-    k_rope<<<dim3(T, NH), 128>>>(q, k, NH, NKV, HD, T, 10000.0f, 64);
+    k_rope<<<dim3(T, NH), 128>>>(q, k, NH, NKV, HD, T, 10000.0f, 128);   // n_rot defaults to the head length
+    if (hipError_t e = hipGetLastError()) { printf("  rope launch: %s\n", hipGetErrorString(e)); return 9; }
+    hipMemcpy(q_rope, q, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
     k_attn<<<NH, 128, T * 4>>>(q, k, v, o, T, NH, NKV, HD);
+    if (hipError_t e = hipGetLastError()) { printf("  attn launch: %s\n", hipGetErrorString(e)); return 9; }
+    hipMemcpy(o_attn, o, (size_t) NH * HD * T * 4, hipMemcpyDeviceToDevice);
     mm(cur, aU(W_o), o, NH * HD, N, T);
     dconv(tmp, cur, dyn, aU(base_a), N, T, 1); hipMemcpy(cur, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     k_add<<<(N * T + 255) / 256, 256>>>(fi, cur, x, N * T);
@@ -147,5 +156,47 @@ int main() {
     }
     printf("  assembly stage 1-2 (rms -> conv_proj -> dynamic conv): differ %d / %zu  first %d  worst %.4g\n",
            bad, pre.size(), first, worst);
+
+    // ---- attention stage, reference against the same conv output ----
+    auto W_v_f = cvt(W_v), W_qn_f = cvt(W_qn), W_kn_f = cvt(W_kn), W_q_f = cvt(W_q), W_k_f = cvt(W_k);
+    std::vector<double> qf((size_t) NH * HD * T), kf((size_t) NKV * HD * T), vf((size_t) NKV * HD * T);
+    for (int h = 0; h < NH; ++h) for (int p = 0; p < T; ++p) for (int d = 0; d < HD; ++d) {
+        double a = 0; for (int i = 0; i < N; ++i) a += W_q_f[(size_t) i * (NH * HD) + h * HD + d] * conv_f[(size_t) i * T + p];
+        qf[((size_t) p * NH + h) * HD + d] = a; }
+    for (int h = 0; h < NKV; ++h) for (int p = 0; p < T; ++p) for (int d = 0; d < HD; ++d) {
+        double ak = 0, av = 0;
+        for (int i = 0; i < N; ++i) { ak += W_k_f[(size_t) i * (NKV * HD) + h * HD + d] * conv_f[(size_t) i * T + p];
+                                      av += W_v_f[(size_t) i * (NKV * HD) + h * HD + d] * conv_f[(size_t) i * T + p]; }
+        kf[((size_t) p * NKV + h) * HD + d] = ak; vf[((size_t) p * NKV + h) * HD + d] = av; }
+    for (int p = 0; p < T; ++p) {
+        for (int h = 0; h < NH; ++h) { double ss = 0; for (int d = 0; d < HD; ++d) ss += qf[((size_t) p * NH + h) * HD + d] * qf[((size_t) p * NH + h) * HD + d];
+            const double r = 1.0 / std::sqrt(ss / HD + 1e-6); for (int d = 0; d < HD; ++d) qf[((size_t) p * NH + h) * HD + d] *= r * W_qn_f[d]; }
+        for (int h = 0; h < NKV; ++h) { double ss = 0; for (int d = 0; d < HD; ++d) ss += kf[((size_t) p * NKV + h) * HD + d] * kf[((size_t) p * NKV + h) * HD + d];
+            const double r = 1.0 / std::sqrt(ss / HD + 1e-6); for (int d = 0; d < HD; ++d) kf[((size_t) p * NKV + h) * HD + d] *= r * W_kn_f[d]; }
+    }
+    const int nrot = 128, rhalf = nrot / 2;
+    for (int p = 0; p < T; ++p) {
+        for (int h = 0; h < NH; ++h) { double* e = &qf[((size_t) p * NH + h) * HD];
+            for (int d = 0; d < rhalf; ++d) { const double th = std::pow(10000.0, -2.0 * d / nrot), a = p * th, c = std::cos(a), sn = std::sin(a);
+                const double x0 = e[d], x1 = e[d + rhalf]; e[d] = x0 * c - x1 * sn; e[d + rhalf] = x0 * sn + x1 * c; } }
+        for (int h = 0; h < NKV; ++h) { double* e = &kf[((size_t) p * NKV + h) * HD];
+            for (int d = 0; d < rhalf; ++d) { const double th = std::pow(10000.0, -2.0 * d / nrot), a = p * th, c = std::cos(a), sn = std::sin(a);
+                const double x0 = e[d], x1 = e[d + rhalf]; e[d] = x0 * c - x1 * sn; e[d + rhalf] = x0 * sn + x1 * c; } }
+    }
+    std::vector<float> go((size_t) NH * HD * T); hipMemcpy(go.data(), o_attn, go.size() * 4, hipMemcpyDeviceToHost);
+    int obad = 0; double oworst = 0;
+    const int gq_h = NH / NKV;
+    for (int p = 0; p < T; ++p) for (int h = 0; h < NH; ++h) {
+        const int kv = h / gq_h;
+        std::vector<double> sc(T); double mx = -1e30;
+        for (int kp = 0; kp < T; ++kp) { double a = 0; for (int d = 0; d < HD; ++d) a += qf[((size_t) p * NH + h) * HD + d] * kf[((size_t) kp * NKV + kv) * HD + d];
+            a /= std::sqrt((double) HD); sc[kp] = a; if (a > mx) mx = a; }
+        double sum = 0; for (int kp = 0; kp < T; ++kp) { sc[kp] = std::exp(sc[kp] - mx); sum += sc[kp]; }
+        for (int d = 0; d < HD; ++d) { double a = 0; for (int kp = 0; kp < T; ++kp) a += sc[kp] / sum * vf[((size_t) kp * NKV + kv) * HD + d];
+            const size_t i = ((size_t) p * NH + h) * HD + d; const double dd = std::fabs(a - (double) go[i]);
+            if (dd > 1e-3 * (std::fabs(a) > 1.0 ? std::fabs(a) : 1.0)) ++obad; if (dd > oworst) oworst = dd; } }
+    printf("  assembly stage 3 (attention out, nrot=128): differ %d / %zu  worst %.4g\n", obad, go.size(), oworst);
+    bad += obad;
+
     return bad != 0;
 }
