@@ -775,11 +775,27 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     if (g.n_rot > g.head_dim || g.n_rot > g.idx_key_dim || g.n_rot % 2)
         return p + "rope.dimension_count = " + std::to_string(g.n_rot) + " is not an even slice of the head widths";
 
+    // A model file may carry its draft block after the trunk (blk.<block_count-1>.nextn.*).  The engine's layout is
+    // n_layers of trunk plus n_mtp_layers, so split it here: otherwise the draft layer is held to the attention
+    // interval like a trunk layer and its compress ratio is rejected.
+    if (g.n_mtp_layers == 0 && g.n_layers > 1) {
+        const std::string last = "blk." + std::to_string(g.n_layers - 1) + ".nextn.";
+        for (const auto& t : f.tensors()) {
+            if (t.name.compare(0, last.size(), last) == 0) {
+                g.n_mtp_layers = 1;
+                --g.n_layers;
+                break;
+            }
+        }
+    }
+
     // The layer split, twice over: the interval, and a ratio per layer that is non-zero (the indexer's pooling
     // block) exactly on the full-attention layers.
     if (const MetaValue* v = f.get(p + "attention.compress_ratios")) {
-        if (v->type != MetaType::ARRAY || v->count != (uint64_t) g.n_layers || v->items.size() != v->count)
-            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(g.n_layers) +
+        // the array may carry one entry for the draft block as well, after the trunk's
+        const uint64_t want = (uint64_t) (g.n_layers + g.n_mtp_layers);
+        if (v->type != MetaType::ARRAY || v->count != want || v->items.size() != v->count)
+            return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(want) +
                    " layers";
         int64_t block = 0;
         for (int64_t l = 0; l < g.n_layers; ++l) {

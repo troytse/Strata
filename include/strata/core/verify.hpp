@@ -34,6 +34,7 @@
 #include <chrono>
 #include <map>
 #include <cstdint>
+#include "strata/qwen35/dflash.hpp"
 #include <string>
 #include <vector>
 
@@ -104,6 +105,18 @@ public:
     bool run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     /// Diagnostics: row `t` of the last window's head logits (n_vocab floats) to the host. Valid after run().
     bool copy_logits(int t, float* host) const;
+
+    /// DFlash2: bring the draft across, then run its forward over the states the last window captured.  The forward writes eight rows of
+    /// hidden state into dflash_out_; the caller turns them into picks.
+    bool dflash_open(const std::string& path, int64_t n_embd, int max_t, std::string& err);
+    bool forward_dflash_draft(int t_used, cudaStream_t cs, std::string& err);
+    const float* dflash_rows() const { return dflash_out_; }
+    /// The eight rows of the last draft forward, [row][n_embd], to the host.
+    bool copy_dflash_rows(float* host, int rows) const;
+    /// The five captured states, [slot][t][n_embd], to the host (for diagnostics).
+    bool copy_dflash_states(float* host, int t, int slots) const;
+    /// The draft's rows through the target head, greedily picked: the eight candidate tokens for the next window.
+    bool dflash_picks(int32_t* out, int n, cudaStream_t cs, std::string& err);
     int64_t vocab() const { return next_ ? next_->vocab() : n_vocab_; }
     /// #879 GUARD: the first row of the last finished window (run, run_slot_rows, batch_poll, pl_finish) whose head
     /// logits held a NaN or an infinity, else -1; nonfinite_pos() is that row's position.  Every window graph
@@ -246,6 +259,8 @@ public:
     // queues the commit.  Nothing chains to `next_`: the caller drives every stage.
     /// The compute stream to use instead of a private one (the two verifiers of one stage share it).  Before `init`.
     void set_stream(cudaStream_t s) { ext_stream_ = s; }
+    /// The stream the windows use (the stage's shared one when set_stream was called).
+    cudaStream_t window_stream() const { return ext_stream_; }
     /// Every layer copies the token rows to the host (doorbell_publish), not only the layers with a routed expert
     /// outside the VRAM tier by the device's residency table: with windows in flight the adaptive tier marks an
     /// expert evicted on the host (the pool then computes it on the CPU) before the device table follows.  Also turns
@@ -506,6 +521,13 @@ private:
     void* arena_ = nullptr;
     int32_t *tok_ = nullptr, *step_ = nullptr, *pos_ = nullptr, *commit_ = nullptr;
     float *ple_ = nullptr, *emb_ = nullptr, *R_ = nullptr, *mixed_ = nullptr, *bo_ = nullptr;
+    // DFlash2 draft (docs/DFLASH-PLAN.md): the five target layer states, the draft's eight rows, its weights and its geometry.
+    float* dflash_states_ = nullptr;   // [5][T][N]
+    float* dflash_out_ = nullptr;      // [T][N]
+    int64_t dflash_N_ = 0, dflash_T_ = 0;
+    bool have_dflash_ = false;
+    const NativeHead* dflash_head_ = nullptr;
+    strata::dflash::Weights dflash_w_;
     float *inj_ = nullptr, *inj2_ = nullptr, *lo_ = nullptr, *rs_ = nullptr, *xn_ = nullptr;
     uint8_t* xq_ = nullptr;                                   // T columns of q8_1
     uint8_t* xil_ = nullptr;                                  // fork F4: the interleaved copy of xq_'s 2-4 columns
