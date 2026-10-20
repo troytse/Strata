@@ -857,3 +857,27 @@ is_qsa_layer(g, l) = (l % qsa_interval == qsa_interval - 1)      // geometry.hpp
 
 **⇒ 修完后**:可以直接用 `--native mtp-...-BF16.gguf` 跑(§36 的尝试),得到 BF16 MTP 的接受率
 —— **第 ②段的核心问题就答了**,不需要造运行时包。
+
+## 39. 第 ②/③ 段的最终结论:需要一个新入口,三条路线都走不通现成的
+
+**已确认的结构性事实**
+1. **引擎的权重来源是 `--pack`**(Q4 打包目录);`--native <gguf>` 只补 `ple` 这类零散表
+   ⇒ **完整 BF16 模型(`mtp-...-BF16.gguf`)不能直接当模型跑**:
+   - 带 `--pack` ⇒ 权重归属冲突(`blk.0.attn_gate.weight: this pack holds the tensor only in its GGUF form`);
+   - 不带 `--pack` ⇒ `cannot open pack/full/index.txt`。
+2. **没有 `--mtp-gguf`/`--draft-gguf` 这类"直接从 gguf 读草稿层"的入口**;
+   草稿只能来自 `--mtp <dir>`(运行时包: `dense.bin` + `experts.bin` + `dense.txt`)。
+3. **造那个 `<dir>` 的 `mtp_rt.py::blob_of` 的布局是旧模型 Q2_0 专用的**
+   (`reshape(2*FF, H//64, 18)`)⇒ 我们的 uint8 量化张量放不进去(§37)。
+
+**⇒ 所以第 ② 段(以及依赖它的第 ③ 段)需要**新做一块**,三选一:
+| # | 做什么 | 工作量 | 复用性 |
+|---|---|---|---|
+| A | 按我们的量化格式重写 `blob_of`(新 packer) | 中(需读懂那份 uint8 块格式) | 只对这份格式 |
+| **B ✅** | **给引擎加 `--mtp-gguf <file> --mtp-layer N`**(直读 gguf 的草稿层) | 中偏大(读层 + 建 Mat 表 + 复用现有 `layer()`) | **对任何草稿模型通用,还省掉打包** |
+| C | 把 BF16 模型也做成 pack(`tools/iq_pack.py`) | 大(整模型再打包) | 只对这一份 |
+
+**⇒ 推荐 B**:它同时解决"第 ②段无法开始"和"第 ③段量化后如何服务"两个问题,
+而且与我们为 DFlash 建的 `Verifier` 侧管线(read gguf → arena → 前向)思路一致,可以复用那套代码。
+
+**⇒ 在此之前,第 ① 段(DFlash)已有结论:判停(0.138–0.161 接受率),管道保留。**
