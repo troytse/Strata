@@ -149,6 +149,41 @@ int main() {
     mm(dn, aU(W_d), g1, FF, N, T);
     dconv(tmp2, dn, dyn2, aU(base_f), N, T, 1); hipMemcpy(dn, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     k_add<<<(N * T + 255) / 256, 256>>>(out, dn, fi, N * T);
+    // ---- five layers back to back: the layer above is verified, so this checks the composition and that nothing blows up ----
+    {
+        float* cur_x = out;    // reuse: the single layer's output becomes the input of the next
+        for (int l = 1; l < 5; ++l) {
+            rms(hn, cur_x, aU(W_an), N, T);
+            mm(dyn, aU(W_cp_a), hn, N, 640, T);
+            dconv(tmp, hn, dyn, aU(base_a), N, T, 0); hipMemcpy(hn, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+            mm(q, aU(W_q), hn, N, NH * HD, T); mm(k, aU(W_k), hn, N, NKV * HD, T); mm(v, aU(W_v), hn, N, NKV * HD, T);
+            k_tr<<<(NH * HD * T + 255) / 256, 256>>>(q, qT, NH * HD, T);
+            k_tr<<<(NKV * HD * T + 255) / 256, 256>>>(k, kT, NKV * HD, T);
+            k_tr<<<(NKV * HD * T + 255) / 256, 256>>>(v, vT, NKV * HD, T);
+            rms_head(qT, aU(W_qn), NH, HD, T); rms_head(kT, aU(W_kn), NKV, HD, T);
+            k_rope<<<dim3(T, NH), 128>>>(qT, kT, NH, NKV, HD, T, 10000.0f, 128);
+            k_attn<<<NH, 128, T * 4>>>(qT, kT, vT, o, T, NH, NKV, HD);
+            k_tr_back<<<(NH * HD * T + 255) / 256, 256>>>(o, oT, NH * HD, T);
+            mm(cur, aU(W_o), oT, NH * HD, N, T);
+            dconv(tmp, cur, dyn, aU(base_a), N, T, 1); hipMemcpy(cur, tmp, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+            k_add<<<(N * T + 255) / 256, 256>>>(fi, cur, cur_x, N * T);
+            rms(hn2, fi, aU(W_fn), N, T);
+            mm(dyn2, aU(W_cp_f), hn2, N, 640, T);
+            dconv(tmp2, hn2, dyn2, aU(base_f), N, T, 0); hipMemcpy(hn2, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+            mm(g1, aU(W_g), hn2, N, FF, T); mm(u1, aU(W_u), hn2, N, FF, T);
+            k_silu_mul<<<(FF * T + 255) / 256, 256>>>(g1, u1, FF * T);
+            mm(dn, aU(W_d), g1, FF, N, T);
+            dconv(tmp2, dn, dyn2, aU(base_f), N, T, 1); hipMemcpy(dn, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+            k_add<<<(N * T + 255) / 256, 256>>>(out2, dn, fi, N * T);
+            hipMemcpy(cur_x, out2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
+            if (hipError_t e = hipGetLastError(); e != hipSuccess) { printf("  layer %d: %s\n", l, hipGetErrorString(e)); return 8; }
+        }
+        std::vector<float> fin((size_t) N * T); hipMemcpy(fin.data(), cur_x, fin.size() * 4, hipMemcpyDeviceToHost);
+        double mx = 0, nz = 0; int nan = 0;
+        for (float v : fin) { if (!std::isfinite(v)) ++nan; if (std::fabs(v) > mx) mx = std::fabs(v); if (v == 0.0f) ++nz; }
+        printf("  five layers: output max |v| = %.4g, zeros = %.1f%%, non-finite = %d\n", mx, 100.0 * nz / fin.size(), nan);
+        if (nan != 0) return 10;
+    }
     if (hipError_t e = hipGetLastError(); e != hipSuccess) { printf("  layer end error: %s\n", hipGetErrorString(e)); return 8; }
     printf("  layer ran: clean (%d launches checked)\n", g_where);
 
