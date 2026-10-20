@@ -459,3 +459,32 @@ MTP 之后,并受 `--spec-min-p` / draft_policy 约束)。**DFlash 的 8 个草�
 
 **⇒ 已可复用的资产**:`dflash_kernels.cu`(10 个内核,全部逐元素验证)、`dflash.hpp`(`Weights` + `forward` 声明)、
 `g_weights`(加载后的 name→ptr map,已在真实路径上填好)、以及 §17 的层组装骨架。
+
+## 23. 移植目标精确到行(下一轮可机械执行)
+
+**`src/core/verify.cpp` 的结构(实测)**
+| 行 | 内容 |
+|---|---|
+| 557 | `bool Verifier::init(...)` |
+| **862** | **`bool Verifier::record_window(int T, cudaStream_t cs, std::string& err)`** ← **图捕获录制器** |
+| 1735 | 它里面的层循环:`for (int64_t l = lb_; l < le_; ++l) for (int grp...) { if (!post(l, grp)) ...; if (l+1 < le_ && !pre(l+1, grp)) ...; }` |
+
+**⇒ 捕获钩子的插入点**:`record_window` 里 `post(l, grp)` **之后**、且 `grp == G-1` 时,
+对 `l ∈ {6,16,26,36,46}` 把该层的输出拷进 `dflash_states[k]`。
+
+**⇒ 为什么这里是对的**:`record_window` 是**把窗口录进 CUDA 图**的地方 ⇒ 插在这里的 memcpy 会成为
+**每个窗口**的一部分(而不是只在第一次),语义正好是"每次 verify pass 后填 5 份状态"。
+
+**⇒ 需要确认的一件事**:层输出在哪个缓冲(`R_` 残差 / `bo_`)。`1737-1740` 的分层交接代码显示
+`R_` 存 `T*HC*N`(HC = 行数)、`bo_` 存 `T*N` ⇒ **5 份状态要取的是 `R_` 里对应行的那一份**,
+具体取 `R_ + (row * HC + ?) * N` 需按 HC 的语义确认(HC 可能是 2:残差 + 增量)。
+
+**⇒ 执行顺序(下一轮)**
+1. 读 `record_window` 里 `R_`/`bo_`/`HC` 的定义与 `post()` 的实现,确认"层 l 的输出"在哪;
+2. 在 `post(l, grp)` 后加 10 行拷贝(门控:`have_dflash && l ∈ {6,16,26,36,46} && grp == G-1`);
+3. `Verifier` 加 `dflash_open` / `forward_dflash_draft` 公开方法(照 `q36_engine.cu` 里已写好的搬);
+4. `generate.cpp` 在 `ver.init(...)` 后调用 `ver.dflash_open(path)`,并把现在的 `g_weights` 直填改成经由它;
+5. 先"只加载不用"跑一次,确认输出与基线逐字节相同;
+6. 再接草稿,测接受率 vs MTP 的 3.02。
+
+**⇒ 全部可复用资产已在位**:`dflash_kernels.cu`(10 内核,逐元素验证)、`dflash.hpp`、§17 的层组装骨架、§14 的完整层规格。
