@@ -13253,6 +13253,38 @@ describes for another kernel (a table load instead of the per-bit unpacking in `
 **Value**: 1.38 s of a 15.3 s prefill, i.e. if it halved, ~0.7 s off the 19K path (1,238 -> ~1,295 tok/s).  Not the whole 2.9 s the
 target needs, but the largest single item that has now been measured rather than guessed.
 
+### 8i180. CORRECTION: the expert decode pass IS redundant - the weight slice depends on the feature block, not the tile
+
+8i179 concluded the 1.38 s decode pass was "not redundant, each (tile, feature-block) pair decodes a different weight slice".  That
+is wrong, and the work-index mapping shows it (`moe_fused_iq.cu:1505`):
+
+```cpp
+const int t0 = tb.ts[b.e0], nwork = (tb.ts[b.e1] - t0) * NFB;
+for (int w = blockIdx.x; w < nwork; w += gridDim.x) {
+    const int2 tl = tb.tiles[t0 + w / NFB];      // w / NFB = the TILE
+    const int fb = w % NFB, e = tl.x, row0 = tl.y;   // w % NFB = the FEATURE BLOCK
+```
+
+**The weight slice is a function of (expert, feature block) only** - the tile changes which activation rows are multiplied, not which
+weights are decoded.  One expert at 19K has ~371 routed rows, i.e. **4 tiles**, so its weights are decoded and read **four times**.
+
+**And the arithmetic matches the measurement**: 512 experts x ~2.75 MB x 4 reads x 48 layers = **~270 GB**, which at the 232 GB/s
+floor is **1.16 s** - against the 1.38 s the ablation measured.  So the decode pass is not ALU-bound at all (the Q4_K unpacking is
+already a shift and a mask per word, `convert<WT>` at :979); it is the weights being re-read four times.
+
+**The fix is a work-order change**, `(feature block outer, tile inner)` instead of `(tile outer, feature block inner)`:
+
+```cpp
+// today:  w / NFB = tile, w % NFB = fb   -> adjacent items change fb, a slice recurs only every NFB items
+// wanted: w / NT  = fb,   w % NT  = tile  -> adjacent items reuse one slice, decoded once per block
+```
+
+with the tile table already sorted by expert, so consecutive tiles belong to the same expert and the gather locality improves too.
+The `continue` for 64-row tiles inside an earlier item's TR rows (`(row0 - tb.off[e]) % TR`) has to move with it.
+
+**Expected: 270 GB -> 68 GB of weight traffic, i.e. 1.38 s -> ~0.35 s, about 1 s off the 19K prefill (1,238 -> ~1,330 tok/s), and the
+same path serves short prompts.**  Needs `native_expert_parity --synthetic`, both lengths, and a byte-identical greedy output.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
