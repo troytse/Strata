@@ -55,15 +55,24 @@ RENAME = {
     "hc_ffn_norm.weight": "mlp_hyper_connection.hc_norm.weight",
     "hc_ffn_down.weight": "mlp_hyper_connection.input_mix_weight_down.weight",
     "hc_ffn_up.weight": "mlp_hyper_connection.input_mix_weight_up.weight",
-    "nextn.hc_head_norm.weight": "head_hyper_connection.hc_norm.weight",
-    "nextn.hc_head_down.weight": "head_hyper_connection.input_mix_weight_down.weight",
-    "nextn.hc_head_up.weight": "head_hyper_connection.input_mix_weight_up.weight",
+    "nextn.hc_head_norm.weight": "hyper_connection_mixer.hc_norm.weight",
+    "nextn.hc_head_down.weight": "hyper_connection_mixer.input_mix_weight_down.weight",
+    "nextn.hc_head_up.weight": "hyper_connection_mixer.input_mix_weight_up.weight",
 }
 # the four mixes and the expert gate are stored with the transposed axis order in our file
 NEEDS_T = {"hc_attn_inject.weight", "hc_attn_down.weight", "hc_attn_up.weight",
            "hc_ffn_inject.weight", "hc_ffn_down.weight", "hc_ffn_up.weight",
            "nextn.hc_head_down.weight", "nextn.hc_head_up.weight", "ffn_gate_inp_shexp.weight"}
 DROPPED = ("indexer.k_proj",)
+
+
+# The engine reads these as bf16 whatever the packer would prefer: they are small and it does not go through the quantised
+# path for them, so writing q8_0 or f32 there is a type mismatch rather than a size one.
+BF16_KIND = {"mlp.gate.weight", "mlp.shared_expert_gate.weight", "attn_hyper_connection.block_inject_weight.weight",
+             "mlp_hyper_connection.block_inject_weight.weight", "hyper_connection_mixer.block_inject_weight.weight",
+             "attn_hyper_connection.input_mix_weight_down.weight", "attn_hyper_connection.input_mix_weight_up.weight",
+             "mlp_hyper_connection.input_mix_weight_down.weight", "mlp_hyper_connection.input_mix_weight_up.weight",
+             "hyper_connection_mixer.input_mix_weight_down.weight", "hyper_connection_mixer.input_mix_weight_up.weight"}
 
 def as_f32(t):
     """A gguf tensor as float32, shaped like `ne` reversed (the numpy memory order of a gguf tensor).
@@ -184,6 +193,17 @@ def main() -> int:
             if name in NEEDS_T:
                 arr = np.ascontiguousarray(arr.T)
             arr = as_f32(t)
+            if out_name in BF16_KIND:
+                # true bf16: the top sixteen bits of the float32, not IEEE f16 - the two have different bit layouts and
+                # writing f16 where bf16 is read scrambles every value while keeping the size right
+                u32 = arr.astype(np.float32).view(np.uint32)
+                data = (u32 >> 16).astype(np.uint16).tobytes()
+                kind = "bf16"
+                f.write(data)
+                dims = arr.shape if arr.ndim == 2 else (arr.size, 1)
+                lines.append(f"{out_name} {kind} {dims[0]} {dims[1]} {off} {len(data)}")
+                off += len(data)
+                continue
             if arr.ndim == 2 and arr.shape[0] % 32 == 0:
                 kind, data = "q8_0", q8_0(arr)
             else:
