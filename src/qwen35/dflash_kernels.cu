@@ -71,19 +71,39 @@ __global__ void k_rope(float* q, float* k, int n_head, int n_kv, int hd, int T, 
     }
 }
 
-__global__ void k_attn(const float* Q, const float* K, const float* V, float* O, int T, int nh, int nkv, int hd) {
-    const int h = blockIdx.x, tid = threadIdx.x, g = nh / nkv, kv = h / g;
-    extern __shared__ float sc[];
+// One block a query head, 128 threads a head_dim: four warps take two of the eight positions each and their lanes split head_dim,
+// so a position's score is a warp reduction rather than the serial loop the first version ran inside an if tid == zero branch.
+__global__ void k_attn(const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V, float* __restrict__ O,
+                       int T, int nh, int nkv, int hd) {
+    const int h = blockIdx.x;
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5, lane = tid & 31;
+    const int g = nh / nkv, kv = h / g;
+    __shared__ float s_p[64];                       // the softmax over the positions, shared by the whole block
     for (int qp = 0; qp < T; ++qp) {
-        if (tid == 0) {
-            float mx = -1e30f;
-            for (int kp = 0; kp < T; ++kp) { float s = 0; for (int d = 0; d < hd; ++d) s += Q[((size_t) qp * nh + h) * hd + d] * K[((size_t) kp * nkv + kv) * hd + d];
-                s *= rsqrtf((float) hd); sc[kp] = s; if (s > mx) mx = s; }
-            float sum = 0; for (int kp = 0; kp < T; ++kp) { sc[kp] = expf(sc[kp] - mx); sum += sc[kp]; }
-            for (int kp = 0; kp < T; ++kp) sc[kp] /= sum;
+        // each warp scores the positions it owns: kp = warp, warp + 4, ...
+        for (int kp = warp; kp < T; kp += 4) {
+            float acc = 0.0f;
+            for (int d = lane; d < hd; d += 32)
+                acc += Q[((size_t) qp * nh + h) * hd + d] * K[((size_t) kp * nkv + kv) * hd + d];
+            for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) s_p[kp] = acc * rsqrtf((float) hd);
         }
         __syncthreads();
-        for (int d = tid; d < hd; d += blockDim.x) { float a = 0; for (int kp = 0; kp < T; ++kp) a += sc[kp] * V[((size_t) kp * nkv + kv) * hd + d]; O[((size_t) qp * nh + h) * hd + d] = a; }
+        if (tid == 0) {                             // softmax over at most 64 positions, one thread is plenty
+            float mx = s_p[0];
+            for (int kp = 1; kp < T; ++kp) mx = fmaxf(mx, s_p[kp]);
+            float sum = 0.0f;
+            for (int kp = 0; kp < T; ++kp) { s_p[kp] = expf(s_p[kp] - mx); sum += s_p[kp]; }
+            const float inv = 1.0f / sum;
+            for (int kp = 0; kp < T; ++kp) s_p[kp] *= inv;
+        }
+        __syncthreads();
+        for (int d = tid; d < hd; d += blockDim.x) {   // and the value contraction is one pass over the positions
+            float acc = 0.0f;
+            for (int kp = 0; kp < T; ++kp) acc += s_p[kp] * V[((size_t) kp * nkv + kv) * hd + d];
+            O[((size_t) qp * nh + h) * hd + d] = acc;
+        }
         __syncthreads();
     }
 }
