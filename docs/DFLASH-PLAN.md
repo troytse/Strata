@@ -881,3 +881,35 @@ is_qsa_layer(g, l) = (l % qsa_interval == qsa_interval - 1)      // geometry.hpp
 而且与我们为 DFlash 建的 `Verifier` 侧管线(read gguf → arena → 前向)思路一致,可以复用那套代码。
 
 **⇒ 在此之前,第 ① 段(DFlash)已有结论:判停(0.138–0.161 接受率),管道保留。**
+
+## 40. 路线 B 的实现点(已定位到具体 lambda,下一轮可写)
+
+**关键结构**:引擎的层装配是一个循环(q36_engine.cu:968-1000):
+```cpp
+const bool is_mtp = l == g.n_layers;
+Layer& y = is_mtp ? m.mtp : m.layers[l];
+y.attn_norm = f32(L(l, "attn_norm.weight"));
+...
+y.qkv = mat(L(l, "attn_qkv.weight"));      // <-- 所有 Mat 都从这里来
+```
+**⇒ 也就是说:MTP 层的每个 `Mat` 都经过同一个 `mat(name)` lambda** ⇒ **路线 B 只需给 MTP 层换一个"从草稿 gguf 读"的 `mat`。**
+
+**`Mat` 只有 5 个字段**(q36_engine.cu:763):
+```cpp
+struct Mat { const uint8_t* d; int type; int n_in, n_out; std::string nm; };
+```
+⇒ 需要:① 打开 `--mtp-gguf`;② 把该层张量拷进一个 arena(`DflashW` 已有同样的代码);
+③ 按名建 `Mat{d = arena + off, type = ggml 类型, n_in, n_out, nm}`。
+
+**实现步骤(下一轮,约 120 行)**
+1. `generate.cpp` 加 `--mtp-gguf PATH`(与 `--mtp` 互斥);
+2. `q36_engine.cu` 的 `load()` 里:若给了 `--mtp-gguf`,则对 `is_mtp` 层的 `mat`/`f32` 改用
+   "草稿文件 + arena" 的读取器(参数化,不复制逻辑);
+3. `type` 映射:BF16 = ggml type 30,`mm()` 需要支持或走 `f16` 路径
+   —— **先确认引擎对 type 30 的 `apply` 支持**(若无,先加一条 bf16→f16 的转换,或让 `mm` 走现有的 f16 分支);
+4. 验收:先确认**能加载**(打印每层张量数),再跑 decode 看接受率是否回到 0.870 档。
+
+**⇒ 风险最低的一点**:现有 `--mtp <dir>` 路径完全不动,新入口只在给出 `--mtp-gguf` 时接管 ⇒
+生产形态(§8b、start 脚本)零影响。
+
+**⇒ 若 type 30 不支持**:退一步用 `tools/mtp_rt.py` 的新 packer(路线 A),但那条要先读懂 uint8 块格式。
