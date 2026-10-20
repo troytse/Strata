@@ -722,3 +722,23 @@ strata dense i8: weight upload 30.1 ms over 252 tensors
 **验收链**：① 与 `kernel_bk64` 同输入**逐位一致**（同算术、同 K 顺序）；② `llvm-readobj --notes` 核对 `.vgpr_count` ≤128；
 ③ 1K/19K 双长度；④ `native_expert_parity --synthetic` + `gr_parity`；⑤ 19K 衰减 <5%。
 **新文件 `src/prefill/wmma_lo.cu`，不动 `wmma_gemm.cu`，门控 `STRATA_PF_WMMA_LO=1`（默认关）。**
+
+### 6.27 kernel_lo（低寄存器内核）：有 4.7% 的收益，但尚未算对
+
+**设计**（针对 6.26 的 VGPR 账单）：block 64x128x64、双缓冲（55.3 KB LDS）、每 wave 32 行 x 32 列、`acc[2][2]`、
+两个 A 片段 + 两个 B 片段、无寄存器预取。**理论上 VGPR 从 248 降到 ~84。**
+
+**实测**
+
+| 版本 | s23 总耗时 | 19K prefill | 输出 token |
+|---|---|---|---|
+| `kernel_bk64`（基线）| 3,243.3 ms | 15,451.0 ms | `8980 11...` |
+| **`kernel_lo`（grid 用 mt/128）** | **3,019.9 ms（-6.9%）** | **14,731.0 ms（-720 ms, -4.7%）** | **错（`0 0`）** |
+| `kernel_lo`（grid 改 mt/64）| 6,007.9 ms | 17,343.7 ms | 仍错（`0 0`）|
+
+**⇒ 第一次的 720 ms 是这条线一直缺的那 3.1%** —— 方向是对的，问题是数值。
+**⇒ 已排除 grid**（改了之后时间翻倍且输出仍错 ⇒ 缺陷在内核体内）。
+**⇒ 下一步（下一轮）**：把 `kernel_lo` 与 `kernel_bk64` 在**同一个单次调用**上对拍（T=64, N=128, K=64 的最小形状），
+逐元素找出第一个差异位置 —— 那时能直接判定是 staging（A/B 的行偏移）还是 store（m/n 映射）错。
+
+**代码状态**：`kernel_lo` 在 `wmma_gemm.cu` 里，门控 `STRATA_PF_WMMA_LO`（默认关），带"NOT CORRECT YET"注释。

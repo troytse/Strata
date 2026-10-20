@@ -394,6 +394,78 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
 // per tile: half the loop trips and barriers per k of the BK 32 double buffer). Each accumulator takes the same
 // WMMAs in the same k order as `kernel`: the same bits (s23/gemm_probe11.hip, memcmp). gfx1151, M 16384, both
 // operands padded: 38.0 -> 41.3 TFLOPS (N 2560 K 6144), 38.9 -> 40.9 (N 12288 K 2560), 40.3 -> 40.4 (N 10240).
+// kernel_lo: the low-register dense GEMM.
+// !! NOT CORRECT YET !!  Gated by STRATA_PF_WMMA_LO and off by default: the first measurement gave a 720 ms (4.7%) win at
+// 19K, which is the size of gain this line needed, but the token stream is wrong (all zeros), so it must not be enabled
+// until the store or staging defect is found.  What is already ruled out: the grid, which counted pfg::BM's 128-row tiles
+// while this kernel advances 64 (fixing it doubled the time and the output stayed wrong, so the defect is inside the
+// kernel).  See docs/HEADROOM-Q4.md 6.27.  kernel_bk64 reports 248 VGPRs, which allows one wave a SIMD; the accounting is
+// acc[4][4] 128 + twelve uint4 staging 48 + four A fragments 32 + four B fragments 32 + ~8.  This one cuts all three at once:
+//   block 64 x 128 x 64, two buffers = 55.3 KB of the 64 KB LDS budget;
+//   acc[2][2] a wave (32 VGPR instead of 128), two A and two B fragments (32 instead of 64);
+//   no register staging - write straight to LDS and let the double buffer cover the latency (48 fewer).
+// Estimated ~84 VGPR, i.e. room for two waves a SIMD.  The C mapping is kernel_bk64's, unchanged: column = l16,
+// rows = 2e + hi (docs/HEADROOM-Q4.md 6.26).
+__global__ void __launch_bounds__(256) kernel_lo(const _Float16* __restrict__ X, const _Float16* __restrict__ W,
+                                                 float* __restrict__ Y, int M, int N, int K, int ldy, int accumulate,
+                                                 int ldx, int ldw) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
+    constexpr int BMl = 64, BNl = 128, BKl = 64, LDKl = BKl + 8;
+    __shared__ __align__(16) _Float16 sA[2][BMl][LDKl];
+    __shared__ __align__(16) _Float16 sB[2][BNl][LDKl];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int l16 = lane & 15, hi = lane >> 4;
+    const int wm = wave & 1, wn = wave >> 1;                 // 2 row groups x 4 column groups
+    const int num_n = (N + BNl - 1) / BNl;
+    const int m0 = (blockIdx.x / num_n) * BMl, n0 = (blockIdx.x % num_n) * BNl;
+    const int ar = 32 * wm + l16, br = 32 * wn + l16;
+    f8 acc[2][2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j) acc[i][j] = f8{0, 0, 0, 0, 0, 0, 0, 0};
+    const int sr = tid >> 2, sq = 16 * (tid & 3);            // 64 rows x 4 chunks = 256 chunks = one round
+    int cur = 0;
+    for (int kb = 0; kb < K; kb += BKl, cur ^= 1) {
+        *reinterpret_cast<uint4*>(&sA[cur][sr][sq]) =
+            *reinterpret_cast<const uint4*>(X + (size_t) std::min(m0 + sr, M - 1) * ldx + kb + sq);
+#pragma unroll
+        for (int rr = 0; rr < 2; ++rr) {
+            const int r = sr + 64 * rr;                       // 128 B rows, two rounds
+            *reinterpret_cast<uint4*>(&sB[cur][r][sq]) =
+                *reinterpret_cast<const uint4*>(W + (size_t) std::min(n0 + r, N - 1) * ldw + kb + sq);
+        }
+        __syncthreads();
+#pragma unroll
+        for (int ks = 0; ks < BKl; ks += 16) {
+            const h16 a0 = frag(&sA[cur][ar][ks]), a1 = frag(&sA[cur][ar + 16][ks]);
+            const h16 b0 = frag(&sB[cur][br][ks]), b1 = frag(&sB[cur][br + 16][ks]);
+            acc[0][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b0, acc[0][0]);
+            acc[0][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b1, acc[0][1]);
+            acc[1][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b0, acc[1][0]);
+            acc[1][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b1, acc[1][1]);
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int n = n0 + 32 * wn + 16 * j + l16;
+            if (n >= N) continue;
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                const int mm = m0 + 32 * wm + 16 * i + 2 * e + hi;
+                if (mm < M) {
+                    float* y = Y + (size_t) mm * ldy + n;
+                    *y = accumulate ? *y + acc[i][j][e] : acc[i][j][e];
+                }
+            }
+        }
+#endif
+}
+
+
 // K a multiple of 64.
 __global__ void __launch_bounds__(256) kernel_bk64(const _Float16* __restrict__ X, const _Float16* __restrict__ W,
                                                    float* __restrict__ Y, int M, int N, int K, int ldy, int accumulate,
@@ -696,6 +768,14 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     const int64_t mt = (T + pfg::BM - 1) / pfg::BM;
     // STRATA_PF_BK64=0: the BK 32 kernel for the wide shapes too (the A/B; the same bits)
     static const bool bk64 = [] { const char* v = std::getenv("STRATA_PF_BK64"); return !v || v[0] != '0'; }();
+    static const bool lo = [] { const char* v = std::getenv("STRATA_PF_WMMA_LO"); return v && v[0] == '1'; }();
+    if (N >= 128 && lo && K % 64 == 0) {
+        const unsigned mt_lo = (unsigned) ((T + 63) / 64);   // kernel_lo advances 64 rows, not pfg::BM's 128
+        const unsigned grid = (unsigned) (mt_lo * ((N + 127) / 128));
+        pfg::kernel_lo<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
+                                            (int) ldy, acc, (int) ldx, (int) ldw);
+        return hipGetLastError() == hipSuccess;
+    }
     if (N >= 1024 && bk64 && K % 64 == 0) {
         const unsigned grid = (unsigned) (mt * ((N + 255) / 256));
         pfg::kernel_bk64<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
