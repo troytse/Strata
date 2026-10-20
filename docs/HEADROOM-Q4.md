@@ -818,3 +818,35 @@ probes/klo_test.cu（T=64, N=128, K=64，CPU 参考）:  differ 0 / 8192      �
 
 **保留的诊断（有用且已入库）**：`STRATA_PF_GEMM_SHAPES`（分形状耗时）、`STRATA_PF_GEMM_TRACE`（调用计数与形状）、
 `probes/wmma_peak_test.cu`（int8 与 fp16 峰值 1.01×）、`tools/dense_i8_pack.py` 与 `dense_i8.*`（已否决的 int8 路径留档）。
+
+### 6.31 🔴 更正："58% 峰值"是低钟归一化 —— 真实效率是 **22%**
+
+**AMD 官方指令吞吐**（[RDNA WMMA builtins 参考](https://rocm-handbook.amd.com/projects/amd-rocm-optimization-guide/en/latest/_sources/compiler-builtins/rdna/rdna4-dense-wmma-builtins.rst)）：
+`wmma_f32_16x16x16_f16` = **8192 ops / 16 cycles / SIMD** ⇒ 512 ops/cycle/SIMD；`wmma_i32_16x16x16_iu8` = 8192 / **8** 周期。
+
+**实测时钟**（`pp_dpm_sclk`，GEMM 运行期间每 200 ms 采样）：稳定在 **1,950 MHz**
+（档位是 600 / 1100 / 2900 MHz；GEMM 跑到 1,950 附近）。
+
+| 项 | 值 |
+|---|---|
+| SIMD 总数 | 40 CU x 4 = 160 |
+| 真实峰值（1.95 GHz）| **159.7 TFLOP/s** |
+| 我们实测 | **34.7 TFLOP/s** |
+| **真实效率** | **21.7%** |
+
+**⇒ 过去引用的 59.39 TFLOP/s 对应 **725 MHz**（空闲档附近的归一化），把效率虚高了 2.7 倍。**
+**⇒ 因此 6.13 / 6.18 / 6.23 / 6.28 里所有"58% 是结构极限"的措辞应理解为**相对那个低钟基准**。**
+**⇒ 目标 41.5 TFLOP/s = **真实峰值的 26%** ⇒ 不是"从 58% 挤到 70%"，而是"22% -> 26%"。**
+
+**外部参照**：[hipEngine ROOFLINE-gfx1151](https://github.com/shisa-ai/hipEngine/blob/1b033775a0860d9c786f3d15a317f67cdd4c12d7/docs/ROOFLINE-gfx1151.md#3)
+测得"raw gfx1151 FP16 GEMM ≈ **30 TFLOP/s**" ⇒ 我们 **34.7** 已高于它；而 AMD 的官方八步指南
+（[覆盖 gfx1100/gfx1151/gfx1201](https://www.thenextgentechinsider.com/pulse/amd-researchers-reveal-fp16-gemm-kernel-optimization-for-rdna-3-and-rdna-4-gpus)）
+声称手写内核可达 **hipBLASLt 水平**，那才是真正该对标的基准。
+
+**下一步（按 AMD 八步，我们缺的两条）**
+1. **buffer resource descriptor**：越界读返回 0 ⇒ 去掉 staging 内层每次 `std::min(m0+r, M-1)` 的钳制（热循环里的整数 min + 比较）；
+2. **把 global 预取与 WMMA 指令交错**：现在我们是"整块载入 -> barrier -> 整块算"，AMD 的做法是把下一 tile 的 global load
+   指令插在 WMMA 组之间，让访存延迟被算术掩盖（这与"双缓冲"不同，后者在 LDS 容量受限时放不下）。
+
+**同时更正 6.6 / 6.12**：int8 与 fp16 的 1.01x 比值是在**同一低钟**下测的，比值结论仍成立（RDNA3 形态的 int8 builtin
+在 gfx1151 上是 16 周期，不是 RDNA4 `_gfx12` 的 8 周期），但**绝对数字 57/59 不代表峰值**。
