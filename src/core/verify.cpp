@@ -1810,7 +1810,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // DFlash2's five inputs: this layer's per-token state, inside the recorded graph so every window refills it
             if (have_dflash_ && grp + 1 == G && dflash_states_ != nullptr && (int64_t) T <= dflash_T_)
                 for (int k = 0; k < 5; ++k)
-                    if (l == kDflashLayerTable[k]) copy_from_mapped(dflash_states_ + (size_t) k * T * N, mixed_, (int64_t) T * N, cs);
+                    if (l == kDflashLayerTable[k]) {
+                        copy_from_mapped(dflash_states_ + (size_t) k * dflash_T_ * N, mixed_, (int64_t) T * N, cs);   // stride by the BUFFER's T, not the window's
+                        static int hits[5] = {0, 0, 0, 0, 0};
+                        if (hits[k]++ == 0)
+                            std::fprintf(stderr, "strata verify: DIAG capture layer %lld -> slot %d, T %d, mixed %p\n",
+                                         (long long) l, k, T, (void*) mixed_);
+                    }
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
         }
     if (le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
