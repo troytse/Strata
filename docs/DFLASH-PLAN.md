@@ -601,3 +601,30 @@ bool forward_dflash_draft(int t, std::string&) {
 2. 写完后先 `hipcc -fsyntax-only` 或用探针的方式单独编译一次,**再**进 CMake 目标;
 3. **同步到容器时要 scp 覆盖**,不要假设容器的 `git checkout` 与你 Mac 的 HEAD 一致(容器是构建副本,
    HEAD 可能落后 —— 本轮就是因此白编了两次)。
+
+## 28. 状态:Verifier 侧的加载与前向已实现并可编译,但**调用点尚未被确认执行到**
+
+**已落地(rc=0、`native_expert_parity` 0 failures)**
+- `strata_dflash` 独立库(170 行干净内核 + forward),`strata_engine` 与 `strata_qwen35` 都链接;
+- `Verifier::dflash_open(path, n_embd, max_t, err)` / `forward_dflash_draft(t, cs, err)` / `dflash_rows()`;
+- `record_window` 层循环内的 5 状态捕获(`mixed_`,图内);
+- `generate.cpp` 里三处调用尝试:7956(早)、7972 前(serve)、7894 前(generate)。
+
+**都未触发** —— 三次生产参数实跑均 `rc=0`、decode 31.8~32.0 tok/s、**无任何 `dflash` 输出**。
+
+**⇒ 决定性诊断(下一轮第一件事,3 分钟)**:在解析循环结束后立刻打印一次
+```cpp
+std::fprintf(stderr, "strata generate: dflash flag = '%s'\n", o.dflash.c_str());
+```
+**⇒ 三种结果对应三条路**:
+| 打印结果 | 结论 | 下一步 |
+|---|---|---|
+| 空串 | 参数没进 `o.dflash` | 查 1948 行的解析是否在选中分支里 |
+| 非空串但无 dflash 行 | 调用点不在执行路径 | 改用 7894/7972 之外的真实 init 点(用同一行打印定位) |
+| 非空串且有 dflash 行 | 已生效 | 直接进 "只加载不用" 的输出对比 |
+
+**⇒ 另外要排除的**:`/root/strata-build-g1/strata` 是否就是本次构建产出的二进制
+(`ls -l` 的 mtime 与 `cmake --build` 的目标名);本轮所有测试都假设它是,但没有验证过。
+
+**⇒ 这三次失败说明**:"在文件里找到 `ver.init`"不等于"找到了运行时走的那个 `ver.init`" ——
+`generate.cpp` 有两条(serve 与 generate)加一个 `gs.ver` 变体,**必须用打印定位,不能靠读代码推断。**

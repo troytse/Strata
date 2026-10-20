@@ -2565,30 +2565,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
         return 2;
     }
-    // --dflash: bring the DFlash2 draft across and keep the arena + name map for the decode path (docs/DFLASH-PLAN.md).
-    // This is the execution path that actually runs, so the load belongs here rather than in qwen35::run.
-    if (!o.dflash.empty()) {
-        try {
-            strata::GgufFile df(o.dflash);
-            const auto& ts = df.tensors();
-            if (strata::dflash::g_weights == nullptr) strata::dflash::g_weights = new strata::dflash::Weights();
-            size_t total = 0;
-            for (const auto& t : ts) total += (size_t) strata::tensor_payload_bytes(t);
-            uint8_t* arena = nullptr;
-            if (cudaMalloc((void**) &arena, total) != cudaSuccess) throw std::runtime_error("cudaMalloc failed");
-            size_t off = 0;
-            for (const auto& t : ts) {
-                const size_t nb = (size_t) strata::tensor_payload_bytes(t);
-                if (cudaMemcpy(arena + off, df.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess)
-                    throw std::runtime_error("copy of " + t.name + " failed");
-                strata::dflash::g_weights->p[t.name] = arena + off;
-                off += nb;
-            }
-            std::fprintf(stderr, "strata dflash: %zu tensors, %.1f MB resident\n", ts.size(), (double) total / 1e6);
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata dflash: %s\n", e.what());
-        }
-    }
+    // --dflash is opened by the verifier once the geometry is known (ver.dflash_open below)
 
     strata::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
@@ -7891,6 +7868,11 @@ int main(int argc, char** argv) {
                     // --batch-mtp: every stage runs the same 2-rows-per-slot windows as the first (up to kVerifyMaxT
                     // rows, the hand-off's size) and bounds its captured batch layouts like the first (below)
                     if (batch_mtp) gs.ver.set_batch_graph_limit(64);
+            if (!o.dflash.empty()) {   // DFlash2 draft: opened before the window graph is recorded
+                std::string derr;
+                if (!gs.ver.dflash_open(o.dflash, g.n_embd, std::max(o.spec, 8), derr))
+                    std::fprintf(stderr, "strata generate: dflash: %s\n", derr.c_str());
+            }
                     ok_s = gs.ver.init(gs.wt, g, gs.ss, vs, gs.head.loaded() ? &gs.head : nullptr,
                                        batch_mtp ? strata::kernels::kVerifyMaxT : std::max(o.spec, o.batch), err);
                     split_drive.cache_base[st] = gs.cache.device_slot(0);
@@ -7969,6 +7951,11 @@ int main(int argc, char** argv) {
         }
         ver.set_remote_expert_opt(remote_opt.get());
         if (batch_mtp) ver.set_batch_graph_limit(64);   // --batch-mtp only: slot rotation makes many layouts (LRU); 0.1.39 keeps all
+        if (!o.dflash.empty()) {   // the DFlash2 draft: the geometry is known here, before the window graph is recorded
+            std::string derr;
+            if (!ver.dflash_open(o.dflash, g.n_embd, std::max(o.spec, 8), derr))
+                std::fprintf(stderr, "strata serve: dflash: %s\n", derr.c_str());
+        }
         if (!ver.init(wt, g, ss, vh, native_head.loaded() || prefill_head_alias_bound ? &native_head : nullptr,
                       batch_mtp ? strata::kernels::kVerifyMaxT : std::max(o.spec, o.batch), err) ||
             (use_mtp && !prefill_head_alias_bound && !mtp.bind(last_st && !mtp_first ? last_st->wt : wt, last_st ? &last_st->head : &native_head,

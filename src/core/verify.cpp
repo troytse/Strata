@@ -2,6 +2,7 @@
 #include "strata/core/batch_rows.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/core/verify.hpp"
+#include "strata/artifact/gguf_reader.hpp"
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "strata/core/host_graph_launch.hpp"
 #endif
@@ -859,6 +860,60 @@ const float* Verifier::final_R(int t) const { return R_ + (size_t) t * (size_t) 
 // so the CPU computes A's experts of layer l while the GPU runs B's mixer and router of layer l, and B's experts
 // while the GPU combines A and runs A's layer l+1.  B's mixer only needs A's mixer of the same layer (K/V, GDN
 // state), never A's experts, so nothing waits that did not wait before.  Every token's arithmetic is unchanged.
+static constexpr int kDflashLayerTable[5] = {6, 16, 26, 36, 46};
+
+bool Verifier::dflash_open(const std::string& path, int64_t n_embd, int max_t, std::string& err) {
+    err.clear();
+    try {
+        strata::GgufFile f(path);
+        const auto& ts = f.tensors();
+        size_t bytes = 0;
+        for (const auto& t : ts) bytes += (size_t) strata::tensor_payload_bytes(t);
+        uint8_t* arena = nullptr;
+        if (cudaMalloc((void**) &arena, bytes) != cudaSuccess) { err = "cudaMalloc failed"; return false; }
+        size_t off = 0;
+        for (const auto& t : ts) {
+            const size_t nb = (size_t) strata::tensor_payload_bytes(t);
+            if (cudaMemcpy(arena + off, f.tensor_data(t), nb, cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "copy of " + t.name + " failed";
+                return false;
+            }
+            dflash_w_.p[t.name] = arena + off;
+            off += nb;
+        }
+        dflash_N_ = n_embd;
+        dflash_T_ = max_t;
+        const size_t st = (size_t) 5 * dflash_T_ * dflash_N_ * 4;
+        if (cudaMalloc((void**) &dflash_states_, st) != cudaSuccess || cudaMemset(dflash_states_, 0, st) != cudaSuccess) {
+            err = "state buffer failed";
+            return false;
+        }
+        const size_t ob = (size_t) 8 * dflash_N_ * 4;
+        if (cudaMalloc((void**) &dflash_out_, ob) != cudaSuccess || cudaMemset(dflash_out_, 0, ob) != cudaSuccess) {
+            err = "row buffer failed";
+            return false;
+        }
+        have_dflash_ = true;
+        std::fprintf(stderr, "strata verify: dflash: %zu tensors, %.1f MB, block of %lld\n", ts.size(), (double) bytes / 1e6,
+                     (long long) dflash_T_);
+        return true;
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+}
+
+bool Verifier::forward_dflash_draft(int t_used, cudaStream_t cs, std::string& err) {
+    err.clear();
+    if (!have_dflash_) return true;
+    if (!strata::dflash::forward(dflash_w_, dflash_states_, dflash_out_, t_used, (void*) cs)) {
+        err = "dflash forward failed";
+        have_dflash_ = false;
+        return false;
+    }
+    return true;
+}
+
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
@@ -1735,6 +1790,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     for (int64_t l = lb_; l < le_; ++l)
         for (int grp = 0; grp < G; ++grp) {
             if (!post(l, grp)) return false;
+            // DFlash2's five inputs: this layer's per-token state, inside the recorded graph so every window refills it
+            if (have_dflash_ && grp + 1 == G && dflash_states_ != nullptr && (int64_t) T <= dflash_T_)
+                for (int k = 0; k < 5; ++k)
+                    if (l == kDflashLayerTable[k]) copy_from_mapped(dflash_states_ + (size_t) k * T * N, mixed_, (int64_t) T * N, cs);
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
         }
     if (le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
