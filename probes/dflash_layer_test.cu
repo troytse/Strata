@@ -75,10 +75,15 @@ __global__ void k_silu_mul(float* g, const float* u, int n) { const int i = bloc
 __global__ void k_add(float* y, const float* a, const float* b, int n) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = a[i] + b[i]; }
 
 // host helpers to launch, keeping main readable
-static void mm(float* y, const unsigned short* W, const float* x, int n_in, int n_out, int T) { k_mm<<<(n_out + 63) / 64, 64>>>(W, x, y, n_in, n_out, T); }
-static void rms(float* y, const float* x, const unsigned short* w, int n, int T) { k_rms<<<T, 128>>>(x, w, y, n, T, 1e-6f); }
-static void rms_head(float* x, const unsigned short* w, int nh, int hd, int T) { k_rms_head<<<dim3(T, nh), 128>>>(x, w, nh, hd, T, 1e-6f); }
-static void dconv(float* y, const float* x, const float* c, const unsigned short* b, int n, int T, int side) { k_dconv<<<(n + 63) / 64, 64>>>(x, c, b, y, n, T, 2, 16, side); }
+// Every launch is checked immediately and names itself, so a failure says which call it was instead of leaving one sticky error to be
+// found at the end - which is exactly what cost two rounds on this file.
+static int g_where = 0;
+#define CKP(name) do { hipError_t e_ = hipGetLastError(); if (e_ != hipSuccess) { \
+    printf("  LAUNCH FAILED at %s (#%d): %s\n", name, g_where, hipGetErrorString(e_)); return; } ++g_where; } while (0)
+static void mm(float* y, const unsigned short* W, const float* x, int n_in, int n_out, int T) { k_mm<<<(n_out + 63) / 64, 64>>>(W, x, y, n_in, n_out, T); CKP("mm"); }
+static void rms(float* y, const float* x, const unsigned short* w, int n, int T) { k_rms<<<T, 128>>>(x, w, y, n, T, 1e-6f); CKP("rms"); }
+static void rms_head(float* x, const unsigned short* w, int nh, int hd, int T) { k_rms_head<<<dim3(T, nh), 128>>>(x, w, nh, hd, T, 1e-6f); CKP("rms_head"); }
+static void dconv(float* y, const float* x, const float* c, const unsigned short* b, int n, int T, int side) { k_dconv<<<(n + 63) / 64, 64>>>(x, c, b, y, n, T, 2, 16, side); CKP("dconv"); }
 
 int main() {
     const int N = 2560, T = 8, NH = 32, NKV = 8, HD = 128, FF = 7680, NG = N / 16;
@@ -95,7 +100,8 @@ int main() {
     hipMalloc(&q_rope, (size_t) NH * HD * T * 4); hipMalloc(&o_attn, (size_t) NH * HD * T * 4);
     // g1/u1 hold the gate/up projections, which are n_ff wide - they need their own size, not N.  Allocating them at N*T and
     // writing FF*T was an out-of-bounds write that corrupted the device heap: that is what produced "invalid argument".
-    for (auto** p : {&x, &hn, &tmp, &o, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
+    for (auto** p : {&x, &hn, &tmp, &cur, &fi, &dn, &out, &hn2, &tmp2, &cur2, &fi2, &dn2, &out2}) hipMalloc(p, (size_t) N * T * 4);
+    hipMalloc(&o, (size_t) NH * HD * T * 4);   // the attention output is n_head*hd wide, not n_embd
     hipMalloc(&g1, (size_t) FF * T * 4); hipMalloc(&u1, (size_t) FF * T * 4);
     hipMalloc(&dyn, (size_t) 640 * T * 4); hipMalloc(&dyn2, (size_t) 640 * T * 4);
     hipMalloc(&q, (size_t) NH * HD * T * 4); hipMalloc(&k, (size_t) NKV * HD * T * 4); hipMalloc(&v, (size_t) NKV * HD * T * 4);
@@ -129,7 +135,8 @@ int main() {
     mm(dn, aU(W_d), g1, FF, N, T);
     dconv(tmp2, dn, dyn2, aU(base_f), N, T, 1); hipMemcpy(dn, tmp2, (size_t) N * T * 4, hipMemcpyDeviceToDevice);
     k_add<<<(N * T + 255) / 256, 256>>>(out, dn, fi, N * T);
-    printf("  layer ran: %s\n", hipGetErrorString(hipGetLastError()));
+    if (hipError_t e = hipGetLastError(); e != hipSuccess) { printf("  layer end error: %s\n", hipGetErrorString(e)); return 8; }
+    printf("  layer ran: clean (%d launches checked)\n", g_where);
 
     // ---- CPU reference of the SAME sequence, on a few channels ----
     std::vector<float> got((size_t) N * T); hipMemcpy(got.data(), out, got.size() * 4, hipMemcpyDeviceToHost);
