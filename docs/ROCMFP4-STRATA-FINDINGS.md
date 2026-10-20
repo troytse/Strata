@@ -13206,6 +13206,31 @@ the dequantisation it avoids is paid once per call.  So it wins at small T and l
 **What it does not do**: the 19K prefill is untouched, because that is where MMQ loses.  For the long-context target the dense
 still pays `dequant_f16` once per call - the item 8i176 identified.
 
+### 8i178. CORRECTION: the fused expert kernels are already persistent; the expert phase is not launch-bound
+
+I inferred from "3.8 s for 1.87 TFLOP" that the expert phase was launch-bound (489 GFLOP/s, 3% of the DP4A rate, and a tile count
+that would divide into ~39 us a tile).  **Reading the kernels shows that inference is wrong**: both fused expert kernels are
+already grid-stride persistent loops -
+
+```cpp
+for (int w = blockIdx.x; w < nwork; w += gridDim.x) { ... }   // moe_fused_iq.cu:1191 (gate/up) and :1505 (down)
+```
+
+- so there is no per-tile launch to remove, and the 3.8 s is time inside the kernel.
+
+**Neither floor explains it either**: 1.87 TFLOP in 3.827 s is 489 GFLOP/s (3% of the DP4A rate), and the weight traffic - 512
+experts a layer at ~2.75 MB, 48 layers - is ~68 GB in that time, i.e. **17.7 GB/s against a 232 GB/s floor** (~7.6%); even at four
+re-reads a tile it would be ~70 GB/s.
+
+So the expert phase is limited by something neither instrument measures: most likely the gather pattern of the routed rows and the
+LDS occupancy of the 96-row tile (which is what caps `kTileRows`), or a serialisation inside the kernel.  **Closing that needs a
+profiler that survives this workload** (`rocprofv3 --kernel-trace` does not; `--runtime-trace` only gives totals), so it stays
+unattributed here rather than guessed at.
+
+**What this costs the target**: the expert phase is 3.8 s of a 15.3 s prefill (25%).  If it ran at even a third of the dense GEMM's
+efficiency it would be ~1 s, which is most of the 2.9 s that 1,500 tok/s needs - so it remains the most valuable unattributed block,
+and the honest statement is that its limiter is unknown, not that it is launches.
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
