@@ -17,6 +17,7 @@
 // Modes: --serve (serve/server.py's engine protocol: READY / GEN / T / DONE / STOP / PP), --tokens IDS [--n N]
 // [--force IDS] [--dump-full-logits F] (tools/qwen35/kl.py's reference interface), --bench-pp N / --bench-tg N.
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/qwen35/dflash.hpp"
 #include "strata/core/family_layout.hpp"
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -1423,8 +1424,13 @@ struct Engine {
     /// `li` indexes the layer's state; positions *dpos .. + T - 1 (device), p0 the same on the host (eager grids);
     /// `verify`: a verify window - the GDN state is read, not written (commit() writes it for the kept rows).
     static constexpr int kDflashLayers[5] = {6, 16, 26, 36, 46};
+    static constexpr int kDflashRows = 8;        // dflash.block_size
+    static constexpr int N_MAX_DFLASH_T = 16;
     float* dflash_states = nullptr;   // [5][T][N] capture for the DFlash2 draft, set by whoever wants a draft
+    float* dflash_out = nullptr;      // [T][N] the draft's eight hidden rows
     int dflash_T = 0;
+    bool have_dflash = false;
+    strata::dflash::Weights dflash_w;
     void layer(const Layer& L, size_t li, int T, int64_t p0, const int32_t* dpos, bool graph_mode, bool verify,
                const float* wn, float* hout) {
         const auto& g = m->g;
@@ -1645,6 +1651,19 @@ struct Engine {
         k_rms<<<T, kThreads, 0, st>>>(x, m->mtp.attn_norm, h, N, m->eps);
         layer(m->mtp, m->layers.size(), T, p0, pos0_m, graph_mode, false, m->mtp_shnorm, hmtp);
         if (draft) head_rows(hmtp + (size_t) (T - 1) * N, 1, logits_m, pick_m);
+    }
+
+    /// The DFlash2 draft over the five captured states: eight hidden rows, and their greedy picks when drafting.  The states come
+    /// from the last verify pass, so this is called after a forward and before the next one.
+    void forward_dflash_draft(int T, bool draft) {
+        if (!have_dflash) return;
+        if (dflash_out == nullptr) CK(cudaMalloc(&dflash_out, (size_t) kDflashRows * N_MAX_DFLASH_T * 4));
+        if (!strata::dflash::forward(dflash_w, dflash_states, dflash_out, T, (void*) st)) {
+            std::fprintf(stderr, "strata-q36: dflash forward failed\n");
+            have_dflash = false;
+            return;
+        }
+        if (draft) head_rows(dflash_out, T, logits_m, pick_m);
     }
 
     /// After a verify window of T rows: the GDN state takes the first n_keep rows (conv history and recurrence run
