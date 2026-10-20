@@ -20,11 +20,19 @@ __device__ __forceinline__ i8v8 wmma_i8(i8v4 a, i8v4 b, i8v8 c) {
 }
 
 constexpr int BM = 128, BN = 128, BK = 64;
+// XOR swizzle of the 16-byte K chunk: with it, lanes reading consecutive rows hit different LDS banks.
+// The gfx1151 reports put the un-swizzled wave32/coopmat case at 8 of 32 banks; with A/B 16-byte aligned there is no
+// padding value that fixes it (all multiples of 16 B give gcd >= 4 with the 32 banks), which is why this is an XOR.
+template <bool SWZ>
+__device__ __forceinline__ int swz_off(int k, int row) {
+    return SWZ ? (k ^ ((row & 3) << 4)) : k;
+}
 
+template <bool SWZ>
 __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const int8_t* __restrict__ B,
                                             int* __restrict__ C, int M, int N, int K) {
-    __shared__ __align__(16) int8_t sA[BM][BK];
-    __shared__ __align__(16) int8_t sB[BN][BK];
+    __shared__ __align__(16) int8_t sA[2][BM][BK];
+    __shared__ __align__(16) int8_t sB[2][BN][BK];
     const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
     const int wm = wave & 1, wn = wave >> 1;               // 2 row groups x 4 col groups = 128 x 128
     const int num_n = (N + BN - 1) / BN;
@@ -35,29 +43,42 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
 #pragma unroll
         for (int j = 0; j < 2; ++j) acc[i][j] = i8v8{0, 0, 0, 0, 0, 0, 0, 0};
     // 8 waves x 32 lanes x 16 B = 4 KB a pass; A is BM x BK = 8 KB, B is BN x BK = 8 KB
-    const int r0 = tid >> 1, kq = (tid & 1) * 32;          // 128 rows, 2 halves of BK
-    for (int kb = 0; kb < K; kb += BK) {
-        *reinterpret_cast<int4*>(&sA[r0][kq]) =
-            *reinterpret_cast<const int4*>(A + (size_t) (m0 + r0) * K + kb + kq);
-        *reinterpret_cast<int4*>(&sB[r0][kq]) =
-            *reinterpret_cast<const int4*>(B + (size_t) (n0 + r0) * K + kb + kq);
+    const int r0 = tid >> 1;                              // 128 rows, 2 rows a thread
+    // double buffered: stage 0 is loaded, then each iteration prefetches the next stage into named registers while the
+    // current one is consumed - the same shape kernel_bk64 uses, and the reason it beats the single-buffer form.
+    auto stage = [&](int buf, int kb) {
+#pragma unroll
+        for (int q = 0; q < 2; ++q) {
+            const int kq = q * 32;
+            *reinterpret_cast<int4*>(&sA[buf][r0][swz_off<SWZ>(kq, r0)]) =
+                *reinterpret_cast<const int4*>(A + (size_t) (m0 + r0) * K + kb + kq);
+            *reinterpret_cast<int4*>(&sB[buf][r0][swz_off<SWZ>(kq, r0)]) =
+                *reinterpret_cast<const int4*>(B + (size_t) (n0 + r0) * K + kb + kq);
+        }
+    };
+    stage(0, 0);
+    int cur = 0;
+    for (int kb = 0; kb < K; kb += BK, cur ^= 1) {
         __syncthreads();
 #pragma unroll
         for (int ks = 0; ks < BK; ks += 16) {
             i8v4 a0, a1, a2, a3, b0, b1;
             // A fragments: wave's 64 rows, 16-row tiles; lane l16 addresses row l16 of the tile
-            a0 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 0 * 16 + (lane & 15)][ks]);
-            a1 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 1 * 16 + (lane & 15)][ks]);
-            a2 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 2 * 16 + (lane & 15)][ks]);
-            a3 = *reinterpret_cast<const i8v4*>(&sA[wm * 64 + 3 * 16 + (lane & 15)][ks]);
-            b0 = *reinterpret_cast<const i8v4*>(&sB[wn * 32 + 0 * 16 + (lane & 15)][ks]);
-            b1 = *reinterpret_cast<const i8v4*>(&sB[wn * 32 + 1 * 16 + (lane & 15)][ks]);
+            const int ra0 = wm * 64 + 0 * 16 + (lane & 15), ra1 = ra0 + 16, ra2 = ra0 + 32, ra3 = ra0 + 48;
+            const int rb0 = wn * 32 + 0 * 16 + (lane & 15), rb1 = rb0 + 16;
+            a0 = *reinterpret_cast<const i8v4*>(&sA[cur][ra0][swz_off<SWZ>(ks, ra0)]);
+            a1 = *reinterpret_cast<const i8v4*>(&sA[cur][ra1][swz_off<SWZ>(ks, ra1)]);
+            a2 = *reinterpret_cast<const i8v4*>(&sA[cur][ra2][swz_off<SWZ>(ks, ra2)]);
+            a3 = *reinterpret_cast<const i8v4*>(&sA[cur][ra3][swz_off<SWZ>(ks, ra3)]);
+            b0 = *reinterpret_cast<const i8v4*>(&sB[cur][rb0][swz_off<SWZ>(ks, rb0)]);
+            b1 = *reinterpret_cast<const i8v4*>(&sB[cur][rb1][swz_off<SWZ>(ks, rb1)]);
             acc[0][0] = wmma_i8(a0, b0, acc[0][0]); acc[1][0] = wmma_i8(a1, b0, acc[1][0]);
             acc[2][0] = wmma_i8(a2, b0, acc[2][0]); acc[3][0] = wmma_i8(a3, b0, acc[3][0]);
             acc[0][1] = wmma_i8(a0, b1, acc[0][1]); acc[1][1] = wmma_i8(a1, b1, acc[1][1]);
             acc[2][1] = wmma_i8(a2, b1, acc[2][1]); acc[3][1] = wmma_i8(a3, b1, acc[3][1]);
         }
         __syncthreads();
+        if (kb + BK < K) stage(cur ^ 1, kb + BK);
     }
     // store: this wave owns rows wm*64..+64, cols wn*32..+32; lane holds one 16x16 tile's 8 int32 for column lane_lo
     const int l16 = lane & 15, hi = lane >> 4;
@@ -70,7 +91,8 @@ __global__ void __launch_bounds__(256) k_i8(const int8_t* __restrict__ A, const 
         }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool swz = argc > 1 && argv[1][0] == '1';
     const int shapes[][3] = {{19000, 2560, 2560}, {19000, 2560, 6144}, {19000, 10240, 2560}};
     for (auto& s : shapes) {
         const int M = s[0], N = s[1], K = s[2];
@@ -79,17 +101,19 @@ int main() {
         if (hipMemset(A, 1, (size_t) M * K) || hipMemset(B, 1, (size_t) N * K)) return 1;
         const int blocks = ((M + BM - 1) / BM) * ((N + BN - 1) / BN);
         hipEvent_t e0, e1; hipEventCreate(&e0); hipEventCreate(&e1);
-        for (int i = 0; i < 2; ++i) k_i8<<<blocks, 256>>>(A, B, C, M, N, K);   // warm
+        for (int i = 0; i < 2; ++i) { if (swz) k_i8<true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false><<<blocks, 256>>>(A, B, C, M, N, K); }   // warm
         hipDeviceSynchronize();
         float best = 1e9f;
         for (int i = 0; i < 5; ++i) {
-            hipEventRecord(e0); k_i8<<<blocks, 256>>>(A, B, C, M, N, K); hipEventRecord(e1);
+            hipEventRecord(e0);
+            if (swz) k_i8<true><<<blocks, 256>>>(A, B, C, M, N, K); else k_i8<false><<<blocks, 256>>>(A, B, C, M, N, K);
+            hipEventRecord(e1);
             hipEventSynchronize(e1);
             float ms = 0; hipEventElapsedTime(&ms, e0, e1); if (ms < best) best = ms;
         }
         const double tflop = 2.0 * M * N * K / 1e12;
-        std::printf("  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
-                    M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
+        std::printf("  swz=%d  M %6d N %6d K %6d : %7.1f ms -> %6.2f TOP/s  (%.0f%% of 59.39)\n",
+                    (int) swz, M, N, K, best, tflop / (best / 1e3), 100.0 * tflop / (best / 1e3) / 59.39);
         hipFree(A); hipFree(B); hipFree(C);
     }
     return 0;
