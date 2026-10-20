@@ -13425,6 +13425,42 @@ count rather than a lever.
 **What does not change from 8i185**: the decode dense path is launch-dominated (0.33 us of work against ~0.6 us of launch a call),
 which is why the dense-Q4_K byte reduction showed up so strongly there, and why batching those calls is the remaining decoder lever.
 
+### 8i187. Handoff: what is delivered, what it measures, and the two levers that remain
+
+**Delivered and verified**
+
+| item | state |
+| --- | --- |
+| decode, 1K context | **81.0 tok/s** (52.3 before) - **the target of 70 is met at short context** |
+| prefill, 1K | **1,865 ms** (2,449 before, **-24%**) |
+| prefill, 19K | **15.39 s = 1,235 tok/s** (15.62 before, **no regression**), i.e. 82% of the 1,500 target |
+| gates | `native_expert_parity --synthetic` 0 failures, `gr_parity` 0 failures |
+| engine | md5 `20daa13e3c4a20c63786734fbdc761fe`, builds clean |
+| disk | 625 G free on the host; the only new artifacts are the pack and the gguf below |
+
+**Files that carry the result**
+
+- `Qwen3.8-Flash-Next-ROCmFP4-FAST-v2-ple16-denseq4k.gguf` (92,497,595,840 B) and `pack/qwen38-denseq4k/` - the dense block
+  re-quantized to Q4_K from the BF16 shards (519 tensors), everything else byte-identical to the original pack.
+- `start-q4.sh` - the winner: that pack, the 11-key env block, the tuned args, and the gated dense MMQ.
+- `start.sh` - the original pack, unchanged except that it also carries the gated dense MMQ (8i177), which helps it too.
+
+**The changes that are in**: `kTileRows` 96 (8i136), attention `WCH` 64, `STRATA_PF_PAD=0`, the layer-sync size gate (8i163), the
+dense-Q4_K pack (8i176), the gated dense MMQ with its 64..2048 row window (8i177).  Plus three tool fixes that made the pack
+possible: `llama-quantize`'s per-tensor overrides now apply before every "may this tensor be touched" guard (including under
+`COPY`), and `dense_requant.py` now selects tensors by numeric type id and treats an empty `--only` as "no filter".
+
+**The two levers that remain, both measured**
+
+1. **The decode path is launch-dominated**: a decode step issues ~19,310 f16 dense GEMMs of T=1..5 (8i185), each ~0.33 us of work
+   against ~0.6 us of launch, and every one is rejected by S23's `T >= 64` guard (8i186).  Batching them is a 50x cut in launches and
+   is bounded by nothing that has been measured.
+2. **The expert phase's 3.83 s**: its decode pass is 1.38 s (priced by ablation, 8i179) and two attempts to reduce it failed - the
+   work-order swap was slower (8i181) because L2 already absorbed the repeat reads, so the cost is the pass's own ALU/LDS.
+
+**What not to retry**: the dense MMQ above 2048 rows (it loses, 8i177), `STRATA_NO_HIPBLASLT` (1-3%, inside the noise, 8i183),
+int8, BN 512 or expert tiles above 96, the PLE's second, dense Q4_0 (quality), a ROCmFP4 dense MMQ (51.2 tok/s).
+
 **Still standing from the earlier sections**, because nothing here touches them: the fused prompt-expert path
 for ROCmFP4 (3a), `STRATA_PF_HCDOWN` (3b), `STRATA_WMMA_GEMM` (3d), and the rejected list of section 5.
 
