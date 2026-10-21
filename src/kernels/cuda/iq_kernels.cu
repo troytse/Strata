@@ -2886,7 +2886,9 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n) s[q][c] += S::apply(w[q], xbase + off[c] + kbx * (F::qk / 32), iqs);
         }
-        if constexpr (TS && !HW) {
+        // The butterfly addresses one lane per (row, token) pair and needs a warp's worth of them; RPW*GRP_NC
+        // is 16 here, so its lane map wraps and two lanes can write the same output.  Plain reduce instead.
+        if constexpr (TS && !HW && s26ts::pow2_ceil(RPW * GRP_NC) >= 32) {
             constexpr int P = s26ts::pow2_ceil(RPW * GRP_NC);
             float v[P];
 #pragma unroll
@@ -2980,7 +2982,9 @@ __global__ void __launch_bounds__(256) s27_down_kernel(const unsigned long long*
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n) s[q][c] += S::apply(w[q], hbase + off[c] + kbx * (F::qk / 32), iqs);
         }
-        if constexpr (TS) {
+        // The butterfly addresses one lane per (row, token) pair and needs a warp's worth of them; RPW*GRP_NC
+        // is 16 here, so its lane map wraps and two lanes can write the same output.  Plain reduce instead.
+        if constexpr (TS && s26ts::pow2_ceil(RPW * GRP_NC) >= 32) {
             constexpr int P = s26ts::pow2_ceil(RPW * GRP_NC);
             float v[P];
 #pragma unroll
