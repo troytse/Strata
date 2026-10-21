@@ -434,6 +434,9 @@ private:
     bool ple_stage() const { return lb_ <= 1 && 1 < le_; }   ///< holds layer 1, where the PLE block runs
     void stage_inputs(int T, const int32_t* tokens, int64_t pos0);
     bool staged_ = false;
+    /// STRATA_VERIFY_UNCACHED: the window is enqueued directly instead of captured into a graph, so the
+    /// stage-timing events inside the layer path are not dropped.  A profiling mode only.
+    bool uncached_ = false;
     bool copy_used_ = false;
     bool capture_commit(std::string& err);
     bool record_window(int T, cudaStream_t cs, std::string& err);

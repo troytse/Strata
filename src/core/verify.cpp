@@ -2009,6 +2009,12 @@ bool Verifier::capture(int T, std::string& err) {
         else
             (void) cudaGetLastError();
     }
+    if (std::getenv("STRATA_VERIFY_UNCACHED") != nullptr) {
+        // Profiling mode: enqueue the window straight onto the stream, with no capture in between, so that the
+        // events the layer path records survive.  Slower (no graph), and only for reading the stage split.
+        uncached_ = true;
+        return record_window(T, cs_, err);
+    }
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
         return false;
@@ -2404,7 +2410,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                            [this] { (void) release_gpu_waits(5000); });
     const cudaError_t le = launch.status();
 #else
-    const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+    const cudaError_t le = uncached_ ? cudaSuccess : cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
 #endif
     trace_ev("LAUNCHED", -1, -1, (int64_t) le);
     if (le != cudaSuccess) { err = std::string("verify: launch: ") + cudaGetErrorString(le); return false; }

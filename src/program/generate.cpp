@@ -5902,10 +5902,11 @@ int main(int argc, char** argv) {
     // dropped, so a captured graph cannot carry these events and the numbers would be zeros that read as
     // "every stage is free".  Refusing is the fix.
     if (o.stage_timing) {
-        if (!o.no_capture) {
+        // STRATA_VERIFY_UNCACHED runs the window without a capture, which is the other way the events survive.
+        if (!o.no_capture && std::getenv("STRATA_VERIFY_UNCACHED") == nullptr) {
             std::fprintf(stderr, "strata generate: --stage-timing records CUDA events inside the layer path, "
                                  "and an event record inside a stream capture is silently dropped. Pass "
-                                 "--no-capture as well.\n");
+                                 "--no-capture as well (or set STRATA_VERIFY_UNCACHED=1).\n");
             return 2;
         }
         if (!strata::core::stage_timing_enable()) {
