@@ -2909,7 +2909,9 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
                     if constexpr (HW) {
 #pragma unroll
                         for (int off = 8; off > 0; off >>= 1)
-                            s[q][c] += __shfl_down_sync(0xffffffffu, s[q][c], (unsigned) off, 16);
+                            // __activemask() rather than a full mask: if a lane left the loop early the full mask would
+                            // shuffle an inactive lane, which is undefined.  Within a half both halves are uniform here.
+                            s[q][c] += __shfl_down_sync(__activemask(), s[q][c], (unsigned) off, 16);
                     } else {
                         s[q][c] = warp_sum(s[q][c]);
                     }
