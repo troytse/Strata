@@ -2484,7 +2484,11 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n) s[q][c] += Split<21>::apply(w[q], xbase + off[c] + kbx * 8, iqs);
         }
-        if constexpr (TS) {   // S26: all RPW x GRP_NC sums in one transposed butterfly (bitwise the same sums)
+        // The transposed butterfly gives one lane per (row, token) pair, so it needs a full warp's worth of them;
+        // with fewer (RPW=1 gives pow2_ceil(1*GRP_NC)=8) its lane map wraps and two lanes write the same output - a
+        // race, and the token stream then differs run to run.  Fall back to the plain reduce below, which the
+        // comment says is bitwise the same sums.
+        if constexpr (TS && s26ts::pow2_ceil(RPW * GRP_NC) >= 32) {   // S26: the transposed butterfly (bitwise the same sums)
             constexpr int P = s26ts::pow2_ceil(RPW * GRP_NC);
             float v[P];
 #pragma unroll
@@ -2598,7 +2602,11 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n) s[q][c] += Split<20>::apply(w[q], hbase + off[c] + kbx, iqs);
         }
-        if constexpr (TS) {   // S26: all RPW x GRP_NC sums in one transposed butterfly (bitwise the same sums)
+        // The transposed butterfly gives one lane per (row, token) pair, so it needs a full warp's worth of them;
+        // with fewer (RPW=1 gives pow2_ceil(1*GRP_NC)=8) its lane map wraps and two lanes write the same output - a
+        // race, and the token stream then differs run to run.  Fall back to the plain reduce below, which the
+        // comment says is bitwise the same sums.
+        if constexpr (TS && s26ts::pow2_ceil(RPW * GRP_NC) >= 32) {   // S26: the transposed butterfly (bitwise the same sums)
             constexpr int P = s26ts::pow2_ceil(RPW * GRP_NC);
             float v[P];
 #pragma unroll
