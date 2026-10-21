@@ -13774,6 +13774,12 @@ int main(int argc, char** argv) {
         }
         const double pool_ms0 = drive.cpu_ms;
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
+        // STRATA_PHASE_TIMING: where a decode round's wall time goes, to the millisecond, without touching the
+        // numerical path.  Each round is verify -> commit -> draft; the three are the only places a round waits.
+        const bool pt_on = std::getenv("STRATA_PHASE_TIMING") != nullptr;
+        double pt_verify = 0, pt_commit = 0, pt_draft = 0;
+        // and inside verify: the GPU-reach wait, the CPU expert pool and the host work, as the Verifier counts them
+        double pt_wait = 0, pt_pool = 0, pt_host = 0;
         while ((int64_t) produced.size() < max_new) {
             const Clock::time_point t0 = Clock::now();
             int T = S_mtp;
@@ -13849,9 +13855,17 @@ int main(int argc, char** argv) {
             if (adapt_nowait()) apply_pending(false);
                 else if (pending.empty() || ++pending_age >= adapt_lag()) apply_pending(true);
             if (use_mtp && mtp.prob() && !from_sfx && T_mtp > 1 && o.spec_corrupt <= 0) ver.set_spec_q(mtp.spec_q(), T_mtp - 1);
+            const double pt_ms0[3] = {ver.ms_wait, ver.ms_pool, ver.ms_host};
             if (!ver.run(T, window.data(), p, &drive_pool_multi, &drive, outv.data(), err)) {
                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                 return 1;
+            }
+            const Clock::time_point pt_t1 = Clock::now();
+            if (pt_on) {
+                pt_verify += std::chrono::duration<double, std::milli>(pt_t1 - t0).count();
+                pt_wait += ver.ms_wait - pt_ms0[0];
+                pt_pool += ver.ms_pool - pt_ms0[1];
+                pt_host += ver.ms_host - pt_ms0[2];
             }
             // STRATA_DFLASH_PROBE: the draft's forward over the states this window captured, and the eight greedy picks it makes.
             // Read-only with respect to the decode: nothing is fed back until acceptance has been measured (docs/DFLASH-PLAN.md 21).
@@ -13932,6 +13946,10 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                 return 1;
             }
+            if (pt_on) {
+                const Clock::time_point pt_t2 = Clock::now();
+                pt_commit += std::chrono::duration<double, std::milli>(pt_t2 - pt_t1).count();
+            }
             ++rounds;
             drafts_total += T - 1;
             drafts_ok += a;
@@ -13951,6 +13969,7 @@ int main(int argc, char** argv) {
                 total_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 break;
             }
+            const Clock::time_point pt_t2b = Clock::now();
             const bool drafted = !use_mtp || (int64_t) produced.size() >= max_new ||
                                  mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) o.spec_min_p);
             if (adapt_thr.joinable()) adapt_thr.join();
@@ -13959,6 +13978,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                 return 1;
             }
+            if (pt_on) pt_draft += std::chrono::duration<double, std::milli>(Clock::now() - pt_t2b).count();
             x = outv[(size_t) a];
             p += a + 1;
             const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -13975,6 +13995,18 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (hashes != nullptr) std::fclose(hashes);
+        if (pt_on && rounds > 0) {
+            const double w = (double) rounds;
+            const double tot = pt_verify + pt_commit + pt_draft;
+            std::printf("%-24s %.1f ms/round = verify %.1f (%.0f%%) + commit %.1f (%.0f%%) + draft %.1f (%.0f%%);"
+                        " sum %.1f vs decode %.1f, gap %.1f\n", "phase timing",
+                        tot / w, pt_verify / w, tot > 0 ? 100.0 * pt_verify / tot : 0.0,
+                        pt_commit / w, tot > 0 ? 100.0 * pt_commit / tot : 0.0,
+                        pt_draft / w, tot > 0 ? 100.0 * pt_draft / tot : 0.0,
+                        tot / w, total_ms / w, total_ms / w - tot / w);
+            std::printf("%-24s of verify %.1f: GPU-reach wait %.1f, CPU expert pool %.1f, host %.1f\n",
+                        "  its split", pt_verify / w, pt_wait / w, pt_pool / w, pt_host / w);
+        }
         std::printf("%-24s %lld rounds of %d, drafts accepted %lld of %lld (%.3f), %.2f tokens per round\n",
                     "speculation", (long long) rounds, o.spec, (long long) drafts_ok, (long long) drafts_total,
                     drafts_total > 0 ? (double) drafts_ok / (double) drafts_total : 0.0,
