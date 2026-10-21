@@ -13996,6 +13996,9 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (hashes != nullptr) std::fclose(hashes);
+        // STRATA_VERIFY_TRACE: the GPU breadcrumbs of the last window, per layer and per stage (a dump that only
+        // diag() used to make, on a stalled window - a finished run has to ask for it).
+        if (std::getenv("STRATA_VERIFY_TRACE") != nullptr) ver.trace_dump(stderr);
         if (pt_on && rounds > 0) {
             const double w = (double) rounds;
             const double tot = pt_verify + pt_commit + pt_draft;
