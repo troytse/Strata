@@ -2819,7 +2819,7 @@ template<> struct S27<101> {   // Q4_0_ROCMFP4_FAST (findings 8dp): the s27 fami
     }
 };
 
-template<int TG, bool LX, int RPW, bool TS>
+template<int TG, bool LX, int RPW, bool TS, bool HW = false>
 __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                      const int32_t* __restrict__ grp_start,
                                                      const int32_t* __restrict__ n_groups,
@@ -2832,7 +2832,11 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row0 = blockIdx.x * GU_ROWS * RPW + warp;
+    // HW (STRATA_S27_HALF): lanes 0..15 carry row r and 16..31 row r+1, each striding the k-items by 16,
+    // so nb*F::ipb (80 for q4_K at n_embd 2560) divides exactly; a 32-wide stride left 2.5 a lane and the
+    // warp waited on the half that ran three.  The reduce and the write-back follow the same half.
+    const int half = HW ? (lane >> 4) : 0, hl = HW ? (lane & 15) : lane;
+    const int row0 = blockIdx.x * GU_ROWS * RPW * (HW ? 2 : 1) + warp * (HW ? 2 : 1) + half;
     const bool live = row0 + GU_ROWS * (RPW - 1) < 2 * L.n_ff;
     const uint8_t* blob = (const uint8_t*) grp_ptr[g];
     const uint8_t* wr[RPW];
@@ -2871,7 +2875,7 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
         for (int q = 0; q < RPW; ++q)
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c) s[q][c] = 0.0f;
-        for (int k = lane; k < nb * F::ipb; k += 32) {
+        for (int k = hl; k < nb * F::ipb; k += (HW ? 16 : 32)) {
             const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
             typename S::W w[RPW];
 #pragma unroll
@@ -2882,7 +2886,7 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
                 for (int c = 0; c < GRP_NC; ++c)
                     if (c < n) s[q][c] += S::apply(w[q], xbase + off[c] + kbx * (F::qk / 32), iqs);
         }
-        if constexpr (TS) {
+        if constexpr (TS && !HW) {
             constexpr int P = s26ts::pow2_ceil(RPW * GRP_NC);
             float v[P];
 #pragma unroll
@@ -2901,12 +2905,20 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
         for (int q = 0; q < RPW; ++q)
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c)
-                if (c < n) s[q][c] = warp_sum(s[q][c]);
+                if (c < n) {
+                    if constexpr (HW) {
+#pragma unroll
+                        for (int off = 8; off > 0; off >>= 1)
+                            s[q][c] += __shfl_down_sync(0xffffffffu, s[q][c], (unsigned) off, 16);
+                    } else {
+                        s[q][c] = warp_sum(s[q][c]);
+                    }
+                }
 #pragma unroll
         for (int q = 0; q < RPW; ++q)
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c)
-                if (c < n && lane == c) (upq[q] ? up : gate)[(size_t) (e + c) * L.n_ff + rr[q]] = s[q][c];
+                if (c < n && hl == c) (upq[q] ? up : gate)[(size_t) (e + c) * L.n_ff + rr[q]] = s[q][c];
     }
 }
 
@@ -2991,12 +3003,12 @@ __global__ void __launch_bounds__(256) s27_down_kernel(const unsigned long long*
     }
 }
 
-template<int TG, int TD, bool LX, int RG, int RD, bool TS>
+template<int TG, int TD, bool LX, int RG, int RD, bool TS, bool HW = false>
 void s27_launch(const NativeExpertLayout& L, int64_t cap_groups, cudaStream_t s, const unsigned long long* grp_ptr,
                 const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok,
                 const block_q8_1* X, float* gate, float* up, float* h, block_q8_1* hq, float* out, long long nh) {
-    const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG)), (unsigned) cap_groups);
-    s27_gu_kernel<TG, LX, RG, TS><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG * (HW ? 2 : 1))), (unsigned) cap_groups);
+    s27_gu_kernel<TG, LX, RG, TS, HW><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
     const dim3 gd((unsigned) (L.n_embd / (8 * RD)), (unsigned) cap_groups);
     s27_down_kernel<TD, LX, RD, TS><<<gd, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
@@ -3006,6 +3018,17 @@ void s27_launch_ts(bool ts, const NativeExpertLayout& L, int64_t cap_groups, cud
                    const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                    const int32_t* ent_dst, const int32_t* ent_tok, const block_q8_1* X, float* gate, float* up, float* h,
                    block_q8_1* hq, float* out, long long nh) {
+    // STRATA_S27_HALF: the half-warp geometry (see s27_gu_kernel).  Off by default; the layout and the reduce are
+    // both per half, so it is a separate instantiation rather than a runtime branch inside the kernel.
+    static const bool half_warp = [] {
+        const char* e = std::getenv("STRATA_S27_HALF");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (half_warp) {
+        if (ts) s27_launch<TG, TD, true, 4, 4, true, true>(L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh);
+        else s27_launch<TG, TD, true, 4, 4, false, true>(L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh);
+        return;
+    }
     if (ts) s27_launch<TG, TD, true, 4, 4, true>(L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh);
     else s27_launch<TG, TD, true, 4, 4, false>(L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh);
 }
