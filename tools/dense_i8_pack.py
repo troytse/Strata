@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a per-row int8 copy of a pack's DENSE tensors (plan A of docs/HEADROOM-Q4.md 6.11).
+"""Build a per-row int8 copy of a pack's DENSE tensors (plan A of Strata/docs/HEADROOM-Q4.md 6.11).
 
 The int8 WMMA kernel (probes/i8_gemm_probe.cu k_i8_tiled) is verified element-exact and measures 42.7 TOP/s, 1.92x the F16
 path it would replace.  It needs int8 operands with ONE scale a row, while the pack's dense weights are Q4_K with a scale
