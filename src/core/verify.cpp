@@ -964,16 +964,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int64_t HV = g.ssm_v_heads, HK = g.ssm_k_heads, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const int64_t IQ = g.idx_q_heads, ID = g.idx_key_dim, NE = g.n_expert, MT = max_t_;
     const QsaShapes s = shapes_of(g);
-    // STRATA_VERIFY_STAGES: with STRATA_VERIFY_UNCACHED the window is not captured, so events recorded here survive
-    // and can price the two halves of a layer: post() is the routed experts and their combine, pre() is the next
-    // layer's mixer.  NO SYNCHRONIZATION DURING THE WINDOW: the all-resident path needs the host to keep serving its
-    // doorbells, so the pairs are recorded as they go and read once the window is over.  Profiling only.
-    static const bool stg_on = std::getenv("STRATA_VERIFY_STAGES") != nullptr;
-    const size_t stg_pairs = stg_on ? (size_t) (le_ - lb_) * 2 : 0;
-    std::vector<cudaEvent_t> stg_ev(stg_pairs * 2, nullptr);
-    size_t stg_i = 0;
-    if (stg_on)
-        for (auto& e : stg_ev) cudaEventCreate(&e);
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -1845,10 +1835,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     }
     for (int64_t l = lb_; l < le_; ++l)
         for (int grp = 0; grp < G; ++grp) {
-            const size_t stg_hi = stg_i++;
-            if (stg_on) cudaEventRecord(stg_ev[stg_hi * 2], cs);
             if (!post(l, grp)) return false;
-            if (stg_on) cudaEventRecord(stg_ev[stg_hi * 2 + 1], cs);
             // DFlash2's five inputs: this layer's per-token state, inside the recorded graph so every window refills it
             if (have_dflash_ && grp + 1 == G && dflash_states_ != nullptr && (int64_t) T <= dflash_T_)
                 for (int k = 0; k < 5; ++k)
@@ -1859,10 +1846,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             std::fprintf(stderr, "strata verify: DIAG capture layer %lld -> slot %d, T %d, mixed %p\n",
                                          (long long) l, k, T, (void*) mixed_);
                     }
-            const size_t stg_hi2 = stg_i++;
-            if (stg_on) cudaEventRecord(stg_ev[stg_hi2 * 2], cs);
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
-            if (stg_on) cudaEventRecord(stg_ev[stg_hi2 * 2 + 1], cs);
         }
     if (le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = hand_out_ + (size_t) hrow0 * HB;
@@ -1872,21 +1856,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         return true;
     }
 
-    if (stg_on) {
-        // even index = experts (post), odd = mixer (pre), alternating in the order the loop ran them
-        double st_ev_sum = 0, st_mix_sum = 0;
-        for (size_t k = 0; k < stg_i; ++k) {
-            float ev_ms = 0;
-            cudaEventSynchronize(stg_ev[k * 2 + 1]);
-            cudaEventElapsedTime(&ev_ms, stg_ev[k * 2], stg_ev[k * 2 + 1]);
-            if (k % 2 == 0) st_ev_sum += ev_ms; else st_mix_sum += ev_ms;
-        }
-        for (auto& e : stg_ev) cudaEventDestroy(e);
-        static int stg_shown = 0;
-        if (stg_shown++ < 3)
-            std::fprintf(stderr, "strata verify stages: window T=%d, experts %.2f ms + mixer %.2f ms = %.2f ms\n",
-                         T, st_ev_sum, st_mix_sum, st_ev_sum + st_mix_sum);
-    }
     // ---- the head, T columns, and the argmax of each
     stamp(g.n_layers, 0, 0);
     {
