@@ -3141,6 +3141,70 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                    m.steps_dev + t0 * strata::kernels::kStepCount, m.cap,
                                                                    s, m.attn_scratch, m.attn + t0 * ZV, nb, m.cs);
                         }
+                    // STRATA_QSA_PROBE=<file>: one row, one head, everything the attention kernel read - the q row,
+                    // its selection, each cell's page entry and raw int8 K/V rows with their fp16 scales - plus the
+                    // row it wrote.  The point is a reference that can be computed OUTSIDE the kernel (Python, FP64)
+                    // on the ENGINE's own pools: the parity harness agrees to 1.5e-6 on synthetic pools while the
+                    // engine's logits differ by 10% on real ones, and this is what tells the two apart.
+                    static const char* probe_env = std::getenv("STRATA_QSA_PROBE");   // one lookup, not one a layer
+                    if (probe_env != nullptr) {
+                        const char* probe = probe_env;
+                        static bool probed = false;
+                        static const int64_t want_idx = [] {
+                            const char* e = std::getenv("STRATA_QSA_PROBE_IDX");
+                            return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 0;
+                        }();
+                        if (!probed && qsa_index == want_idx) {
+                            probed = true;
+                            cudaStreamSynchronize(m.cs);
+                            const int64_t HD_ = s.head_dim, NH_ = s.n_head, NKV_ = s.n_head_kv;
+                            const int64_t qrow_i = T > 1 ? T - 1 : 0;
+                            const int64_t w_ = [&] {
+                                int32_t stv[kernels::kStepCount] = {};
+                                cudaMemcpy(stv, m.steps_dev + qrow_i * kernels::kStepCount, sizeof stv, cudaMemcpyDeviceToHost);
+                                return (int64_t) stv[kernels::kStepWidth];
+                            }();
+                            std::vector<int32_t> pages((size_t) w_);
+                            std::vector<int32_t> ids((size_t) w_);
+                            std::vector<float> qall((size_t) (NH_ * HD_)), oall((size_t) (NH_ * HD_));
+                            std::vector<int8_t> kb((size_t) (NKV_ * w_ * HD_)), vb((size_t) (NKV_ * w_ * HD_));
+                            std::vector<uint16_t> ks((size_t) (NKV_ * w_ * 4)), vs((size_t) (NKV_ * w_ * 4));
+                            cudaMemcpy(ids.data(), m.sel_ids + qrow_i * m.cap, (size_t) w_ * 4, cudaMemcpyDeviceToHost);
+                            for (int64_t c = 0; c < w_; ++c)
+                                cudaMemcpy(&pages[(size_t) c], pools.page_table + ids[(size_t) c] / s.page_size, 4,
+                                           cudaMemcpyDeviceToHost);
+                            cudaMemcpy(qall.data(), m.q + qrow_i * ZV, (size_t) (NH_ * HD_) * 4, cudaMemcpyDeviceToHost);
+                            cudaMemcpy(oall.data(), m.attn + qrow_i * ZV, (size_t) (NH_ * HD_) * 4, cudaMemcpyDeviceToHost);
+                            for (int64_t kvh = 0; kvh < NKV_; ++kvh)
+                                for (int64_t c = 0; c < w_; ++c) {
+                                    const int64_t page = pages[(size_t) c];
+                                    if (page < 0) continue;
+                                    const int64_t row = (page * NKV_ + kvh) * s.page_size + ids[(size_t) c] % s.page_size;
+                                    const size_t at = (size_t) ((kvh * w_ + c) * HD_);
+                                    cudaMemcpy(kb.data() + at, pools.k_q + row * HD_, (size_t) HD_, cudaMemcpyDeviceToHost);
+                                    cudaMemcpy(vb.data() + at, pools.v_q + row * HD_, (size_t) HD_, cudaMemcpyDeviceToHost);
+                                    cudaMemcpy(ks.data() + (size_t) (kvh * w_ + c) * 4, pools.k_scale + row * (HD_ / 64), 8,
+                                               cudaMemcpyDeviceToHost);
+                                    cudaMemcpy(vs.data() + (size_t) (kvh * w_ + c) * 4, pools.v_scale + row * (HD_ / 64), 8,
+                                               cudaMemcpyDeviceToHost);
+                                }
+                            if (std::FILE* f = std::fopen(probe, "wb")) {
+                                const int32_t hdr[8] = {0x51535052, (int32_t) qsa_index, (int32_t) qrow_i, (int32_t) w_,
+                                                        (int32_t) NKV_, (int32_t) s.page_size, (int32_t) HD_, (int32_t) NH_};
+                                std::fwrite(hdr, 4, 8, f);
+                                std::fwrite(ids.data(), 4, ids.size(), f);
+                                std::fwrite(kb.data(), 1, kb.size(), f);
+                                std::fwrite(vb.data(), 1, vb.size(), f);
+                                std::fwrite(ks.data(), 2, ks.size(), f);
+                                std::fwrite(vs.data(), 2, vs.size(), f);
+                                std::fwrite(qall.data(), 4, qall.size(), f);
+                                std::fwrite(oall.data(), 4, oall.size(), f);
+                                std::fclose(f);
+                                std::fprintf(stderr, "strata probe: wrote %s (layer %lld row %lld w %lld heads %lld)\n",
+                                             probe, (long long) qsa_index, (long long) qrow_i, (long long) w_, (long long) NH_);
+                            }
+                        }
+                    }
                     if (st.kv_rot || st.kv_hybrid) strata::kernels::fwht256_inplace_cuda(m.attn, T * 24, m.cs);
                     pt.mark(kPfQsa, cs);
                     const int64_t ld_a = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
