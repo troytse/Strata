@@ -1515,9 +1515,17 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     // the tensor-core kernels are compiled out on AMD (its major version is not a CUDA sm); RDNA4 has its own int8-KV
     // matrix-core kernel, opt-in (STRATA_HIP_WMMA=1); everything else keeps the old kernel
     (void) turing; (void) volta;
+    // M4: the matrix-core kernel wins big on PROMPT-sized query counts and loses on a decode window's handful of
+    // queries (its fragments are a 16-query tile, so a 4-6 query window wastes most of every WMMA).  This gate is
+    // what separates the two: measured on the denseq4k pack, 8K prefill 961 -> 1175 tok/s (+22%) and 24K 937 ->
+    // 1171 (+25%) with the matrix cores, while a decode window's n_q stays in the single digits.
+    static const int64_t wmma_min_q = [] {
+        const char* e = std::getenv("STRATA_HIP_WMMA_MIN_Q");
+        return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 64;
+    }();
     if (pools.k_q != nullptr && pools.v_q != nullptr && pools.k_scale != nullptr && pools.v_scale != nullptr &&
         pools.k_q4 == nullptr && pools.v_q4 == nullptr && s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv &&
-        cap > 0 && ids && steps && pools.page_table && hip_wmma_usable())
+        cap > 0 && ids && steps && pools.page_table && n_q >= wmma_min_q && hip_wmma_usable())
         return launch_wmma(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
     return false;
 #endif
