@@ -1663,29 +1663,12 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                             (void) av;
                             const int code0[4] = {A0[0], A0[1], A0[2], A0[3]};
                             const int code1[4] = {A1[0], A1[1], A1[2], A1[3]};
-                            // Two codes a instruction, the reference engine's trick: 0x64646464 is block byte 0x64,
-                            // and an f16 whose high byte is 0x64 reads 1024 + its low byte (1024 needs 11 mantissa
-                            // bits, so +0..15 is exact), so a byte permute turns two packed nibbles into two f16
-                            // AT 1024 + code; subtract the 1024 with one __hadd2 and apply d/bias with one __hfma2.
-                            // The scalar form this replaces spent 16 shifts, 16 masks, 32 conversions and 32 fmaf on
-                            // the same 32 values.
-                            const __half2 magic = __float2half2_rn(-1024.0f);
-                            const __half2 sc2 = __float2half2_rn(sw.x), bi2 = __float2half2_rn(sw.y);
 #pragma unroll
-                            for (int w = 0; w < 4; ++w) {
-                                const unsigned c0 = (unsigned) code0[w], c1 = (unsigned) code1[w];
-                                const __half2 a0 = __hfma2(__hadd2(__builtin_bit_cast(__half2,
-                                                        __byte_perm(c0, 0x64646464u, 0x01050004u)), magic), sc2, bi2);
-                                const __half2 a1 = __hfma2(__hadd2(__builtin_bit_cast(__half2,
-                                                        __byte_perm(c0, 0x64646464u, 0x03070206u)), magic), sc2, bi2);
-                                const __half2 a2 = __hfma2(__hadd2(__builtin_bit_cast(__half2,
-                                                        __byte_perm(c1, 0x64646464u, 0x01050004u)), magic), sc2, bi2);
-                                const __half2 a3 = __hfma2(__hadd2(__builtin_bit_cast(__half2,
-                                                        __byte_perm(c1, 0x64646464u, 0x03070206u)), magic), sc2, bi2);
-                                A0h[4 * w + 0] = a0.x; A0h[4 * w + 1] = a0.y;
-                                A0h[4 * w + 2] = a1.x; A0h[4 * w + 3] = a1.y;
-                                A1h[4 * w + 0] = a2.x; A1h[4 * w + 1] = a2.y;
-                                A1h[4 * w + 2] = a3.x; A1h[4 * w + 3] = a3.y;
+                            for (int i = 0; i < 16; ++i) {
+                                const int c0 = (code0[i >> 2] >> (8 * (i & 3))) & 0x0F;
+                                const int c1 = (code1[i >> 2] >> (8 * (i & 3))) & 0x0F;
+                                A0h[i] = (_Float16) fmaf(sw.x, (float) c0, sw.y);
+                                A1h[i] = (_Float16) fmaf(sw.x, (float) c1, sw.y);
                             }
                         }
 #pragma unroll
