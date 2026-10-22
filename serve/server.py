@@ -3097,6 +3097,7 @@ class Service:
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
         self.reasoning_loop_recovery = False
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
+
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
         self.tool_call_recovery = False                   # opt-in: tool calls in forms next to the template's
@@ -3206,13 +3207,33 @@ class Service:
         prompt from it would send nothing, #351).  Reporting only: requests are checked in prepare()."""
         return int(getattr(self.engine, "max_context", 0) or getattr(self.engine, "known_ctx", 0) or 0)
 
+    def _no_tools_thinking_cap(self) -> int:
+        """The thinking cap for requests that carry NO tool schemas (STRATA_NO_TOOLS_THINKING_CAP, 0: none).
+
+        Measured 2026-10-22: with the matrix-core prompt attention the shape 'system prompt, no tools' thinks to the
+        token limit and emits content=0, while the very same prompt WITH the 82 schemas answers in 910 characters.
+        Capping only that shape keeps the +21% prefill without touching the thinking budget of an agent that does
+        carry tools.  Read from the environment first, then from the run config's engine env block (which is where
+        the start script puts it); resolved per request because the config path is only known after main()."""
+        v = os.environ.get("STRATA_NO_TOOLS_THINKING_CAP")
+        if not v and self.config_path:
+            try:
+                v = str((runconfig.load(self.config_path).get("env") or {}).get("STRATA_NO_TOOLS_THINKING_CAP") or 0)
+            except (OSError, ValueError):
+                v = 0
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def reasoning_budget(self, req) -> int | None:
         """#123: the most tokens this request may think, or None: the request's `reasoning_budget_tokens`, else the
         config's.  0 (or less) means no budget, so a request can turn a configured one off.  ValueError (a 400) for
         anything that is not a whole number."""
         value = (req or {}).get("reasoning_budget_tokens") if isinstance(req, dict) else None
         if value is None:
-            value = self.reasoning_budget_tokens
+            no_tools = isinstance(req, dict) and not req.get("tools")
+            value = (self._no_tools_thinking_cap() if no_tools else 0) or self.reasoning_budget_tokens
         if isinstance(value, float) and value.is_integer():
             value = int(value)
         if isinstance(value, bool) or not isinstance(value, int):
