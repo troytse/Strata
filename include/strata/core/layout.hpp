@@ -49,6 +49,7 @@ public:
     LayerView(const WeightTable& table, int64_t layer) : table_(&table), layer_(layer) {}
 
     int64_t layer() const { return layer_; }
+    const WeightTable* table() const { return table_; }   // for callers that memoise a lookup
     std::string name(const char* suffix) const;
     const WeightRef* get(const char* suffix) const { return table_->find(name(suffix)); }
 
