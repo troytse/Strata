@@ -1613,10 +1613,28 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
             if (on) {
                 const int bf = s & 1;
 #pragma unroll
-                for (int h = 0; h < 2; ++h) {
+                for (int mt = 0; mt < 2; ++mt) {
+                    const int rb = 32 * wm + 16 * mt;
+                    // M2 (findings 8by): ws[row][0..3] is ONE float4 covering both h halves, so one load a row
+                    // here replaces the two float2 loads the per-h epilogue used to do.  Same values, same order
+                    // of use (h = 0 still precedes h = 1 for every output): byte-identical by construction.
+                    float w0h[2][8], w1h[2][8];
+#if STRATA_EPILOGUE_ABLATION_LOADS
 #pragma unroll
-                    for (int mt = 0; mt < 2; ++mt) {
-                        const int rb = 32 * wm + 16 * mt;
+                    for (int i = 0; i < 8; ++i) {
+                        w0h[0][i] = w0h[1][i] = 1.0f + 0.125f * (float) i;
+                        w1h[0][i] = w1h[1][i] = 0.5f;
+                    }
+#else
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        const float4 sw = *reinterpret_cast<const float4*>(&ws[bf][rb + NW_DROW(i, hi)][0]);
+                        w0h[0][i] = sw.x; w1h[0][i] = sw.y;
+                        w0h[1][i] = sw.z; w1h[1][i] = sw.w;
+                    }
+#endif
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
 #if STRATA_NAT_ABLATION_LDS_A
                         // (findings 8hg) timing-only: the A fragment's LDS read replaced by a constant, so the
                         // WMMA and the whole epilogue below are unchanged.  Results are WRONG.
@@ -1649,22 +1667,6 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 A1h[i] = (_Float16) fmaf(sw.x, (float) c1, sw.y);
                             }
                         }
-                        float w0[8], w1[8];
-#if STRATA_EPILOGUE_ABLATION_LOADS
-                        // The third ablation (findings 8bx): the `ws` loads removed, the ARITHMETIC KEPT - five
-                        // ops an output, exactly as the default, on constants instead of on loaded scales.  With
-                        // 8at (loads and arithmetic both gone: -22% in phase) and 8br (loads kept, arithmetic cut
-                        // to three ops: 0%), this is the cell that decides whether the epilogue's cost is its
-                        // operands or its instructions.  Results are WRONG.  `#if`, never `#ifdef` (8aw).
-#pragma unroll
-                        for (int i = 0; i < 8; ++i) { w0[i] = 1.0f + 0.125f * (float) i; w1[i] = 0.5f; }
-#else
-#pragma unroll
-                        for (int i = 0; i < 8; ++i) {
-                            const float2 sw = *reinterpret_cast<const float2*>(&ws[bf][rb + NW_DROW(i, hi)][2 * h]);
-                            w0[i] = sw.x; w1[i] = sw.y;
-                        }
-#endif
 #pragma unroll
                         for (int nt = 0; nt < 2; ++nt) {
                             const float dx = h ? bx[nt].y : bx[nt].x;
@@ -1685,7 +1687,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 const nw_i8 d0 = nw_wmma(A0, B0, m), d1 = nw_wmma(A1, B1, m);
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) {
-                                    const float v = fmaf(w1[i], dotf(d1[i]), w0[i] * dotf(d0[i]));
+                                    const float v = fmaf(w1h[h][i], dotf(d1[i]), w0h[h][i] * dotf(d0[i]));
                                     acc[mt][nt][i] = fmaf(dx, v, acc[mt][nt][i]);
                                 }
                             } else {
@@ -1702,7 +1704,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 const float dxb = dx * (h ? bsum[nt].y : bsum[nt].x);
 #pragma unroll
                                 for (int i = 0; i < 8; ++i)
-                                    acc[mt][nt][i] = fmaf(w0[i], dx * dotf(d[i]), fmaf(w1[i], dxb, acc[mt][nt][i]));
+                                    acc[mt][nt][i] = fmaf(w0h[h][i], dx * dotf(d[i]), fmaf(w1h[h][i], dxb, acc[mt][nt][i]));
 #else
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) {
@@ -1711,8 +1713,8 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                     // scale/min epilogue (2 fma + dotf + 2 mul an output).  Results are WRONG.
                                     acc[mt][nt][i] += (float) d[i] * dx;
 #else
-                                    acc[mt][nt][i] = fmaf(w0[i] * dx, dotf(d[i]), acc[mt][nt][i]);
-                                    if constexpr (has_min(WT)) acc[mt][nt][i] = fmaf(w1[i] * dx, h ? bsum[nt].y : bsum[nt].x, acc[mt][nt][i]);
+                                    acc[mt][nt][i] = fmaf(w0h[h][i] * dx, dotf(d[i]), acc[mt][nt][i]);
+                                    if constexpr (has_min(WT)) acc[mt][nt][i] = fmaf(w1h[h][i] * dx, h ? bsum[nt].y : bsum[nt].x, acc[mt][nt][i]);
 #endif
                                 }
 #endif
