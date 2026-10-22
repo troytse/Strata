@@ -3095,7 +3095,14 @@ class Service:
         self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
-        self.reasoning_loop_recovery = False
+        # #123/#1190: what to do when the thinking starts repeating itself ("stop" ends the reply, "recover"
+        # continues from the same output with a low-effort instruction).  Off by default.  Read from the
+        # environment because - like reasoning_budget_tokens - it was a run-config key that nothing applied to a
+        # running Service.  This is the loop-triggered alternative to a fixed thinking cap: a cap truncates
+        # thinking that is long but productive (measured: a question that answers correctly after 2018 tokens was
+        # truncated to a wrong answer at a 1024 cap, while the productive ceiling measured 2296), whereas this only
+        # fires when the words actually repeat.
+        self.reasoning_loop_recovery = self._env_loop_recovery()
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
 
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
@@ -3206,6 +3213,14 @@ class Service:
         or the last one it reported while it restarts (max_context is 0 until READY, and a client that sizes its
         prompt from it would send nothing, #351).  Reporting only: requests are checked in prepare()."""
         return int(getattr(self.engine, "max_context", 0) or getattr(self.engine, "known_ctx", 0) or 0)
+
+    @staticmethod
+    def _env_loop_recovery():
+        """STRATA_REASONING_LOOP_RECOVERY: "1"/"recover"/"true" -> "recover", "stop" -> "stop", anything else off."""
+        v = (os.environ.get("STRATA_REASONING_LOOP_RECOVERY") or "").strip().lower()
+        if v in ("1", "recover", "true", "yes", "on"):
+            return "recover"
+        return "stop" if v == "stop" else False
 
     def _no_tools_thinking_cap(self) -> int:
         """The thinking cap for requests that carry NO tool schemas (STRATA_NO_TOOLS_THINKING_CAP, 0: none).
