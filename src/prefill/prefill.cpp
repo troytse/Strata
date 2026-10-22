@@ -3170,7 +3170,23 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             probed = true;
                             cudaStreamSynchronize(m.cs);
                             const int64_t HD_ = s.head_dim, NH_ = s.n_head, NKV_ = s.n_head_kv;
-                            const int64_t qrow_i = T > 1 ? T - 1 : 0;
+                            // STRATA_QSA_PROBE_ROWS="r0,r1,..." dumps several rows (default: the last one).  One row is
+                            // not enough: the kernel matched FP64 on the rows probed so far while the MODEL still
+                            // diverged, so what is missing is coverage, not a reference.
+                            std::vector<int64_t> rows;
+                            if (const char* rs = std::getenv("STRATA_QSA_PROBE_ROWS")) {
+                                std::string t(rs);
+                                size_t i = 0;
+                                while (i < t.size()) {
+                                    size_t j = t.find(',', i);
+                                    if (j == std::string::npos) j = t.size();
+                                    const int64_t v = std::atoll(t.substr(i, j - i).c_str());
+                                    if (v >= 0 && v < T) rows.push_back(v);
+                                    i = j + 1;
+                                }
+                            }
+                            if (rows.empty()) rows.push_back(T > 1 ? T - 1 : 0);
+                            for (const int64_t qrow_i : rows) {
                             const int64_t w_ = [&] {
                                 int32_t stv[kernels::kStepCount] = {};
                                 cudaMemcpy(stv, m.steps_dev + qrow_i * kernels::kStepCount, sizeof stv, cudaMemcpyDeviceToHost);
@@ -3200,7 +3216,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     cudaMemcpy(vs.data() + (size_t) (kvh * w_ + c) * 4, pools.v_scale + row * (HD_ / 64), 8,
                                                cudaMemcpyDeviceToHost);
                                 }
-                            if (std::FILE* f = std::fopen(probe, "wb")) {
+                            const std::string probe_path = std::string(probe) + "." + std::to_string((long long) qrow_i);
+                            if (std::FILE* f = std::fopen(probe_path.c_str(), "wb")) {
                                 const int32_t hdr[8] = {0x51535052, (int32_t) qsa_index, (int32_t) qrow_i, (int32_t) w_,
                                                         (int32_t) NKV_, (int32_t) s.page_size, (int32_t) HD_, (int32_t) NH_};
                                 std::fwrite(hdr, 4, 8, f);
@@ -3213,8 +3230,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 std::fwrite(oall.data(), 4, oall.size(), f);
                                 std::fclose(f);
                                 std::fprintf(stderr, "strata probe: wrote %s (layer %lld row %lld w %lld heads %lld)\n",
-                                             probe, (long long) qsa_index, (long long) qrow_i, (long long) w_, (long long) NH_);
+                                             probe_path.c_str(), (long long) qsa_index, (long long) qrow_i,
+                                             (long long) w_, (long long) NH_);
                             }
+                            }   // rows
                         }
                     }
                     if (st.kv_rot || st.kv_hybrid) strata::kernels::fwht256_inplace_cuda(m.attn, T * 24, m.cs);
