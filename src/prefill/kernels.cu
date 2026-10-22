@@ -1635,6 +1635,47 @@ __global__ void moe_combine4_kernel(const float* __restrict__ Dm, const int32_t*
     bo[i] = make_float4(s.x + sh.x * g, s.y + sh.y * g, s.z + sh.z * g, s.w + sh.w * g);
 }
 
+
+// moe_combine4_kernel, two float4 an iteration.  The addition per element is the same ten fmaf in the same k order,
+// so this is bit-identical to moe_combine4_kernel - the only change is that a thread keeps twenty loads in flight
+// instead of ten, which is the cheapest way to tell whether the 94 GB/s the phase measures (of a ~236 GB/s device)
+// is an MLP limit or a bytes/row-churn limit.  Selected by STRATA_COMBINE_X2=1 for that A/B.
+__global__ void moe_combine8_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                    const float* __restrict__ w, const float4* __restrict__ shared,
+                                    const float* __restrict__ sg, float4* __restrict__ bo, int64_t T,
+                                    const float* __restrict__ row_sd) {
+    const int64_t i0 = 2 * ((int64_t) blockIdx.x * blockDim.x + threadIdx.x);
+    if (i0 >= T * (N / 4)) return;
+    const int64_t n4 = N / 4;
+#pragma unroll
+    for (int u = 0; u < 2; ++u) {
+        const int64_t i = i0 + u;
+        if (i >= T * (N / 4)) continue;
+        const int64_t t = i / n4, d = (i % n4) * 4;
+        float4 v[10];
+        float ww[10];
+#pragma unroll
+        for (int k = 0; k < 10; ++k) {
+            ww[k] = w[t * 10 + k];
+            const int64_t r = slot[t * 10 + k];
+            v[k] = *reinterpret_cast<const float4*>(Dm + r * N + d);
+            if (row_sd) {
+                const float sd = row_sd[r];
+                v[k] = make_float4(v[k].x * sd, v[k].y * sd, v[k].z * sd, v[k].w * sd);
+            }
+        }
+        float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+        for (int k = 0; k < 10; ++k) {
+            s.x = fmaf(ww[k], v[k].x, s.x); s.y = fmaf(ww[k], v[k].y, s.y);
+            s.z = fmaf(ww[k], v[k].z, s.z); s.w = fmaf(ww[k], v[k].w, s.w);
+        }
+        const float g = sigm(sg[t]);
+        const float4 sh = shared[i];
+        bo[i] = make_float4(s.x + sh.x * g, s.y + sh.y * g, s.z + sh.z * g, s.w + sh.w * g);
+    }
+}
+
 // ---------------------------------------------------------------- QSA helpers
 __global__ void rms_rows_kernel(float* __restrict__ x, const float* __restrict__ w, int64_t cols, int64_t ld, float eps) {
     __shared__ float sh[32];
@@ -2222,8 +2263,14 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const flo
                  int64_t T, void* stream, const float* row_sd) {
 #ifndef STRATA_W_NO_COMB
     if (((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
-        moe_combine4_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
-            Dm, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T, row_sd);
+        static const bool x2 = [] { const char* e = std::getenv("STRATA_COMBINE_X2"); return e && e[0] == '1'; }();
+        if (x2) {
+            moe_combine8_kernel<<<blocks_for((T * (N / 4) + 1) / 2), 256, 0, (cudaStream_t) stream>>>(
+                Dm, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T, row_sd);
+        } else {
+            moe_combine4_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
+                Dm, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T, row_sd);
+        }
         check("moe_combine");
         return;
     }
