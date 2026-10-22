@@ -1080,6 +1080,13 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             return true;
         }();
     }
+#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
+    // M1: MMQ runs BEFORE the padded S23 path.  It is the measured-better kernel on the prompt sizes it covers
+    // (64..2048 rows: -14..-22% at 1K/2K on the dense-Q4_K pack), and while it sat after the pad branch
+    // STRATA_PF_PAD=1 beat it by ORDER alone - that is the "1K prefill -3.7%" the production env recorded.  A padded
+    // X (ldx != K) is not MMQ's shape, so it still falls through to the pad branch below.
+    if (beta == 0.0f && (ldx == 0 || ldx == K) && native_mmq(X, ggml_type, W_blocks, Y, T, N, K, ldy)) return;
+#endif
 #ifdef STRATA_USE_HIP
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory
@@ -1133,7 +1140,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         std::exit(1);
     }
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
-    if (beta == 0.0f && (ldx == 0 || ldx == K) && native_mmq(X, ggml_type, W_blocks, Y, T, N, K, ldy)) return;
+    // (moved above the padded S23 path in M1: see the comment there)
 #endif
     if (N * K > scratch_elems_) {
         // Too large for the scratch at once: in row slices.

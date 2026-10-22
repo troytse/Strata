@@ -2110,9 +2110,7 @@ void quantize_act_native(const float* x, int64_t rows, int64_t cols, void* xa, v
 
 void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n, const void* scratch, const void* xa,
                     const int32_t* src, void* ha, float* dm, void* stream) {
-    std::fprintf(stderr, "pfx: experts_native entered e0=%d e1=%d n=%lld gu=%d d=%d\n",
-                 (int) b.e0, (int) b.e1, (long long) n, g.gu_type, g.d_type);
-    if (b.e1 <= b.e0 || n <= 0) { std::fprintf(stderr, "pfx: EARLY RETURN\n"); return; }
+    if (b.e1 <= b.e0 || n <= 0) return;
     const DevInfo& d = dev_info();
     if (!d.ok || !gu_covered(g.gu_type) || !d_covered(g.d_type)) {
         std::fprintf(stderr, "prefill fused experts (native): types %d / %d are not covered here\n", g.gu_type, g.d_type);
@@ -2163,8 +2161,6 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
             cudaEventCreate(&te0); cudaEventCreate(&te1); cudaEventCreate(&te2);
             cudaEventRecord(te0, s);
         }
-        std::fprintf(stderr, "pfw: enter gu=%d d=%d occ_gu=%d occ_d=%d n=%lld\n",
-                     g.gu_type, g.d_type, (int) occ_gu, (int) occ_d, (long long) n);
         switch (g.gu_type) {
             case T_Q2_0_ROCMFPX: STRATA_NW_GU(T_Q2_0_ROCMFPX); break;
             case T_IQ2_XXS: STRATA_NW_GU(T_IQ2_XXS); break;
@@ -2194,7 +2190,6 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         else if (g.d_type == T_Q8_0) STRATA_NW_D(T_Q8_0);
         else if (g.d_type == T_Q3_0_ROCMFPX) STRATA_NW_D(T_Q3_0_ROCMFPX);   // 8i86: the WMMA down dispatch is a
         else STRATA_NW_D(T_IQ4_NL);                                        // SECOND list; 104 was missing from it
-        std::fprintf(stderr, "pfw: launched (down %d)\n", g.d_type);
 #undef STRATA_NW_D
         if (split_timing) {
             cudaEventRecord(te2, s);
