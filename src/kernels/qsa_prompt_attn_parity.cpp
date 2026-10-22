@@ -97,6 +97,19 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     std::vector<int32_t> ids((size_t) (nq * cap), 0), steps((size_t) (nq * k::kStepCount), 0);
     std::vector<float> q((size_t) (nq * NH * HD));
     for (auto& x : q) x = nd(rng) * 2.0f;
+    // QA_QHEADS=<k>: give every head a different magnitude (2^(i%k)), as a real q has - the engine's 19K prompt
+    // disagrees with this kernel by 10% RMS while an isotropic synthetic q agrees to 1.5e-6, so the per-head
+    // dynamic range is the suspect (the kernel prescales ALL heads by one power of two).
+    if (const char* qh = std::getenv("QA_QHEADS")) {
+        const int k = std::atoi(qh);
+        if (k > 0) {
+            for (int64_t i = 0; i < nq; ++i)
+                for (int64_t h = 0; h < NH; ++h) {
+                    const float sc = std::ldexp(1.0f, (int) (h % k));
+                    for (int64_t d = 0; d < HD; ++d) q[(size_t) ((i * NH + h) * HD + d)] *= sc;
+                }
+        }
+    }
     std::vector<int32_t> old_cells;
     for (int64_t i = 0; i < nq; ++i) {
         const int64_t pos = ctx - nq + i, nkv = pos + 1;
