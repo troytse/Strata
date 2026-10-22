@@ -1562,9 +1562,11 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         // fragment's k-offset is 32*h + 16*hv within the 64-value stage - and NOT the int8 form's 8*hi, which
         // belongs to that shape's own fragment layout.  Getting this wrong runs and produces repetitive garbage,
         // which is exactly what the first version of this lambda did.
-        nw_h16 b16[2][2][2][2];
+        // M4: ONE stage buffer, not two.  [stage][nt][h][hv] cost 16 fragments x 8 VGPR = 128 registers and the
+        // instantiation spilled 544 B a thread (256 VGPR); the int8 path needs only 32 for the same two stages
+        // because its fragment is half the size.  Paying the load latency per stage is cheaper than a spill.
+        nw_h16 b16[2][2][2];
         auto fetch_b16 = [&](int s) {
-            const int bf = s & 1;
 #pragma unroll
             for (int nt = 0; nt < 2; ++nt) {
                 const _Float16* p = reinterpret_cast<const _Float16*>(brow[nt] + (size_t) s * AB16);
@@ -1572,7 +1574,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                 for (int h = 0; h < 2; ++h)
 #pragma unroll
                     for (int hv = 0; hv < 2; ++hv)
-                        __builtin_memcpy(&b16[bf][nt][h][hv], p + 32 * h + 16 * hv, 32);
+                        __builtin_memcpy(&b16[nt][h][hv], p + 32 * h + 16 * hv, 32);
             }
         };
         auto fetch_b = [&](int s, nw_frag (&q)[2][4], float2 (&x)[2], float2 (&sm)[2]) {
@@ -1601,15 +1603,17 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
 #endif
             }
         };
-        if (on) { if constexpr (F16) fetch_b16(0); else fetch_b(0, bq, bx, bsum); }
+        if (on && !F16) fetch_b(0, bq, bx, bsum);
         for (int s = 0; s < NS; ++s) {
 #if !STRATA_NAT_ABLATION_BARRIER
             __syncthreads();                                      // stage s's weights are in buffer s & 1
 #endif
             nw_frag nbq[2][4];
             float2 nbx[2], nbsum[2];
-            if (on && s + 1 < NS) { if constexpr (F16) fetch_b16(s + 1); else fetch_b(s + 1, nbq, nbx, nbsum); }
-            if (F16 && on && s + 1 < NS) { /* the halves double-buffer with the weights: see b16 below */ }
+            if (on) {
+                if constexpr (F16) fetch_b16(s);          // single buffer: the stage is loaded as it is consumed
+                else if (s + 1 < NS) fetch_b(s + 1, nbq, nbx, nbsum);
+            }
             if (on) {
                 const int bf = s & 1;
 #pragma unroll
@@ -1676,7 +1680,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                                 nw_f8 c0;
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) c0[i] = acc[mt][nt][i];
-                                const nw_f8 df = nw_wmma_f16(A1h, b16[bf][nt][h][1], nw_wmma_f16(A0h, b16[bf][nt][h][0], c0));
+                                const nw_f8 df = nw_wmma_f16(A1h, b16[nt][h][1], nw_wmma_f16(A0h, b16[nt][h][0], c0));
 #pragma unroll
                                 for (int i = 0; i < 8; ++i) acc[mt][nt][i] = df[i];
                                 continue;
