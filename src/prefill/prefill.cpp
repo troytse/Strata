@@ -245,7 +245,19 @@ int64_t g_ring_small_max = 0;
 // 1,512 / 1,605, 32K 2,485 / 2,660 (both chunk 8192), 128K with KV streaming 2,346 / 2,392 (the chunk falls from
 // 8192 to 6144, but more experts stay resident).  A native pack likewise when the native kernels (moe_fused_iq.hpp)
 // take any of its layers: IQ2_XS, 4K / 32K, their first version at 384 slots -3% / -6% against MMQ, at 512 +8% / 0%.
+// STRATA_PF_MOE_MMQ=1: the A/B switch that puts a native pack's Q4_K experts on llama.cpp's MMQ (the reference
+// engine's kernel for the same product) instead of the fused native ones.  It has to be honoured by the LAYOUT too,
+// not only by the per-layer choice: fused_layout() shrinks the MoE buffers to the fused path's needs, and a layer
+// pointed at MMQ through those buffers is exactly the overflow the backstop below refuses.
+inline bool moe_mmq_forced() {
+    static const bool on = [] {
+        const char* e = std::getenv("STRATA_PF_MOE_MMQ");
+        return e != nullptr && e[0] == '1';
+    }();
+    return on;
+}
 inline bool fused_ring() {
+    if (moe_mmq_forced()) return false;
     if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
     // the Q2_0 pack: fused::enabled().  A native pack: native_supported() alone - it implies enabled() wherever the Q2_0
@@ -3313,7 +3325,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // fused_ring() sized the ring and the buffers for it
                     const bool no_peer = !core::peer_portable();
                     const bool fused_only = mmq_plan().any && mmq_plan().fo[(size_t) l];
-                    const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native && fused::native_supported(mmq_gt, mmq_dt);
+                    // STRATA_PF_MOE_MMQ=1 (an A/B switch): a native pack's experts normally take the fused native
+                    // kernels; this forces them onto llama.cpp's MMQ instead, which is what the reference engine
+                    // uses for the same product.  Reversible one-liner - see DECISIONS 7.18.
+                    const bool fused_nat = !moe_mmq_forced() && (use_mmq || fused_only) && stream_all && no_peer && lay.native && fused::native_supported(mmq_gt, mmq_dt);
                     const bool fused_l = (use_mmq && stream_all && no_peer && !lay.native && fused::enabled()) || fused_nat;
                     // STRATA_DISPATCH_DEBUG=1 (findings 8aq): which of the three expert branches actually runs.
                     // fused_l is tested first (below), so an MMQ plan that flips does not change the branch.
