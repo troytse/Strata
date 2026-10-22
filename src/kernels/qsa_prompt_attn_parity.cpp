@@ -227,6 +227,10 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
         std::printf("NEWHASH %016llx\n", (unsigned long long) hh);
     }
     // 1. FP64 reference on a sample of queries
+    static const bool dbg = std::getenv("QA_DEBUG") != nullptr;
+    if (dbg) std::printf("QA_DEBUG ctx %lld nq %lld cap %lld PS %lld NKV %lld NH %lld table0 %d\n",
+                         (long long) ctx, (long long) nq, (long long) cap, (long long) PS, (long long) NKV,
+                         (long long) NH, (int) table[0]);
     double err_old = 0, err_new = 0, ref_scale = 0;
     for (int64_t i = 0; i < nq; i += std::max<int64_t>(1, nq / 16)) {
         const int64_t w = steps[i * k::kStepCount + k::kStepWidth];
@@ -258,6 +262,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
                 }
                 const double r = a / l;
                 const size_t at = (size_t) ((i * NH + h) * HD + d);
+                if (dbg && i == 0 && h == 0 && d < 6)
+                    std::printf("QA_DEBUG q0 h0 d%d: ref %.6f old %.6f new %.6f  (ratio new/ref %.4f, new/old %.4f)\n",
+                                (int) d, r, o[at], nw[at], r != 0.0 ? nw[at] / r : 0.0, o[at] != 0.0 ? nw[at] / o[at] : 0.0);
                 ref_scale = std::max(ref_scale, std::fabs(r));
                 err_old = std::max(err_old, std::fabs(o[at] - r));
                 err_new = std::max(err_new, std::fabs(nw[at] - r));
