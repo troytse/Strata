@@ -21,7 +21,7 @@
 namespace strata::prefill::fused {
 
 /// Routed rows (token, k pairs of one expert) per tile.
-constexpr int kTileRows = 96;
+constexpr int kTileRows = 64;
 /// Experts per launch: their blob pointers travel in the launch's parameters (1 KB).
 constexpr int kMaxBatch = 128;
 

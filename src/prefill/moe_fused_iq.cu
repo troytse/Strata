@@ -1912,7 +1912,7 @@ const DevInfo& dev_info() {
             if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true>)) == hipSuccess)
                 std::fprintf(stderr, "prefill kernel Q4_K gate/up : %d VGPRs, LDS %zu B, spill %zu B, max %d threads\n",
                              a.numRegs, a.sharedSizeBytes, a.localSizeBytes, a.maxThreadsPerBlock);
-            if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true, false, NW_LB>)) ==
+            if (hipFuncGetAttributes(&a, reinterpret_cast<const void*>(native_w11_kernel<T_Q4_K, true, true, NW_LB>)) ==
                 hipSuccess)
                 std::fprintf(stderr, "prefill kernel Q4_K gate/up ALIAS: %d VGPRs, LDS %zu B, max %d threads\n",
                              a.numRegs, a.sharedSizeBytes, a.maxThreadsPerBlock);
@@ -1932,7 +1932,7 @@ const DevInfo& dev_info() {
             // tile/LDS change moves.
             int oq = 0, oa = 0, od = 0;
             if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&oq, native_w11_kernel<T_Q4_K, true>, NW_THREADS, 0) != hipSuccess) oq = -1;
-            if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&oa, native_w11_kernel<T_Q4_K, true, false, NW_LB>, NW_THREADS, 0) != hipSuccess) oa = -1;
+            if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&oa, native_w11_kernel<T_Q4_K, true, true, NW_LB>, NW_THREADS, 0) != hipSuccess) oa = -1;
             if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&od, native_w11_kernel<T_Q4_0_ROCMFP4_FAST, false>, NW_THREADS, 0) != hipSuccess) od = -1;
             std::fprintf(stderr, "prefill kernel occupancy: Q4_K gate/up %d, its ALIAS variant %d, ROCmFP4 down %d blocks per WGP\n",
                          oq, oa, od);
@@ -2151,7 +2151,7 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
                                                           (int64_t) d.sms * (occ_d ? occ_blocks(d.w12, g.d_type, false) : wgp_blocks(d.occ)));
         const uint8_t* xa8 = (const uint8_t*) xa;
         uint8_t* ha8 = (uint8_t*) ha;
-#define STRATA_NW_GU(T) do { if (occ_gu) native_w11_kernel<T, true, false, NW_LB><<<g_gu, NW_THREADS, 0, s>>>(b, g, tb, xa8, src, ha8, nullptr); else native_w11_kernel<T, true><<<g_gu, NW_THREADS, 0, s>>>(b, g, tb, xa8, src, ha8, nullptr); } while (0)
+#define STRATA_NW_GU(T) do { if (occ_gu) native_w11_kernel<T, true, true, NW_LB><<<g_gu, NW_THREADS, 0, s>>>(b, g, tb, xa8, src, ha8, nullptr); else native_w11_kernel<T, true><<<g_gu, NW_THREADS, 0, s>>>(b, g, tb, xa8, src, ha8, nullptr); } while (0)
         // Diagnostics (STRATA_PF_SPLIT_TIMING=1): this call is one experts_native() that issues the gate/up kernel
         // and then the down one, so the phase timer cannot separate them.  These events do, accumulated - the last
         // line of a chunk carries the whole chunk's split.  The events serialize the two halves, so the numbers are
@@ -2186,7 +2186,7 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
         }
 #undef STRATA_NW_GU
         if (split_timing) cudaEventRecord(te1, s);
-#define STRATA_NW_D(T) do { if (occ_d) native_w11_kernel<T, false, false, NW_LB><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm); else native_w11_kernel<T, false><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm); } while (0)
+#define STRATA_NW_D(T) do { if (occ_d) native_w11_kernel<T, false, true, NW_LB><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm); else native_w11_kernel<T, false><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm); } while (0)
         if (g.d_type == T_Q2_0) STRATA_NW_D(T_Q2_0);
         else if (g.d_type == T_Q4_0_ROCMFP4_FAST) STRATA_NW_D(T_Q4_0_ROCMFP4_FAST);
         else if (g.d_type == T_Q4_0_ROCMFP4) STRATA_NW_D(T_Q4_0_ROCMFP4);

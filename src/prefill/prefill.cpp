@@ -3353,15 +3353,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // work), not the host: the watchdog's report says so (only its text changes)
                         core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
                                           l, p0);
-                        // STRATA_PF_NO_LAYER_SYNC=<tokens>: skip the wait for prompts shorter than that many tokens
-                        // (the following launches are all on m.cs, so stream order still guarantees the expert phase
-                        // sees the router's output; skipped only when no CPU expert can read host memory).
+                        // STRATA_PF_NO_LAYER_SYNC=<tokens>: an OPT-IN, default 0 (off).  Skipping the wait below a
+                        // token count measured -22% at 1K prefill, and it was on by default (8192) until 2026-10-22.
+                        // A bisect on the quality smoke test then showed what the wait is load-bearing for: with it
+                        // skipped, a 574-token prompt (the real DSH system prompt + one short question) is read by the
+                        // model as "garbled / nonsensical text", while the same prompt passes with the wait restored;
+                        // 8i163's "every following launch is on m.cs" does not cover the HOST that reads the router's
+                        // output (the routing-aware prefetch), and stream order cannot order a host read.
                         // Measured with the wait skipped, medians: 1K 3160 -> 2464 ms (-22%), 2K -17%, 8K -2.5%,
-                        // 19K +1.0% (inside the noise) - so it is on below 8192 tokens and off above, where the wait
-                        // is already filled by each layer's GPU work.  0 disables it everywhere.
+                        // 19K +1.0% (inside the noise).  Do not turn this on without a gate that proves the host-side
+                        // reads safe; correctness first.
                         static const int64_t no_sync_max = [] {
                             const char* v = std::getenv("STRATA_PF_NO_LAYER_SYNC");
-                            return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 8192;
+                            return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 0;
                         }();
                         if (!(no_sync_max > 0 && n < no_sync_max && !cpu_maybe)) cudaStreamSynchronize(m.cs);
                         core::progress_at("reading the prompt (batched): layer", l, p0);
