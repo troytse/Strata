@@ -2001,7 +2001,10 @@ const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::s
     {
         std::lock_guard<std::mutex> g(mu);
         const auto it = cache.find(key);
-        if (it != cache.end()) return it->second;
+        if (it != cache.end()) {
+            if (it->second == nullptr) err = v.name(suffix) + " is missing";   // a cached miss keeps the diagnosis
+            return it->second;
+        }
     }
     const core::WeightRef* r = v.get(suffix);
     if (!r) err = v.name(suffix) + " is missing";
@@ -2799,7 +2802,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     {"hc_attn_norm.weight", "hc_attn_down.weight", "hc_attn_up.weight", "hc_attn_inject.weight"},
                     {"hc_ffn_norm.weight", "hc_ffn_down.weight", "hc_ffn_up.weight", "hc_ffn_inject.weight"}};
                 static std::vector<const core::WeightRef*> hc_flat;   // [layer * 8 + half * 4 + which]
-                if (hc_flat.empty()) hc_flat.resize((size_t) LE * 8, nullptr);
+                static const void* hc_flat_table = nullptr;
+                if (hc_flat.empty() || hc_flat_table != static_cast<const void*>(v.table())) {
+                    hc_flat.assign((size_t) LE * 8, nullptr);   // a different table: every pointer is stale
+                    hc_flat_table = static_cast<const void*>(v.table());
+                }
                 const size_t hc_at = (size_t) l * 8 + (size_t) half * 4;
                 if (hc_flat[hc_at] == nullptr) {
                     for (int q = 0; q < 4; ++q) hc_flat[hc_at + (size_t) q] = need(v, kHc[half][q], err);
