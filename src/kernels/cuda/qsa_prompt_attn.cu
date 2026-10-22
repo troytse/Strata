@@ -1175,13 +1175,15 @@ constexpr int PA_KL = 8;
 typedef _Float16 wh8 __attribute__((ext_vector_type(PA_KL)));
 typedef float wf8 __attribute__((ext_vector_type(8)));
 constexpr int WCH = 32;          // cells per chunk (two 16-cell tiles; 64 skipped half of them - see DECISIONS 7.10)
-constexpr int WVS = 80;          // staged V row stride in bytes (64 codes, 16-byte aligned, banks spread)
+constexpr int WVS = 80;          // staged V row stride in bytes (64 codes, 16-byte aligned, banks spread - 64 measured 20% slower)
 struct alignas(16) SmemW {
     float part[4][16][WCH + 1];  // q.k per dim group
     float p[16][WCH + 1];
     float vs[4][WCH];            // V scale per (group, cell)
     int valid[WCH];              // the cell has a resident pool row
-    uint8_t v[4][WCH][WVS];      // per wave: the chunk's V codes of its group, one row per cell
+    uint8_t v[4][16][WVS];       // per wave: THIS 16-cell k-step's V codes of its group.  The whole chunk would be
+                                 // 10.2 KB of LDS and cost a block per WGP (21.6 KB/block -> 3 blocks); 16 rows are
+                                 // 5.1 KB and buy the fourth block back - see DECISIONS 7.28.
     float qmax[4];
     float alpha[16];
     float lsum[16];
@@ -1284,15 +1286,11 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
         // stage this wave's V slice of the chunk (64 bytes of each row) and the V scale; the K fragments come straight
         // from global memory (8 consecutive codes per lane)
         {
-            uint4 v0 = make_uint4(0, 0, 0, 0), v1 = v0, v2 = v0, v3 = v0;
+            // only the SCALE and the residency flag are per chunk now; the V codes are staged a 16-cell k-step at a
+            // time in the PV loop (that is what keeps S.v at 16 rows instead of 32)
             float vsc = 0.0f;
-            if (myrow >= 0) {
-                const uint4* src = reinterpret_cast<const uint4*>(p.v_q + myrow * HD + dim0);
-                v0 = __ldg(src); v1 = __ldg(src + 1); v2 = __ldg(src + 2); v3 = __ldg(src + 3);
+            if (myrow >= 0)
                 vsc = __half2float(__ushort_as_half(__ldg(p.v_scale + myrow * (HD / KV_Q8_GROUP) + warp)));
-            }
-            uint4* dst = reinterpret_cast<uint4*>(&S.v[warp][lane][0]);
-            dst[0] = v0; dst[1] = v1; dst[2] = v2; dst[3] = v3;
             S.vs[warp][lane] = vsc;
             if (warp == 0) S.valid[lane] = myrow >= 0;
         }
@@ -1376,7 +1374,22 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
             for (int j = 0; j < 4; ++j) tmp[j] = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll
             for (int ks = 0; ks < 2; ++ks) {
-                const int cb = ks * 16 + PA_KOFF(half);   // this lane's PA_KL cells
+                // stage this k-step's 16 V rows: the lane that OWNS the cell (cell == lane) writes it, so half the
+                // warp is active a step - the same total load work as staging the chunk, but a quarter of the LDS
+                __syncthreads();
+                if (lane >= ks * 16 && lane < ks * 16 + 16) {
+                    uint4 v0 = make_uint4(0, 0, 0, 0), v1 = v0, v2 = v0, v3 = v0;
+                    if (myrow >= 0) {
+                        const uint4* src = reinterpret_cast<const uint4*>(p.v_q + myrow * HD + dim0);
+                        v0 = __ldg(src); v1 = __ldg(src + 1); v2 = __ldg(src + 2); v3 = __ldg(src + 3);
+                    }
+                    uint4* dst = reinterpret_cast<uint4*>(&S.v[warp][lane - ks * 16][0]);
+                    dst[0] = v0; dst[1] = v1; dst[2] = v2; dst[3] = v3;
+                }
+                __syncthreads();
+                // the probabilities and the scales are indexed by the ABSOLUTE cell of the chunk; only S.v is
+                // step-relative now (it holds this k-step's 16 rows)
+                const int cb = ks * 16 + PA_KOFF(half);
                 wh8 ah, al;
 #pragma unroll
                 for (int i = 0; i < PA_KL; ++i) {
@@ -1390,7 +1403,8 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
                     const int d = j * 16 + col;
                     wh8 b;
 #pragma unroll
-                    for (int i = 0; i < PA_KL; ++i) b[i] = (_Float16) (int) (int8_t) S.v[warp][cb + i][d];
+                    for (int i = 0; i < PA_KL; ++i)
+                        b[i] = (_Float16) (int) (int8_t) S.v[warp][PA_KOFF(half) + i][d];
 #if STRATA_PA_ABL_PV
                     (void) ah; (void) al; (void) b;
 #else
