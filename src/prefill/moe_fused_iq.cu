@@ -1663,12 +1663,31 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
                             (void) av;
                             const int code0[4] = {A0[0], A0[1], A0[2], A0[3]};
                             const int code1[4] = {A1[0], A1[1], A1[2], A1[3]};
+                            // Two codes a __byte_perm instead of eight shift/mask pairs.  This ONLY extracts the code:
+                            // 0x64646464 is block byte 0x64, and an f16 whose high byte is 0x64 reads 1024 + its low
+                            // byte (1024 needs 11 mantissa bits, so +0..15 is exact), so one __hadd2 subtracts the
+                            // 1024 back to the integer.  The affine stays in f32 exactly as the scalar form had it -
+                            // every rounding is unchanged, so this is bit-identical, not merely close.
+                            const __half2 kNeg1024 = __float2half2_rn(-1024.0f);
 #pragma unroll
-                            for (int i = 0; i < 16; ++i) {
-                                const int c0 = (code0[i >> 2] >> (8 * (i & 3))) & 0x0F;
-                                const int c1 = (code1[i >> 2] >> (8 * (i & 3))) & 0x0F;
-                                A0h[i] = (_Float16) fmaf(sw.x, (float) c0, sw.y);
-                                A1h[i] = (_Float16) fmaf(sw.x, (float) c1, sw.y);
+                            for (int w = 0; w < 4; ++w) {
+                                const unsigned c0 = (unsigned) code0[w], c1 = (unsigned) code1[w];
+                                const float2 e0 = __half22float2(__hadd2(__builtin_bit_cast(__half2,
+                                                      __byte_perm(c0, 0x64646464u, 0x01050004u)), kNeg1024));
+                                const float2 e1 = __half22float2(__hadd2(__builtin_bit_cast(__half2,
+                                                      __byte_perm(c0, 0x64646464u, 0x03070206u)), kNeg1024));
+                                const float2 e2 = __half22float2(__hadd2(__builtin_bit_cast(__half2,
+                                                      __byte_perm(c1, 0x64646464u, 0x01050004u)), kNeg1024));
+                                const float2 e3 = __half22float2(__hadd2(__builtin_bit_cast(__half2,
+                                                      __byte_perm(c1, 0x64646464u, 0x03070206u)), kNeg1024));
+                                A0h[4 * w + 0] = (_Float16) fmaf(sw.x, e0.x, sw.y);
+                                A0h[4 * w + 1] = (_Float16) fmaf(sw.x, e0.y, sw.y);
+                                A0h[4 * w + 2] = (_Float16) fmaf(sw.x, e1.x, sw.y);
+                                A0h[4 * w + 3] = (_Float16) fmaf(sw.x, e1.y, sw.y);
+                                A1h[4 * w + 0] = (_Float16) fmaf(sw.x, e2.x, sw.y);
+                                A1h[4 * w + 1] = (_Float16) fmaf(sw.x, e2.y, sw.y);
+                                A1h[4 * w + 2] = (_Float16) fmaf(sw.x, e3.x, sw.y);
+                                A1h[4 * w + 3] = (_Float16) fmaf(sw.x, e3.y, sw.y);
                             }
                         }
 #pragma unroll
