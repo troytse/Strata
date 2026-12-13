@@ -5085,6 +5085,25 @@ class Service:
                 word = None
         return INKLING_BUDGET_BY_EFFORT.get(word or inkling_dialect.normalize_effort(None), INKLING_BUDGET_BY_EFFORT["low"])
 
+    def _no_tools_thinking_cap(self) -> int:
+        """STRATA_NO_TOOLS_THINKING_CAP: the thinking budget for requests that carry NO tool schemas (0: none).
+
+        Measured 2026-10-22: with the matrix-core prompt attention the shape 'system prompt, no tools' thinks to the
+        token limit and emits content=0, while the very same prompt WITH the 82 schemas answers.  Capping only that
+        shape keeps the prefill win without touching the thinking budget of an agent that does carry tools.  Read from
+        the environment first, then from the run config's engine env block (where the start script puts it); resolved
+        per request because the config path is only known after main()."""
+        v = os.environ.get("STRATA_NO_TOOLS_THINKING_CAP")
+        if not v and self.config_path:
+            try:
+                v = str((runconfig.load(self.config_path).get("env") or {}).get("STRATA_NO_TOOLS_THINKING_CAP") or 0)
+            except (OSError, ValueError):
+                v = 0
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def reasoning_budget(self, req, announce: bool = False) -> int | None:
         """#123: the most tokens this request may think, or None: the request's `reasoning_budget_tokens` (or, as
         llama.cpp reads it, `thinking_budget_tokens`; or vLLM's `thinking_token_budget`, or Qwen's `thinking_budget`: the
@@ -5101,6 +5120,10 @@ class Service:
             value = self.reasoning_budget_tokens
             if not value and not self.reasoning_budget_configured and getattr(self, "inkling", False):
                 value = self.inkling_default_budget(req.get("strata_effort"))   # Inkling: a default by level when neither the request nor the config says (0 = none)
+        if not from_client and not req.get("tools"):
+            cap = self._no_tools_thinking_cap()          # a tool-less request thinks to the limit without it
+            if cap:
+                value = cap
         if isinstance(value, float) and value.is_integer():
             value = int(value)
         if isinstance(value, bool) or not isinstance(value, int):

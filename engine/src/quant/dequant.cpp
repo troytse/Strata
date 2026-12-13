@@ -7,6 +7,7 @@
 #include "internal.hpp"
 
 #include <cassert>
+#include <cstring>
 
 #include "strata/quant/dequant.hpp"
 
@@ -660,6 +661,48 @@ bool can_dequant(Type t) noexcept {
     }
 }
 
+
+// ROCmFP4 (types 100/101): 32 values a block, the nibbles split-half, the 4-bit code a signed codebook
+// {0,1,2,3,4,6,8,10}, the scale a finite unsigned E4M3 (half the IEEE reading): one per 16 values (100),
+// one for the block (101).
+namespace {
+inline float rocmfp4_u4m3(uint8_t e) {
+    if (e > 0x7E) return 0.0f;
+    const int ex = (e >> 3) & 0x0F, m = e & 0x07;
+    if (ex == 0) return (float) m * 0x1p-10f;
+    const uint32_t bits = ((uint32_t) (127 + ex - 8) << 23) | ((uint32_t) m << 20);
+    float v;
+    std::memcpy(&v, &bits, sizeof v);
+    return v;
+}
+inline int rocmfp4_code(int q) {
+    const int mag3 = q & 0x07, mag = mag3 <= 4 ? mag3 : 2 * mag3 - 4;
+    return (q & 0x08) ? -mag : mag;
+}
+void dequant_q4_0_rocmfp4(const void* src, float* dst, int64_t n) {
+    const uint8_t* b = (const uint8_t*) src;
+    for (int64_t i = 0; i < n / 32; ++i) {
+        const uint8_t* blk = b + (size_t) i * 18;
+        const float d0 = rocmfp4_u4m3(blk[16]), d1 = rocmfp4_u4m3(blk[17]);
+        for (int j = 0; j < 16; ++j) {
+            dst[i * 32 + j] = (float) rocmfp4_code(blk[j] & 0x0F) * d0;
+            dst[i * 32 + 16 + j] = (float) rocmfp4_code(blk[j] >> 4) * d1;
+        }
+    }
+}
+void dequant_q4_0_rocmfp4_fast(const void* src, float* dst, int64_t n) {
+    const uint8_t* b = (const uint8_t*) src;
+    for (int64_t i = 0; i < n / 32; ++i) {
+        const uint8_t* blk = b + (size_t) i * 17;
+        const float d = rocmfp4_u4m3(blk[16]);
+        for (int j = 0; j < 16; ++j) {
+            dst[i * 32 + j] = (float) rocmfp4_code(blk[j] & 0x0F) * d;
+            dst[i * 32 + 16 + j] = (float) rocmfp4_code(blk[j] >> 4) * d;
+        }
+    }
+}
+}  // namespace
+
 bool dequant_row(Type t, const void* src, float* dst, int64_t n) {
     switch (t) {
     case Type::Q2_0: dequant_q2_0((const block_q2_0*) src, dst, n); return true;
@@ -684,6 +727,8 @@ bool dequant_row(Type t, const void* src, float* dst, int64_t n) {
     case Type::IQ1_M: dequant_iq1_m((const block_iq1_m*) src, dst, n); return true;
     case Type::IQ4_NL: dequant_iq4_nl((const block_iq4_nl*) src, dst, n); return true;
     case Type::IQ4_XS: dequant_iq4_xs((const block_iq4_xs*) src, dst, n); return true;
+    case Type::Q4_0_ROCMFP4: dequant_q4_0_rocmfp4(src, dst, n); return true;
+    case Type::Q4_0_ROCMFP4_FAST: dequant_q4_0_rocmfp4_fast(src, dst, n); return true;
         default: return false;
     }
 }
