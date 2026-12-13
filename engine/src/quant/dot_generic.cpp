@@ -8,6 +8,7 @@
 #include "internal.hpp"
 
 #include <cassert>
+#include <cstring>
 
 #include <cstdlib>
 
@@ -975,6 +976,66 @@ void dot_iq4_xs_q8_K_generic(int n, float* STRATA_RESTRICT s, const void* STRATA
     *s = sumf;
 }
 
+
+// ROCmFP4 (types 100/101): 32 values a block, the nibbles split-half like Q4_0, the 4-bit code a signed
+// codebook {0,1,2,3,4,6,8,10}, the scale a finite unsigned E4M3 (half the IEEE reading) - one per 16 values
+// (100) or one for the block (101).
+static inline float rocmfp4_u4m3(uint8_t e) {
+    if (e > 0x7E) return 0.0f;
+    const int ex = (e >> 3) & 0x0F, m = e & 0x07;
+    if (ex == 0) return (float) m * 0x1p-10f;
+    const uint32_t bits = ((uint32_t) (127 + ex - 8) << 23) | ((uint32_t) m << 20);
+    float v;
+    std::memcpy(&v, &bits, sizeof v);
+    return v;
+}
+static inline int rocmfp4_code(int q) {
+    const int mag3 = q & 0x07, mag = mag3 <= 4 ? mag3 : 2 * mag3 - 4;
+    return (q & 0x08) ? -mag : mag;
+}
+
+void dot_q4_0_rocmfp4_q8_0_generic(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx,
+                                   const void* STRATA_RESTRICT vy) {
+    const int nb = n / 32;
+    assert(n % 32 == 0);
+    const uint8_t* STRATA_RESTRICT x = (const uint8_t*) vx;
+    const block_q8_0* STRATA_RESTRICT y = (const block_q8_0*) vy;
+    float sumf = 0.0f;
+    for (int i = 0; i < nb; ++i) {
+        const uint8_t* b = x + (size_t) i * 18;
+        const float d0 = rocmfp4_u4m3(b[16]), d1 = rocmfp4_u4m3(b[17]);
+        const float da = fp16_to_fp32(y[i].d);
+        int s0 = 0, s1 = 0;
+        for (int j = 0; j < 16; ++j) {
+            s0 += rocmfp4_code(b[j] & 0x0F) * (int) y[i].qs[j];
+            s1 += rocmfp4_code(b[j] >> 4) * (int) y[i].qs[j + 16];
+        }
+        sumf += da * (d0 * (float) s0 + d1 * (float) s1);
+    }
+    *s = sumf;
+}
+
+void dot_q4_0_rocmfp4_fast_q8_0_generic(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx,
+                                        const void* STRATA_RESTRICT vy) {
+    const int nb = n / 32;
+    assert(n % 32 == 0);
+    const uint8_t* STRATA_RESTRICT x = (const uint8_t*) vx;
+    const block_q8_0* STRATA_RESTRICT y = (const block_q8_0*) vy;
+    float sumf = 0.0f;
+    for (int i = 0; i < nb; ++i) {
+        const uint8_t* b = x + (size_t) i * 17;
+        const float d = rocmfp4_u4m3(b[16]);
+        const float da = fp16_to_fp32(y[i].d);
+        int sumi = 0;
+        for (int j = 0; j < 16; ++j) {
+            sumi += rocmfp4_code(b[j] & 0x0F) * (int) y[i].qs[j];
+            sumi += rocmfp4_code(b[j] >> 4) * (int) y[i].qs[j + 16];
+        }
+        sumf += da * d * (float) sumi;
+    }
+    *s = sumf;
+}
+
 }  // namespace generic
 
 namespace {
@@ -986,6 +1047,7 @@ const DotKernel kGeneric[] = {
     ENTRY(Q5_K, Q8_K, q5_K_q8_K),   ENTRY(Q6_K, Q8_K, q6_K_q8_K),   ENTRY(IQ1_S, Q8_K, iq1_s_q8_K),  ENTRY(IQ1_M, Q8_K, iq1_m_q8_K),
     ENTRY(IQ2_XXS, Q8_K, iq2_xxs_q8_K), ENTRY(IQ2_XS, Q8_K, iq2_xs_q8_K), ENTRY(IQ2_S, Q8_K, iq2_s_q8_K), ENTRY(IQ3_XXS, Q8_K, iq3_xxs_q8_K),
     ENTRY(IQ3_S, Q8_K, iq3_s_q8_K), ENTRY(IQ4_XS, Q8_K, iq4_xs_q8_K),
+    ENTRY(Q4_0_ROCMFP4, Q8_0, q4_0_rocmfp4_q8_0), ENTRY(Q4_0_ROCMFP4_FAST, Q8_0, q4_0_rocmfp4_fast_q8_0),
 };
 #undef ENTRY
 }  // namespace

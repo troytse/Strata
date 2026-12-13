@@ -1765,7 +1765,7 @@ native_kernel(const BatchOf<NT> b, const NativeGeom geo, const Tables tb, const 
         auto unit = [&](int s) -> const uint8_t* {                  // the block of stage s's sub-block
             if (B128) return wrow + (s >> 1) * BS;
             if (GU256) return wrow + (s >> 2) * BS;
-            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0) ? wrow + (2 * s + uj) * BS : wrow + s * BS;   // 32-value blocks: two a stage
+            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0 || WT == T_Q4_0_ROCMFP4 || WT == T_Q4_0_ROCMFP4_FAST || WT == T_Q3_0_ROCMFPX || WT == T_Q2_0_ROCMFPX) ? wrow + (2 * s + uj) * BS : wrow + s * BS;   // 32-value blocks: two a stage
         };
         auto sub = [&](int s) { return B128 ? 2 * (s & 1) + uj : GU256 ? 2 * (s & 3) + uj : uj; };
         // (staging) slot j of every weight row of the item into ring slot j & 1: each row's slot is the 16-byte chunks of the aligned window around its bytes (a
@@ -2512,7 +2512,7 @@ native_ws_kernel(const WideBatch b, const NativeGeom geo, const Tables tb, const
                                      : blob + geo.down_off + (size_t) (fb * WR + ur) * geo.d_row;
             auto unit = [&](int s, int uj) -> const uint8_t* {
                 if (GU256) return wrow + (s >> 2) * BS;
-                return WT == T_IQ4_NL ? wrow + (2 * s + uj) * BS : wrow + s * BS;
+                return (WT == T_IQ4_NL || WT == T_Q4_0_ROCMFP4 || WT == T_Q4_0_ROCMFP4_FAST || WT == T_Q3_0_ROCMFPX || WT == T_Q2_0_ROCMFPX) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
             };
             auto sub = [&](int s, int uj) { return GU256 ? 2 * (s & 3) + uj : uj; };
             int* sr = srow + (k & 1) * TR;
@@ -2881,7 +2881,7 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
         auto unit = [&](int s) -> const uint8_t* {
             if constexpr (B128) return wrow + (s >> 1) * BS;
             if (GU256) return wrow + (s >> 2) * BS;   // (Q2_0 gate/up: 64-value blocks, one a stage, like its down)
-            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
+            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0 || WT == T_Q4_0_ROCMFP4 || WT == T_Q4_0_ROCMFP4_FAST || WT == T_Q3_0_ROCMFPX || WT == T_Q2_0_ROCMFPX) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
         };
         auto sub = [&](int s) { return B128 ? 2 * (s & 1) + uj : GU256 ? 2 * (s & 3) + uj : uj; };
         auto put = [&](const uint32_t (&raw)[raw_words(WT)], int buf) {
@@ -3662,7 +3662,7 @@ native_h11p_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _
                                  : blob + geo.down_off + (size_t) (rbase + ur) * geo.d_row;
         auto unit = [&](int s) -> const uint8_t* {
             if (GU256) return wrow + (s >> 2) * BS;
-            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
+            return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q5_1 || WT == T_Q8_0 || WT == T_Q4_0_ROCMFP4 || WT == T_Q4_0_ROCMFP4_FAST || WT == T_Q3_0_ROCMFPX || WT == T_Q2_0_ROCMFPX) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
         };
         auto sub = [&](int s) { return GU256 ? 2 * (s & 3) + uj : uj; };
         auto put = [&](const uint32_t (&raw)[raw_words(WT)]) {
@@ -3907,7 +3907,7 @@ native_f16_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
     constexpr bool KQD256 = !GU && WT == T_Q6_K && D_ROWS_K % 256 == 0;
     const auto unit = [&](int s) -> const uint8_t* {
         if (GU || KQD256) return wrow + (s >> 2) * BS;
-        return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q8_0) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
+        return (WT == T_IQ4_NL || WT == T_Q5_0 || WT == T_Q8_0 || WT == T_Q4_0_ROCMFP4 || WT == T_Q4_0_ROCMFP4_FAST || WT == T_Q3_0_ROCMFPX || WT == T_Q2_0_ROCMFPX) ? wrow + (2 * s + uj) * BS : wrow + s * BS;
     };
     const auto sub = [&](int s) { return (GU || KQD256) ? 2 * (s & 3) + uj : uj; };
     uint32_t raw[RW];

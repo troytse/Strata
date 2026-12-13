@@ -51,7 +51,11 @@ int collect_acts(Type act, Arith a, const ActKernel** out, int cap) {
 
 }  // namespace
 
-int dot_kernels(Type w, Arith a, const DotKernel** out, int cap) noexcept { return collect_dots(w, a, out, cap); }
+int dot_kernels(Type w, Arith a, const DotKernel** out, int cap) noexcept {
+    int n = collect_dots(w, a, out, cap);
+    if (n == 0 && a != Arith::Generic) n = collect_dots(w, Arith::Generic, out, cap);   // a type only the scalar reference covers
+    return n;
+}
 
 const DotKernel* dot_kernel(Type w, Arith a, Isa max_isa) noexcept {
     const DotKernel* v[kMaxK];
