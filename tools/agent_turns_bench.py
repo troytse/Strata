@@ -129,10 +129,11 @@ def turns() -> list[tuple[str, list[dict]]]:
 
 
 GREEDY = False   # criterion (2)'s first row: greedy, thinking off.  Set by --greedy.
+TEMP = 1.0       # sampling temperature for the agent arm; --temp overrides (daily use is 0.3).
 
 
 def post(port: int, messages: list[dict], max_tokens: int, seed: int) -> dict:
-    body = {"messages": messages, "tools": TOOLS, "max_tokens": max_tokens, "temperature": 1.0, "top_p": 0.95,
+    body = {"messages": messages, "tools": TOOLS, "max_tokens": max_tokens, "temperature": TEMP, "top_p": 0.95,
             "top_k": 20, "seed": seed, "reasoning_effort": "high"}
     if GREEDY:
         # The other half of criterion 2, which this harness could not measure before: greedy and thinking off.  The
@@ -156,11 +157,15 @@ def main() -> int:
     ap.add_argument("--max-turns", type=int, default=0, help="only the first N turns (0: all)")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--log", default="agent_turns_bench.jsonl")
+    ap.add_argument("--temp", type=float, default=1.0,
+                    help="sampling temperature for the agent arm (default 1.0, the agent's; daily use is 0.3)")
     ap.add_argument("--greedy", action="store_true",
                     help="criterion (2)'s first row: greedy sampling with thinking off, instead of the agent's own")
     a = ap.parse_args()
     global GREEDY
+    global GREEDY, TEMP
     GREEDY = a.greedy
+    TEMP = a.temp
     base = json.loads(Path(a.config).read_text())
     arms = []
     for s in a.arms:

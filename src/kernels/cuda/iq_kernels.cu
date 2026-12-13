@@ -705,11 +705,19 @@ template<> struct Fmt<8> { static constexpr int qk = 32, ipb = QI8_0 / VDR_Q8_0,
 #else
 #define STRATA_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(6) X(2) X(3) X(8) X(100) X(101) X(40) STRATA_FPX_TYPES(X)
 #endif
+// Q4_K as a DOWN projection: Qwen4-35B-A3B's Q4_K_M file stores some layers' down_exps as Q4_K (ggml type 12),
+// and its FF 512 is whole 256-blocks per row like Qwen3.6's.  Off by default (Flash-Next never selects it); the
+// qwen4_35b geometry turns it on through -DSTRATA_Q4K_DOWN, so the default build keeps the same kernel set.
+#ifdef STRATA_Q4K_DOWN
+#define STRATA_Q4K_DOWN_FMT(X) X(12)
+#else
+#define STRATA_Q4K_DOWN_FMT(X)
+#endif
 // Q5_K / Q6_K downs: Qwen3.6-35B-A3B (FF 512, whole 256-blocks per row); Flash-Next's FF 640 never selects them
 #ifdef STRATA_Q6K_EXPERTS
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(14) X(100) X(101) X(40) STRATA_FPX_TYPES(X)
+#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(14) X(100) X(101) X(40) STRATA_Q4K_DOWN_FMT(X) STRATA_FPX_TYPES(X)
 #else
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(100) X(101) X(40) STRATA_FPX_TYPES(X)
+#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(100) X(101) X(40) STRATA_Q4K_DOWN_FMT(X) STRATA_FPX_TYPES(X)
 #endif
 #define STRATA_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(7) X(6) X(2) X(3) X(8) X(100) X(101) X(40) STRATA_FPX_TYPES(X)
 template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;     // NVFP4: 2 calls of 32 values

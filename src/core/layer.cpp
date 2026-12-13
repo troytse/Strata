@@ -1263,6 +1263,24 @@ bool lm_head_mix(const WeightTable& tables, const ModelGeometry& g, const BlockB
     strata::kernels::gr_read(bb.R, (const float*) wn->data, (const uint16_t*) wd->data,
                             (const uint16_t*) wu->data, nullptr, RMS_EPS, gs, bb.gr,
                             bb.mixed, bb.inject, stream);
+#if defined(STRATA_GEOM_QWEN4_35B)
+    // Diagnostic for the 35B port: the final mixed hidden (llama.cpp's result_norm), so the two engines can be
+    // compared at the last position instead of only through generated text.
+    {
+        static const char* dlm = std::getenv("STRATA_DIAG_LM");
+        if (dlm != nullptr) {
+            std::vector<float> host((size_t) g.n_embd);
+            if (cudaMemcpyAsync(host.data(), bb.mixed, host.size() * sizeof(float),
+                                cudaMemcpyDeviceToHost, (cudaStream_t) stream) == cudaSuccess &&
+                cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess) {
+                double s = 0;
+                for (float v : host) s += (double) v;
+                std::fprintf(stderr, "strata diag: lm_head_mix sum=%.4f first3=[%.4f,%.4f,%.4f]\n",
+                             s, host[0], host[1], host[2]);
+            }
+        }
+    }
+#endif
     return true;
 }
 
@@ -1364,6 +1382,12 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
         // `result` IS THE RESIDUAL, in place: the block computes `hidden[i] + gated[i] + conv[i]` elementwise,
         // so reading and writing `R` at the same index is well-defined.
         po.result = bb.R;
+#if defined(STRATA_GEOM_QWEN4_35B)
+        // Diagnostic for the 35B port: STRATA_DIAG_NO_PLE=1 skips the PLE injection so a wrong PLE can be told
+        // apart from a wrong rest-of-layer.  Compiled only into the qwen4_35b geometry; the default build is
+        // byte-identical because the block does not exist there.
+        if (std::getenv("STRATA_DIAG_NO_PLE") == nullptr) {
+#endif
         try {
             strata::kernels::ple_block(ple->emb_dev, bb.R, ple->hist, ple->w, po, ple->scratch, stream);
         } catch (const std::exception& error) {
@@ -1384,6 +1408,9 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
             err = "block_layer_pre: the PLE history shift failed";
             return false;
         }
+#if defined(STRATA_GEOM_QWEN4_35B)
+        }
+#endif
     }
     const bool qsa = is_qsa_layer(g, layer);    const LayerView v(tables, layer);    const strata::kernels::GrShapes gs{g.n_embd, g.hc, g.hc_lr};
 // ---- the two halves' GR tensors.  Both halves have the same four names with a different prefix, and the

@@ -44,6 +44,15 @@ PleConsts ple_artifact_consts() {
     // ALSO in the metadata as its own array - and deriving one from the other would hide a mismatch between
     // them instead of surfacing it.  The parity test checks the two agree.
     PleConsts c{};
+#if defined(STRATA_GEOM_QWEN4_35B)
+    // Another shape has its own head sizes and offsets (ple.head_vocab_sizes / ple.head_offsets): they come from
+    // the geometry header, since a wrong row index reads an unrelated row and nothing else notices.
+    for (int i = 0; i < NGRAM_SIZE; ++i) c.mult[i] = strata::core::geom::PLE_MULT[i];
+    for (int i = 0; i < PLE_N_HEADS; ++i) {
+        c.vocab[i] = strata::core::geom::PLE_VOCAB[i];
+        c.offset[i] = strata::core::geom::PLE_OFFSET[i];
+    }
+#else
     c.mult[0] = 23703573157769ull;
     c.mult[1] = 20109073645365ull;
     c.mult[2] = 8052911324071ull;
@@ -57,6 +66,7 @@ PleConsts ple_artifact_consts() {
         c.vocab[i] = vocab[i];
         c.offset[i] = offset[i];
     }
+#endif
     return c;
 }
 
@@ -183,6 +193,17 @@ void dequant_fp8(const uint8_t* row, float scale, float* out160) { fp8_e4m3_dequ
 void dequant_bf16(const uint8_t* row, float, float* out160) { bf16_dequant_row(row, out160); }
 void dequant_rocmfpx_fp3(const uint8_t* row, float, float* out160) { fp3_rocmfpx_dequant_row(row, out160); }
 
+// Q4_0_ROCMFP4 / _FAST (ggml types 100/101): the host dequantizers already exist in
+// strata/artifact/dequant.hpp; the PLE table simply had no row for them.
+void dequant_rocmfp4(const uint8_t* row, float, float* out160) {
+    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b)
+        strata::dequantize_q4_0_rocmfp4(row + (size_t) b * 18, out160 + b * 32);
+}
+void dequant_rocmfp4_fast(const uint8_t* row, float, float* out160) {
+    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b)
+        strata::dequantize_q4_0_rocmfp4_fast(row + (size_t) b * 17, out160 + b * 32);
+}
+
 const PleFormatInfo kPleFormats[] = {
     {PleFormat::IQ4_NL, "IQ4_NL", "IQ4_NL", PLE_ROW_BYTES, false, dequant_iq4_nl},
     {PleFormat::Q5_0, "Q5_0", "Q5_0", (PLE_HEAD_DIM / 32) * 22, false, dequant_blocks<strata::dequantize_q5_0, 22>},
@@ -198,6 +219,9 @@ const PleFormatInfo kPleFormats[] = {
     // ROCmFPX's own 3-bit table format (ggml type 104), 70-byte rows: the n-gram tables of a Qwen4Exp file
     // quantized with the ROCmFPX ggml this fork builds against.
     {PleFormat::Q3_0_ROCMFPX, "Q3_0_ROCMFPX", "Q3_0_ROCMFPX", PLE_ROW_BYTES_ROCMFPX_FP3, false, dequant_rocmfpx_fp3},
+    {PleFormat::Q4_0_ROCMFP4, "Q4_0_ROCMFP4", "Q4_0_ROCMFP4", (PLE_HEAD_DIM / 32) * 18, false, dequant_rocmfp4},
+    {PleFormat::Q4_0_ROCMFP4_FAST, "Q4_0_ROCMFP4_FAST", "Q4_0_ROCMFP4_FAST", (PLE_HEAD_DIM / 32) * 17, false,
+     dequant_rocmfp4_fast},
 };
 constexpr int kPleFormatCount = (int) (sizeof kPleFormats / sizeof kPleFormats[0]);
 }  // namespace

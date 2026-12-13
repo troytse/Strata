@@ -153,6 +153,11 @@ ANSWER_RESERVE_MIN = 512      # #984: the tokens kept for the answer when a thin
 # and no call, is continued once with the thinking closed (the same way the budget's wrap-up closes it)
 REASONING_CLOSE = "\n</think>\n\n"
 REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
+# The loop's wrap-up: there the budget is nearly gone (the loop is only visible after ~1000 tokens), so unlike the
+# budget's wrap-up this one also asks for brevity - a few sentences finish and STOP inside what is left, where a
+# full answer is cut mid-sentence and ends "length" with no end of turn.
+LOOP_WRAP_UP = ("\n\nI have thought about this long enough. Stop counting. Give the answer now, "
+                "concisely - about 200 characters - and stop.\n</think>\n\n")
 # #728: opt-in handling of reasoning that repeats whole passages (which the single-token guard above cannot see).
 # "reasoning_loop_recovery": "stop" ends the reply there; "recover" (or true) goes on from the same output with the
 # low-effort instruction in place of the xhigh one.  Both off by default.
@@ -163,6 +168,30 @@ LOOP_COVERAGE = 0.25             # the share of the last 2,000 words inside 12-w
 LOOP_HISTORY_WORDS = 30000       # how far back the passages are counted (bounds the cost of a look)
 LOOP_TAIL_CHARS = 2048           # chars at the end of the reasoning also checked for a short period (#1753)
 LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads as a fully repeated window
+# The per-word numbering spiral ("随1后2系3统4 ..."): every Chinese word followed by a counter.  It is neither a
+# repeated word passage (no spaces, so the whole run is ONE word) nor periodic (the counter increases), so both
+# checks above miss it - which is how a reply ending in that spiral ran to max_tokens with no answer at all.
+# Its signature is the digit share: measured ~17% on a known sample against <2% in ordinary reasoning.
+# The length-verification loop: asked for "about 600 characters" the model quotes a sentence, numbers EVERY
+# character of it, adds the count up and writes "Count: ... plus ... total N" - then starts the next sentence.
+# The word-gram check cannot see it (the numbers differ every pass) and the characters repeat too little.
+# What it does have is META-MARKER density.  Measured per 1000 characters on a captured sample:
+#   Count: 1.64 | plus 2.05 | total 0.82 | Sentence<N> 2.05 - and 0.00 for all four in ordinary prose AND in
+#   number-heavy performance reasoning.  "=" and CJK+digit were rejected as markers: "=" is 3.76 in this
+#   project's own docs and CJK+digit is 84 per 1000 in performance reasoning, so either would false-positive.
+LOOP_META_MARKERS = re.compile(r"Count\s*:|\bplus\b|\btotal\b|Sentence\s*\d+", re.I)
+LOOP_META_MIN = 8                # occurrences in the tail before it reads as that loop
+# A second degeneration form, measured on a captured no-system-prompt sample (DECISIONS 28.2): the model repeats
+# a short passage verbatim - English meta-planning first ("one paragraph" 16 times), the character counting
+# after - and burns 6174 tokens where the 15-key engine answers in 2135.  Neither test above sees it: Chinese
+# has no spaces so the 12-WORD passage coverage reads 0.000, and the meta markers only start once the counting
+# starts.  A character n-gram does see it: the most repeated 6-CHARACTER string in the tail reached 55 on that
+# sample against 11 on this project's own documents.  30 sits 2.7x above the documents and is crossed at about
+# 2400 tokens of the loop, which leaves room to answer inside a 4096 budget.
+LOOP_CHAR_REPEAT = 30            # the most repeated 6-character string in the tail reaching this count
+LOOP_CHAR_WIN = 8192             # ... over this many characters (a passage loop spreads wider than 2048)
+LOOP_CHAR_MIN_LEN = 1024         # only once there is enough text for a count to mean anything
+LOOP_DIGIT_MIN_CHARS = 400       # only once the tail is long enough for a count to mean anything
 
 
 def reasoning_repeat_coverage(text):
@@ -178,6 +207,13 @@ def reasoning_repeat_coverage(text):
     tail = text[-LOOP_TAIL_CHARS:].lower()
     if len(tail) == LOOP_TAIL_CHARS and any(tail[p:] == tail[:-p] for p in range(1, LOOP_TAIL_PERIOD + 1)):
         return 1.0
+    if len(tail) >= LOOP_DIGIT_MIN_CHARS and len(LOOP_META_MARKERS.findall(tail)) >= LOOP_META_MIN:
+        return 1.0
+    wide = text[-LOOP_CHAR_WIN:]
+    if len(wide) >= LOOP_CHAR_MIN_LEN:
+        grams = collections.Counter(wide[i:i + 6] for i in range(len(wide) - 5))
+        if grams and max(grams.values()) >= LOOP_CHAR_REPEAT:
+            return 1.0
     words = re.findall(r"\w+|[^\w\s]", text.lower())[-LOOP_HISTORY_WORDS:]
     width, window = 12, 2000
     if len(words) < window:
@@ -3032,6 +3068,8 @@ class Service:
         self.fit_max_tokens = fit_max_tokens          # --fit-max-tokens: clamp the output cap instead of 400
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
         self.reasoning_close_retry = False            # #1053 (opt-in): close the thinking once when a reply ends inside it
+        self.length_retry = False                     # opt-in: re-ask once with the thinking closed when an
+                                                      # empty 'length' reply means the budget went into thinking
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
@@ -3216,11 +3254,12 @@ class Service:
 
     @staticmethod
     def _env_loop_recovery():
-        """STRATA_REASONING_LOOP_RECOVERY: "1"/"recover"/"true" -> "recover", "stop" -> "stop", anything else off."""
+        """STRATA_REASONING_LOOP_RECOVERY: "1"/"recover"/"true" -> "recover", "stop" -> "stop",
+        "close" -> close the thinking block and answer with what budget is left (the budget's own wrap-up)."""
         v = (os.environ.get("STRATA_REASONING_LOOP_RECOVERY") or "").strip().lower()
         if v in ("1", "recover", "true", "yes", "on"):
             return "recover"
-        return "stop" if v == "stop" else False
+        return v if v in ("stop", "close") else False
 
     def _no_tools_thinking_cap(self) -> int:
         """The thinking cap for requests that carry NO tool schemas (STRATA_NO_TOOLS_THINKING_CAP, 0: none).
@@ -4253,6 +4292,7 @@ class Service:
                             else self.engine.generate(prompt, max_new - n, sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        wrap_loop = False                       # ... and it was the length-verification loop below
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -4313,6 +4353,14 @@ class Service:
                                     if repeat_coverage >= LOOP_COVERAGE:
                                         if self.reasoning_loop_recovery == "stop":
                                             looped = True        # #728: end the reply here, as for a repeated token
+                                            break
+                                        if self.reasoning_loop_recovery == "close" and not emb:
+                                            # The length-verification loop (counting every character to hit a
+                                            # word target) eats the WHOLE max_tokens budget, so recovering with a
+                                            # low-effort instruction cannot help: there is no budget left to answer
+                                            # with.  Use the budget's own wrap-up - close the thinking block and
+                                            # let the rest of the budget be the answer.
+                                            wrap, wrap_loop = True, True
                                             break
                                         if not emb:              # "recover": not for a request with pictures
                                             recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
@@ -4429,7 +4477,7 @@ class Service:
                         # thinking ended, after the blank line the template puts before a call.
                         if wrap:
                             budget = st["thinking_budget"] = None
-                            text = REASONING_WRAP_UP + (force or "")
+                            text = (LOOP_WRAP_UP if wrap_loop else REASONING_WRAP_UP) + (force or "")
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
                         force = None
@@ -5879,7 +5927,37 @@ def make_handler(svc: Service):
                 chunks = structured_chunks(chunks, validator)
             chunks = self._capture(chunks, "openai")
             if not req.get("stream"):
-                return self._json(200, openai_collect(chunks))
+                out = openai_collect(chunks)
+                if (svc.length_retry and thinking and not use_mcp
+                        and out["choices"][0]["finish_reason"] == "length"
+                        and not (out["choices"][0]["message"].get("content") or "").strip()):
+                    # The whole budget went into thinking and the reply came back empty with "length".  Ask
+                    # once more with the thinking closed, so the client gets an answer; opt-in ("length_retry").
+                    kw2 = dict(kw or {})
+                    kw2["enable_thinking"] = False
+                    cancel2 = threading.Event()
+                    try:
+                        ids2, thinking2, max_new2 = svc.prepare(messages, tools, kw2, max_req or max_new,
+                                                               force=force, req=req, cancel=cancel2)
+                        chunks2 = openai_chunks(svc, req, ids2, thinking2, tools, max_new2, cancel2, force=force)
+                        if validator is not None:
+                            chunks2 = structured_chunks(chunks2, validator)
+                        chunks2 = self._capture(chunks2, "openai")
+                        out2 = openai_collect(chunks2)
+                        if (out2["choices"][0]["message"].get("content") or "").strip():
+                            out2["strata_length_retry"] = True
+                            usage = dict(out2.get("usage") or {})
+                            usage["completion_tokens"] = ((usage.get("completion_tokens") or 0)
+                                                          + ((out.get("usage") or {}).get("completion_tokens") or 0))
+                            usage["total_tokens"] = ((usage.get("prompt_tokens") or 0)
+                                                     + (usage.get("completion_tokens") or 0))
+                            out2["usage"] = usage
+                            out = out2
+                            print("[strata] the reply ended empty with \"length\": re-asked with the thinking "
+                                  "closed (length_retry)", flush=True)
+                    except Exception as exc:      # a retry must never turn an empty answer into an error
+                        print(f"[strata] length_retry failed: {exc}", flush=True)
+                return self._json(200, out)
             self._sse()
             try:
                 for c in chunks:
@@ -6092,6 +6170,9 @@ def make_handler(svc: Service):
                 tools = None
             force = forced_call(req.get("tool_choice"), tools)        # "any" / {"type": "tool", "name": N}
             max_new = int(req.get("max_tokens") or 0)                  # 0/-1: the rest of the context
+            print("[strata] request budget: max_tokens=%s -> %s (%d tools, stream=%s)"
+                  % (req.get("max_tokens"), ("the rest of the context" if max_new <= 0 else "%d tokens" % max_new),
+                     len(tools or ()), bool(req.get("stream"))), flush=True)
             svc.reasoning_budget(req)                         # a bad value is a 400 before anything is sent
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
@@ -6805,6 +6886,7 @@ def main() -> int:
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
+    svc.length_retry = cfg.get("length_retry") is True                        # opt-in: see Service.length_retry
     if cfg.get("images"):                               # image generation (serve/images.py), set up by setup --images
         icfg = {k: (os.path.abspath(os.path.join(cfg.get("cwd") or ".", v))
                     if k in ("exe", "diffusion_model", "vae", "llm", "out_dir") and isinstance(v, str)
@@ -6920,13 +7002,18 @@ def main() -> int:
         if budget:
             print(f"[strata] thinking budget: {budget} tokens (reasoning_budget_tokens; a request can set its own)",
                   flush=True)
-    recovery = cfg.get("reasoning_loop_recovery", False)   # #728: false (default) | "stop" | "recover" (true)
-    if recovery is True:
-        recovery = "recover"
-    if recovery is not False and recovery not in ("stop", "recover"):
-        raise SystemExit("[strata] config \"reasoning_loop_recovery\" must be false, \"stop\" or \"recover\", "
-                         f"not {recovery!r}")
-    svc.reasoning_loop_recovery = recovery
+    # #728: false (default) | "stop" | "recover" (true) | "close".  The config key wins when it is THERE; when the
+    # config omits it the value from STRATA_REASONING_LOOP_RECOVERY (set in __init__) has to survive - the old
+    # unconditional `cfg.get(..., False)` silently reset every env-driven setting, which is why three attempts at
+    # fixing the sys-no-tools shape appeared to do nothing at all.
+    if "reasoning_loop_recovery" in cfg:
+        recovery = cfg["reasoning_loop_recovery"]
+        if recovery is True:
+            recovery = "recover"
+        if recovery is not False and recovery not in ("stop", "recover", "close"):
+            raise SystemExit("[strata] config \"reasoning_loop_recovery\" must be false, \"stop\", \"recover\" "
+                             f"or \"close\", not {recovery!r}")
+        svc.reasoning_loop_recovery = recovery
     svc.gpu_index = (gpu_list(cfg) or [0])[0]           # the Monitor reads the card the engine runs on (issue #51)
     svc.gpu_indices = gpu_list(cfg)                     # ... or every card of a layer split (issue #112)
     if a.engine == "strata" and groups:                 # replicas: every card of every group

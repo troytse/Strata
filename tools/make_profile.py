@@ -99,6 +99,8 @@ def rank_profile(base_pairs, trace_freq, n_expert=N_EXPERT, no_base=False, reord
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--n-layer", type=int, default=None,
+                    help="trunk layers of the model the profile is for (default: 48, or the source profile's)")
     ap.add_argument("traces", nargs="*", help="routing traces from --dump-routing")
     ap.add_argument("--base", default=str(ROOT / "data" / "expert-profile.bin"), help="ranking to keep first")
     ap.add_argument("--no-base", action="store_true", help="rank by the traces only")
@@ -108,6 +110,9 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "data" / "expert-profile.bin"))
     ap.add_argument("--n-expert", type=int, default=N_EXPERT, help="experts per layer (default 512)")
     a = ap.parse_args()
+    global N_LAYER
+    if a.n_layer is not None:
+        N_LAYER = a.n_layer
 
     ne = a.n_expert
     freq = defaultdict(int)

@@ -123,8 +123,11 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr float EPS = 1e-6f;
-constexpr int64_t N = 2560, HC = 4, D = N * HC, LR = 320, K = 10, NE = 512;
-constexpr int64_t C = 10240, ZV = 6144, HV = 48;
+constexpr int64_t N = strata::core::geom::N_EMBD, HC = strata::core::geom::HC, D = N * HC,
+                  LR = strata::core::geom::HC_LR, K = strata::core::geom::N_EXPERT_USED,
+                  NE = strata::core::geom::N_EXPERT;
+constexpr int64_t C = strata::core::geom::QKV_WIDTH, ZV = strata::core::geom::SSM_VALUE_DIM,
+                  HV = strata::core::geom::SSM_V_HEADS;
 // plan v0.3 P6: staging holds the largest blob of the pack (a native pack's blobs differ per layer)
 inline int64_t MAXBLOB() { return (int64_t) strata::kernels::cpu::expert_layout().max_blob; }
 constexpr int STAGE = 8;           // host->device expert staging ring (chunks below stream_all_min())
@@ -2904,6 +2907,31 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     core::NativeDense::hc_bf16_release(m.cs, 0, 0);
                     core::NativeDense::hc_bf16_release(m.cs, 1, 0);
                 }
+#if defined(STRATA_GEOM_QWEN4_35B)
+                // Diagnostic for the 35B port: STRATA_DIAG_MIXED=<path> writes layer 0 half 0's hc_mixed
+                // (T x n_embd floats, the value llama.cpp's eval-callback prints as hc_mixed-0), so a
+                // numerical divergence can be pinned to the HC read instead of guessed at.
+                {
+                    static const char* diag_path = std::getenv("STRATA_DIAG_MIXED");
+                    if (diag_path != nullptr && half == 0) {
+                        std::vector<float> host((size_t) T * (size_t) N);
+                        if (cudaMemcpyAsync(host.data(), m.mixed, host.size() * sizeof(float),
+                                            cudaMemcpyDeviceToHost, m.cs) == cudaSuccess &&
+                            cudaStreamSynchronize(m.cs) == cudaSuccess) {
+                            std::string mpath = std::string(diag_path) + "." + std::to_string(l);
+                            std::FILE* df = std::fopen(mpath.c_str(), "wb");
+                            if (df != nullptr) {
+                                std::fwrite(host.data(), sizeof(float), host.size(), df);
+                                std::fclose(df);
+                                double msum = 0;
+                                for (float v : host) msum += (double) v;
+                                std::fprintf(stderr, "strata diag: hc_mixed layer %lld T=%lld sum=%.4f -> %s\n",
+                                             (long long) l, (long long) T, msum, mpath.c_str());
+                            }
+                        }
+                    }
+                }
+#endif
                 if (half == 0 && !core::is_qsa_layer(g, l)) {
                     // ======================= GDN =======================
                     const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
@@ -2915,6 +2943,23 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     pt.mark(kPfGdn, cs);
                     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
                     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+#if defined(STRATA_GEOM_QWEN4_35B)
+                    {
+                        static const char* dch = std::getenv("STRATA_DIAG_CONVHIST");
+                        if (dch != nullptr && l == 0) {
+                            std::vector<float> host((size_t) g.ssm_conv_channels * (g.ssm_d_conv - 1));
+                            cudaMemcpyAsync(host.data(), conv, host.size() * sizeof(float),
+                                            cudaMemcpyDeviceToHost, m.cs);
+                            cudaStreamSynchronize(m.cs);
+                            double nz = 0;
+                            for (float v : host) if (v != 0.0f) ++nz;
+                            std::fprintf(stderr, "strata diag: conv history nonzero=%lld/%zu max|v|=%.3e\n",
+                                         (long long) nz, host.size(),
+                                         (double) *std::max_element(host.begin(), host.end(),
+                                                                    [](float a, float b) { return std::fabs(a) < std::fabs(b); }));
+                        }
+                    }
+#endif
                     if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, T, v.name("attn_qkv.weight"), err)) return false;
                     if (!native_proj(m.gemm, wg, m.mixed_h, m.z, T, v.name("attn_gate.weight"), err)) return false;
                     if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, T, v.name("ssm_alpha.weight").c_str(), err, 2 * HV, m.mixed_bf_lo)) return false;
@@ -2922,12 +2967,75 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     pt.mark(kPfGdnConv, cs);   // "gdn" is the projections in; the rest on their own lines
                     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs);
                     gdn_conv(conv, m.qkv, (const float*) wc->data, m.hbuf, T, EPS, m.cs);
+#if defined(STRATA_GEOM_QWEN4_35B)
+                    {
+                        static const char* dh = std::getenv("STRATA_DIAG_HBUF");
+                        if (dh != nullptr && l == 0) {
+                            std::vector<float> host((size_t) T * (size_t) C);
+                            if (cudaMemcpyAsync(host.data(), m.hbuf, host.size() * sizeof(float),
+                                                cudaMemcpyDeviceToHost, m.cs) == cudaSuccess &&
+                                cudaStreamSynchronize(m.cs) == cudaSuccess) {
+                                static int hseq = 0;
+                                std::string hpath = std::string(dh) + "." + std::to_string(hseq++);
+                                std::FILE* df = std::fopen(hpath.c_str(), "wb");
+                                if (df != nullptr) {
+                                    std::fwrite(host.data(), sizeof(float), host.size(), df);
+                                    std::fclose(df);
+                                    std::fprintf(stderr, "strata diag: GDN conv+silu layer 0, T=%lld -> %s\n",
+                                                 (long long) T, hpath.c_str());
+                                }
+                            }
+                        }
+                    }
+#endif
                     pt.mark(kPfGdnRec, cs);
                     const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
                     gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, m.y, m.y_h, T, m.cs,
                                    ld_y);
+#if defined(STRATA_GEOM_QWEN4_35B)
+                    {
+                        static const char* dy = std::getenv("STRATA_DIAG_GY");
+                        if (dy != nullptr && l == 0) {
+                            std::vector<float> host((size_t) T * (size_t) ZV);
+                            if (cudaMemcpyAsync(host.data(), m.y, host.size() * sizeof(float),
+                                                cudaMemcpyDeviceToHost, m.cs) == cudaSuccess &&
+                                cudaStreamSynchronize(m.cs) == cudaSuccess) {
+                                std::FILE* df = std::fopen(dy, "wb");
+                                if (df != nullptr) {
+                                    std::fwrite(host.data(), sizeof(float), host.size(), df);
+                                    std::fclose(df);
+                                    std::fprintf(stderr, "strata diag: GDN y (f32) layer 0, T=%lld -> %s\n",
+                                                 (long long) T, dy);
+                                }
+                            }
+                        }
+                    }
+#endif
                     pt.mark(kPfGdnOut, cs);
                     if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err, 0, ld_y)) return false;
+#if defined(STRATA_GEOM_QWEN4_35B)
+                    // Diagnostic for the 35B port: STRATA_DIAG_GDN=<path> writes layer 0's GDN block output
+                    // (m.bo, T x n_embd), llama.cpp's attn_output-0.
+                    {
+                        static const char* dg = std::getenv("STRATA_DIAG_GDN");
+                        if (dg != nullptr && l == 0) {
+                            std::vector<float> host((size_t) T * (size_t) C);
+                            if (cudaMemcpyAsync(host.data(), m.qkv, host.size() * sizeof(float),
+                                                cudaMemcpyDeviceToHost, m.cs) == cudaSuccess &&
+                                cudaStreamSynchronize(m.cs) == cudaSuccess) {
+                                static int gseq = 0;
+                                std::string gpath = std::string(dg) + "." + std::to_string(gseq++);
+                                std::FILE* df = std::fopen(gpath.c_str(), "wb");
+                                if (df != nullptr) {
+                                    std::fwrite(host.data(), sizeof(float), host.size(), df);
+                                    std::fclose(df);
+                                    std::fprintf(stderr, "strata diag: GDN out layer 0, T=%lld -> %s\n",
+                                                 (long long) T, gpath.c_str());
+                                }
+                            }
+                        }
+                    }
+#endif
                     ++gdn_index;
                 } else if (half == 0) {
                     // ======================= QSA =======================

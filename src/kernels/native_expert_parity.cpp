@@ -12,6 +12,7 @@
 // The synthetic mode and (d) follow eddoursul/Strata 8029fa9.
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
+#include "strata/core/geometry.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
 #include "strata/kernels/cpu/iq_avx2.hpp"
@@ -46,7 +47,7 @@ static double rel(const std::vector<float>& a, const std::vector<float>& b) {
 
 namespace {
 constexpr int NT = 3, E = 7;
-constexpr int64_t H = 2560, FF = 640;
+constexpr int64_t H = strata::core::geom::N_EMBD, FF = strata::core::geom::N_FF;
 
 // The three ways and the dequantizers for one expert blob; returns the number of failed checks.
 int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int seed, const std::string& label,
@@ -486,7 +487,7 @@ int check_q5_1_min(cudaStream_t s) {
 // the exact widening (bits << 16), every bit; rows gathered out of order, with repeats
 int check_bf16_embd(cudaStream_t s) {
     constexpr int kBf16 = 30;
-    const int64_t H = 2560, V = 61, NT = 97;
+    const int64_t H = strata::core::geom::N_EMBD, V = 61, NT = 97;
     int failures = 0;
     if (!strata::kernels::embed_type_supported(kBf16) || strata::kernels::iq_supported(kBf16) ||
         strata::kernels::iq_row_bytes(kBf16, H) != (size_t) H * 2) {
