@@ -7947,12 +7947,12 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // prefer 2-kernel fused EXP_MODE=8 + sub16 down over 3-kernel v2k unless STRATA_EXPERT_V2K=1 was set explicitly.
     const bool halo_skip_v2k = strata::core::halo_q4_fast() && std::getenv("STRATA_EXPERT_V2K") == nullptr;
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13 && !halo_skip_v2k;
-    // d_type 101 (Q4_0_ROCMFP4_FAST) is NOT taken by the fused v2k down: with it the first prompt window's logits
-    // came out non-finite on this pack (a bisection of the gfx1151 default switches, 2026-12-13), while the
-    // 3-kernel path is correct.  S27<101> exists and is bitwise vec_dot_rocmfp4_fast_q8_1, so the fault is in
-    // v2k's own two-kernel/epilogue handling of that type; re-enable only after it is fixed and gated.
+    // d_type 101 (Q4_0_ROCMFP4_FAST) is a v2k down type of its own: S27<101> is bitwise
+    // vec_dot_rocmfp4_fast_q8_1.  It MUST get its own dispatch branch below - without one it fell through to
+    // STRATA_V2K(12, 8) and the first prompt window's logits came out non-finite (found 2026-12-13 by bisecting
+    // the gfx1151 default switches; STRATA_EXPERT_V2K=0 was the one switch that hid it).
     if (v2k && L.had_block == 0 && L.tail_off == 0 && (L.gu_type == 12 || L.gu_type == 13) &&
-        (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) {
+        (((L.d_type == 7 || L.d_type == 8 || L.d_type == 101) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) {
 
         static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
         const long long nh = (long long) cap_entries * L.n_ff;
@@ -7974,7 +7974,9 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             launch_down<13>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         }
         else if (L.gu_type == 12 && L.d_type == 7) STRATA_V2K(12, 7);
-        else if (L.gu_type == 12) STRATA_V2K(12, 8);
+        else if (L.gu_type == 12 && L.d_type == 8) STRATA_V2K(12, 8);
+        else if (L.gu_type == 12 && L.d_type == 101) STRATA_V2K(12, 101);
+        else if (L.gu_type == 13 && L.d_type == 101) STRATA_V2K(13, 101);
         else if (L.d_type == 7) STRATA_V2K(13, 7);
         else STRATA_V2K(13, 8);
 #undef STRATA_V2K
